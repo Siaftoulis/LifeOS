@@ -160,28 +160,43 @@ func HandleGetStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	trackID := r.URL.Query().Get("id")
+	trackID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if trackID == "" {
+		// Back-compat: accept path-style /api/v1/music/stream/<id>[.ext]
+		pathID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/music/stream/"), "/")
+		if pathID != "" {
+			for _, ext := range []string{".mp3", ".m4a", ".webm", ".opus", ".ogg", ".flac", ".wav", ".mp4"} {
+				if strings.HasSuffix(strings.ToLower(pathID), ext) {
+					pathID = pathID[:len(pathID)-len(ext)]
+					break
+				}
+			}
+			trackID = strings.TrimSpace(pathID)
+		}
+	}
 	if trackID == "" {
 		http.Error(w, "Missing track ID", http.StatusBadRequest)
 		return
 	}
 
-	var filePath string
-	err := DB.QueryRow("SELECT file_path FROM music_tracks WHERE id = ?", trackID).Scan(&filePath)
-	if err == nil && filePath != "" {
-		if stat, statErr := os.Stat(filePath); statErr == nil {
-			file, openErr := os.Open(filePath)
-			if openErr == nil {
-				defer file.Close()
-				w.Header().Set("Accept-Ranges", "bytes")
-				http.ServeContent(w, r, filepath.Base(filePath), stat.ModTime(), file)
-				return
+	if DB != nil {
+		var filePath string
+		err := DB.QueryRow("SELECT file_path FROM music_tracks WHERE id = ?", trackID).Scan(&filePath)
+		if err == nil && filePath != "" {
+			if stat, statErr := os.Stat(filePath); statErr == nil {
+				file, openErr := os.Open(filePath)
+				if openErr == nil {
+					defer file.Close()
+					w.Header().Set("Accept-Ranges", "bytes")
+					http.ServeContent(w, r, filepath.Base(filePath), stat.ModTime(), file)
+					return
+				}
 			}
 		}
 	}
 
 	// If not available locally on disk, stream live via YouTube
-	HandleYTStream(w, r)
+	serveYTStreamByID(w, r, trackID)
 }
 
 func HandleDeleteTrack(w http.ResponseWriter, r *http.Request) {
@@ -219,6 +234,13 @@ func HandleDeleteTrack(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	// Keep playlist memberships and cached track counts accurate when a track is deleted
+	_, _ = DB.Exec("DELETE FROM playlist_tracks WHERE track_id = ?", id)
+	_, _ = DB.Exec(`UPDATE playlists SET
+		track_count = (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = playlists.id),
+		total_duration = (SELECT COALESCE(SUM(COALESCE(mt.duration, 0)), 0) FROM playlist_tracks pt LEFT JOIN music_tracks mt ON mt.id = pt.track_id WHERE pt.playlist_id = playlists.id)
+		WHERE is_smart = 0`)
 
 	bus.Publish(bus.Event{
 		Topic: "music:deleted",

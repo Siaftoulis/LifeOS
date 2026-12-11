@@ -124,8 +124,32 @@ class PlaybackController extends ChangeNotifier {
   /// The underlying active just_audio player.
   AudioPlayer? get player => playbackEngine.player;
 
+  String? _playbackError;
+  /// Last user-visible playback failure message, or `null` when healthy.
+  String? get playbackError => _playbackError;
+
+  int _consecutiveFailures = 0;
+  static const int maxConsecutiveAutoSkips = 2;
+  static const Duration loadTimeout = Duration(seconds: 15);
+
+  void clearPlaybackError() {
+    if (_playbackError != null) {
+      _playbackError = null;
+      notifyListeners();
+    }
+  }
+
   bool? _optimisticPlaying;
-  bool get isPlaying => _optimisticPlaying ?? (player?.playing ?? false);
+  bool get isPlaying {
+    final p = player;
+    if (!_isLoadingTrack &&
+        _playbackError != null &&
+        (p == null || p.processingState == ProcessingState.idle)) {
+      return false;
+    }
+    return _optimisticPlaying ?? (p?.playing ?? false);
+  }
+
   bool get isLoading =>
       _isLoadingTrack &&
       (player?.processingState == ProcessingState.loading ||
@@ -141,7 +165,7 @@ class PlaybackController extends ChangeNotifier {
   final Set<String> _precachedTrackIds = {};
   bool _hasPrecachedMidpoint = false;
   bool _hasPrecachedEightyPercent = false;
-  bool _hasPreloadedStandby = false;
+  bool _standbyPreloadAttempted = false;
   bool _isCrossfadingTrack = false;
 
   String _activeStreamType = 'OPUS';
@@ -173,7 +197,7 @@ class PlaybackController extends ChangeNotifier {
       if (url.startsWith('/')) {
         url = '$daemon$url';
       } else if (!url.startsWith('http://') && !url.startsWith('https://')) {
-        url = '$daemon/api/v1/music/ytstream/stream.m4a?id=${Uri.encodeComponent(item.id)}';
+        url = '$daemon/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(item.id)}';
       }
       if (url.contains('/api/v1/music/') && !url.contains('proxy=true')) {
         url = url.contains('?') ? '$url&proxy=true' : '$url?proxy=true';
@@ -241,8 +265,10 @@ class PlaybackController extends ChangeNotifier {
       if (_userWantsPlay == state.playing) {
         _optimisticPlaying = null;
       }
-      if (state.playing) {
+      if (state.playing && state.processingState == ProcessingState.ready) {
         _isLoadingTrack = false;
+        _playbackError = null;
+        _consecutiveFailures = 0;
         _watchdogTimer?.cancel();
       }
       notifyListeners();
@@ -271,16 +297,16 @@ class PlaybackController extends ChangeNotifier {
       }
 
       // Standby player lookahead preload (~12-15s ahead of song end, or at 45s for streams without duration)
-      if (!kIsWeb && !_hasPreloadedStandby) {
+      if (!kIsWeb && !_standbyPreloadAttempted) {
         final shouldPreload = (dur != null && dur.inSeconds > 20 && pos.inSeconds >= (dur.inSeconds - _crossfadeDuration - 12).clamp(5, dur.inSeconds)) ||
             (dur == null && pos.inSeconds >= 45);
         if (shouldPreload) {
           final nextIdx = computeNextIndex();
           if (nextIdx != null && nextIdx < _state.queue.length) {
-            _hasPreloadedStandby = true;
+            _standbyPreloadAttempted = true;
             final nextItem = _state.queue[nextIdx];
             final nextUrl = _resolvePlaybackUrl(nextItem);
-            playbackEngine.preloadStandby(nextUrl);
+            unawaited(playbackEngine.preloadStandby(nextUrl));
           }
         }
       }
@@ -297,8 +323,11 @@ class PlaybackController extends ChangeNotifier {
         if (pos.inSeconds >= crossfadeTriggerSec) {
           final nextIdx = computeNextIndex();
           if (nextIdx != null && nextIdx < _state.queue.length) {
-            _isCrossfadingTrack = true;
-            _performCrossfadeTransition(nextIdx, Duration(seconds: _crossfadeDuration));
+            final nextUrl = _resolvePlaybackUrl(_state.queue[nextIdx]);
+            if (playbackEngine.isStandbyReadyFor(nextUrl)) {
+              _isCrossfadingTrack = true;
+              unawaited(_performCrossfadeTransition(nextIdx, Duration(seconds: _crossfadeDuration)));
+            }
           }
         }
       }
@@ -312,7 +341,10 @@ class PlaybackController extends ChangeNotifier {
       _bindPlayerStreams();
       notifyListeners();
     };
-    playbackEngine.onCrossfadeChanged = (_) {
+    playbackEngine.onCrossfadeChanged = (active) {
+      if (!active) {
+        _isCrossfadingTrack = false;
+      }
       notifyListeners();
     };
     await playbackEngine.init();
@@ -347,6 +379,9 @@ class PlaybackController extends ChangeNotifier {
   Future<void> playAt(int i) async {
     if (!isAvailable) return;
     if (i < 0 || i >= _state.queue.length) return;
+    _consecutiveFailures = 0;
+    _playbackError = null;
+    _isCrossfadingTrack = false;
     _state = _state.copyWith(currentIndex: i);
     _optimisticPlaying = true;
     _userWantsPlay = true;
@@ -356,7 +391,23 @@ class PlaybackController extends ChangeNotifier {
 
   int _playToken = 0;
 
-  Future<void> _playAt(int i) async {
+  bool _isRemoteStreamUrl(String url) =>
+      url.startsWith('http://') || url.startsWith('https://');
+
+  String _shortErrorReason(Object error) {
+    if (error is TimeoutException) return 'Timed out';
+    final msg = error.toString();
+    if (msg.contains('403')) return 'Stream expired (403)';
+    if (msg.contains('502') || msg.contains('503')) return 'Stream unavailable';
+    if (msg.contains('404')) return 'Track not found';
+    if (msg.contains('SocketException') || msg.contains('Connection refused')) {
+      return 'Server unreachable';
+    }
+    return 'Playback failed';
+  }
+
+  Future<void> _playAt(int i, {bool isAutoSkip = false}) async {
+    if (i < 0 || i >= _state.queue.length) return;
     final token = ++_playToken;
     final item = _state.queue[i];
     _userWantsPlay = true;
@@ -364,10 +415,14 @@ class PlaybackController extends ChangeNotifier {
     _optimisticPlaying = true;
     _hasPrecachedMidpoint = false;
     _hasPrecachedEightyPercent = false;
-    _hasPreloadedStandby = false;
+    _standbyPreloadAttempted = false;
     _isCrossfadingTrack = false;
+    if (!isAutoSkip) {
+      _playbackError = null;
+      _consecutiveFailures = 0;
+    }
 
-    // Fast cancel any ongoing crossfades without blocking the audio driver
+    // Fast cancel any ongoing crossfades and silence standby track
     playbackEngine.cancelCrossfade();
 
     final playUrl = _resolvePlaybackUrl(item);
@@ -394,12 +449,14 @@ class PlaybackController extends ChangeNotifier {
 
     notifyListeners();
 
-    // Promote standby player immediately if preloaded (0ms transition!)
-    if (playbackEngine.preloadedUrl == playUrl) {
+    // Promote standby player immediately ONLY if confirmed ready (0ms transition!)
+    if (playbackEngine.isStandbyReadyFor(playUrl)) {
       final swapped = await playbackEngine.switchToStandbyIfPreloaded(playUrl);
       if (swapped && token == _playToken) {
         _isLoadingTrack = false;
         _optimisticPlaying = null;
+        _playbackError = null;
+        _consecutiveFailures = 0;
         notifyListeners();
         _precacheNext(i);
         _enrichTrackMetadata(item, i);
@@ -407,25 +464,75 @@ class PlaybackController extends ChangeNotifier {
       }
     }
 
-    // Start the watchdog immediately to ensure playback begins without buffer stall
-    _startWatchdog();
+    // Start the watchdog immediately to detect silent stalls and hung loads
+    _startWatchdog(token, i, item);
 
-    try {
-      await playbackEngine.setUrl(playUrl, autoPlay: _userWantsPlay);
-      if (token != _playToken) return;
+    Object? lastError;
+    final maxAttempts = _isRemoteStreamUrl(playUrl) ? 2 : 1;
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        await playbackEngine
+            .setUrl(playUrl, autoPlay: _userWantsPlay, timeout: loadTimeout)
+            .timeout(loadTimeout);
+        if (token != _playToken) return;
 
-      if (_userWantsPlay) {
-        _precacheNext(i);
-        _enrichTrackMetadata(item, i);
-      }
-    } catch (e) {
-      debugPrint('Music playback setUrl failed: $e');
-      if (token == _playToken) {
-        _isLoadingTrack = false;
-        _optimisticPlaying = false;
-        notifyListeners();
+        lastError = null;
+        if (_userWantsPlay) {
+          _precacheNext(i);
+          _enrichTrackMetadata(item, i);
+        }
+        break;
+      } catch (e) {
+        lastError = e;
+        debugPrint('Music playback setUrl attempt ${attempt + 1}/$maxAttempts failed: $e');
+        if (token != _playToken || !_userWantsPlay) return;
+        if (attempt + 1 < maxAttempts) {
+          await Future.delayed(const Duration(milliseconds: 400));
+          if (token != _playToken || !_userWantsPlay) return;
+        }
       }
     }
+
+    if (lastError != null && token == _playToken) {
+      await _handlePlaybackFailure(token, i, item, lastError);
+    }
+  }
+
+  Future<void> _handlePlaybackFailure(
+    int token,
+    int failedIndex,
+    PlaybackItem item,
+    Object error,
+  ) async {
+    if (token != _playToken) return;
+    _watchdogTimer?.cancel();
+    _isLoadingTrack = false;
+    _isCrossfadingTrack = false;
+    _optimisticPlaying = null;
+
+    try {
+      await playbackEngine.stop();
+    } catch (_) {}
+
+    if (token != _playToken) return;
+
+    final reason = _shortErrorReason(error);
+    _consecutiveFailures++;
+
+    if (_userWantsPlay && _consecutiveFailures <= maxConsecutiveAutoSkips) {
+      final nextIdx = computeNextIndex();
+      if (nextIdx != null && nextIdx != failedIndex && nextIdx < _state.queue.length) {
+        _playbackError = 'Skipped "${item.title}" ($reason)';
+        _state = _state.copyWith(currentIndex: nextIdx);
+        notifyListeners();
+        await _playAt(nextIdx, isAutoSkip: true);
+        return;
+      }
+    }
+
+    _userWantsPlay = false;
+    _playbackError = 'Could not play "${item.title}": $reason';
+    notifyListeners();
   }
 
   /// Concurrently enriches metadata and artwork from Deezer/iTunes in the background.
@@ -478,26 +585,45 @@ class PlaybackController extends ChangeNotifier {
 
   /// Executes an Equal-Power DJ Crossfade transition into the specified queue index.
   Future<void> _performCrossfadeTransition(int nextIdx, Duration duration) async {
-    if (nextIdx < 0 || nextIdx >= _state.queue.length) return;
+    if (nextIdx < 0 || nextIdx >= _state.queue.length) {
+      _isCrossfadingTrack = false;
+      return;
+    }
+    final transitionToken = ++_playToken;
     final nextItem = _state.queue[nextIdx];
     _recordCurrentTrackTelemetry(skipped: false);
 
     final nextUrl = _resolvePlaybackUrl(nextItem);
-    if (playbackEngine.preloadedUrl == nextUrl && duration.inMilliseconds > 0) {
-      await playbackEngine.startCrossfade(
-        duration: duration,
-        onSwapped: () {
-          _state = _state.copyWith(currentIndex: nextIdx);
-          _hasPrecachedMidpoint = false;
-          _hasPrecachedEightyPercent = false;
-          _hasPreloadedStandby = false;
-          _isCrossfadingTrack = false;
-          _precacheNext(nextIdx);
-          _enrichTrackMetadata(nextItem, nextIdx);
-          notifyListeners();
-        },
-      );
-    } else {
+    if (playbackEngine.isStandbyReadyFor(nextUrl)) {
+      bool started = false;
+      try {
+        started = await playbackEngine.startCrossfade(
+          duration: duration,
+          expectedUrl: nextUrl,
+          onSwapped: () {
+            if (transitionToken != _playToken) return;
+            if (nextIdx < 0 || nextIdx >= _state.queue.length) return;
+            _state = _state.copyWith(currentIndex: nextIdx);
+            _hasPrecachedMidpoint = false;
+            _hasPrecachedEightyPercent = false;
+            _standbyPreloadAttempted = false;
+            _isCrossfadingTrack = false;
+            _playbackError = null;
+            _consecutiveFailures = 0;
+            _precacheNext(nextIdx);
+            _enrichTrackMetadata(nextItem, nextIdx);
+            notifyListeners();
+          },
+        );
+      } catch (e) {
+        debugPrint('Crossfade transition failed: $e');
+        started = false;
+      }
+      if (started) return;
+    }
+
+    _isCrossfadingTrack = false;
+    if (transitionToken == _playToken) {
       await playAt(nextIdx);
     }
   }
@@ -551,7 +677,7 @@ class PlaybackController extends ChangeNotifier {
           final isLocal = (r.filePath.isNotEmpty && !kIsWeb) || r.id.startsWith('local_') || r.id.startsWith('phone_');
           final streamUrl = isLocal && r.filePath.isNotEmpty
               ? r.filePath
-              : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream.m4a?id=${r.id}&proxy=true';
+              : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(r.id)}&proxy=true';
           addToQueue(PlaybackItem(
             id: r.id,
             url: streamUrl,
@@ -584,7 +710,7 @@ class PlaybackController extends ChangeNotifier {
             final isLocal = (t.filePath.isNotEmpty && !kIsWeb) || t.id.startsWith('local_') || t.id.startsWith('phone_');
             final streamUrl = isLocal && t.filePath.isNotEmpty
                 ? t.filePath
-                : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream.m4a?id=${t.id}&proxy=true';
+                : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(t.id)}&proxy=true';
             addToQueue(PlaybackItem(
               id: t.id,
               url: streamUrl,
@@ -670,7 +796,7 @@ class PlaybackController extends ChangeNotifier {
         final isLocal = (seed.filePath.isNotEmpty && !kIsWeb);
         final streamUrl = isLocal
             ? seed.filePath
-            : '${ApiClient.instance.daemonUrl}/api/v1/music/stream/${seed.id}.mp3';
+            : '${ApiClient.instance.daemonUrl}/api/v1/music/stream/?id=${Uri.encodeComponent(seed.id)}';
         final item = PlaybackItem(
           id: seed.id,
           url: streamUrl,
@@ -689,8 +815,12 @@ class PlaybackController extends ChangeNotifier {
     final p = player;
     if (p == null) return;
 
-    // Cold start / idle player: load and play
-    if (p.audioSource == null || p.processingState == ProcessingState.idle) {
+    // Cold start / idle / previously-failed player: load and play in one tap
+    if (p.audioSource == null ||
+        p.processingState == ProcessingState.idle ||
+        (!p.playing && _playbackError != null)) {
+      _playbackError = null;
+      _consecutiveFailures = 0;
       await _playAt(_state.currentIndex.clamp(0, _state.queue.length - 1));
       return;
     }
@@ -699,10 +829,15 @@ class PlaybackController extends ChangeNotifier {
     final target = !currentlyPlaying;
     _userWantsPlay = target;
     _optimisticPlaying = target;
+    if (target) {
+      _playbackError = null;
+      _consecutiveFailures = 0;
+    }
     notifyListeners(); // Immediate 0ms UI reaction!
 
     if (!target) {
       _isLoadingTrack = false;
+      _isCrossfadingTrack = false;
       _watchdogTimer?.cancel();
       try {
         await playbackEngine.pause();
@@ -715,7 +850,8 @@ class PlaybackController extends ChangeNotifier {
       } catch (e) {
         debugPrint('Music playback resume note: $e');
       }
-      _startWatchdog();
+      final idx = _state.currentIndex.clamp(0, _state.queue.length - 1);
+      _startWatchdog(_playToken, idx, _state.queue[idx]);
     }
   }
 
@@ -790,7 +926,11 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> next({bool userInitiated = true}) async {
     if (!isAvailable || _state.queue.isEmpty) return;
+    _isCrossfadingTrack = false;
+    playbackEngine.cancelCrossfade();
     if (userInitiated) {
+      _consecutiveFailures = 0;
+      _playbackError = null;
       _recordCurrentTrackTelemetry(skipped: true);
     }
     final target = computeNextIndex();
@@ -814,6 +954,10 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> previous() async {
     if (!isAvailable || _state.queue.isEmpty) return;
+    _isCrossfadingTrack = false;
+    _consecutiveFailures = 0;
+    _playbackError = null;
+    playbackEngine.cancelCrossfade();
     final p = player;
     if (p != null && p.position > const Duration(seconds: 3)) {
       await p.seek(Duration.zero);
@@ -850,12 +994,15 @@ class PlaybackController extends ChangeNotifier {
     }
 
     final target = computeNextIndex();
-    if (target != null && _hasPreloadedStandby) {
-      // Standby player is preloaded: 0ms gapless transition!
-      await _performCrossfadeTransition(target, Duration.zero);
-    } else {
-      await next(userInitiated: false);
+    if (target != null && target < _state.queue.length) {
+      final nextUrl = _resolvePlaybackUrl(_state.queue[target]);
+      if (playbackEngine.isStandbyReadyFor(nextUrl)) {
+        // Standby player is confirmed ready: 0ms gapless transition!
+        await _performCrossfadeTransition(target, Duration.zero);
+        return;
+      }
     }
+    await next(userInitiated: false);
   }
 
   // ------------------------------------------------------------- controls
@@ -936,8 +1083,13 @@ class PlaybackController extends ChangeNotifier {
   void reorderQueue(int oldIndex, int newIndex) => reorder(oldIndex, newIndex);
 
   void clearQueue() {
+    _playToken++;
     _userWantsPlay = false;
     _isLoadingTrack = false;
+    _isCrossfadingTrack = false;
+    _optimisticPlaying = null;
+    _playbackError = null;
+    _consecutiveFailures = 0;
     _watchdogTimer?.cancel();
     _state = const PlaybackQueueState();
     playbackEngine.stop();
@@ -946,18 +1098,18 @@ class PlaybackController extends ChangeNotifier {
 
   // -------------------------------------------------------------- watchdog
 
-  void _startWatchdog() {
+  void _startWatchdog(int token, int trackIndex, PlaybackItem item) {
     _watchdogTimer?.cancel();
     int ticks = 0;
     _watchdogTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) {
       ticks++;
-      if (!_userWantsPlay || !_isLoadingTrack) {
+      if (token != _playToken || !_userWantsPlay || !_isLoadingTrack) {
         timer.cancel();
         return;
       }
       final p = player;
       if (p != null) {
-        if (!p.playing) {
+        if (!p.playing && p.processingState == ProcessingState.ready) {
           try {
             p.play();
           } catch (e) {
@@ -967,24 +1119,43 @@ class PlaybackController extends ChangeNotifier {
         if (p.playing && p.position > const Duration(milliseconds: 200)) {
           _isLoadingTrack = false;
           _optimisticPlaying = null;
+          _playbackError = null;
+          _consecutiveFailures = 0;
           notifyListeners();
           timer.cancel();
           return;
         }
-      }
-      if (ticks > 12) {
-        if (p != null && !p.playing) {
-          try {
-            p.play();
-          } catch (_) {}
+        // Fail fast if player dropped to idle with zero progress after ~6s
+        if (ticks >= 24 &&
+            p.processingState == ProcessingState.idle &&
+            !p.playing &&
+            p.position == Duration.zero) {
+          timer.cancel();
+          unawaited(_handlePlaybackFailure(
+            token,
+            trackIndex,
+            item,
+            TimeoutException('Audio source failed to load'),
+          ));
+          return;
         }
-        _isLoadingTrack = false;
-        _optimisticPlaying = null;
-        notifyListeners();
+      }
+      // Hard upper bound (~15s) with no audio progress -> fail fast and auto-skip
+      if (ticks >= 60) {
         timer.cancel();
+        unawaited(_handlePlaybackFailure(
+          token,
+          trackIndex,
+          item,
+          TimeoutException('Playback timed out'),
+        ));
       }
     });
   }
+
+  /// Exposed for unit tests to verify stream URL resolution.
+  @visibleForTesting
+  String resolvePlaybackUrlForTest(PlaybackItem item) => _resolvePlaybackUrl(item);
 
   /// The current stream URL for the playing item.
   String get currentPlaybackUrl => currentItem?.url ?? '';

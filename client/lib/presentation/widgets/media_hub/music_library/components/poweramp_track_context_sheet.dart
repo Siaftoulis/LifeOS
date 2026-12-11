@@ -134,7 +134,7 @@ class PowerampTrackContextSheet extends StatelessWidget {
                 final isLocal = (track.filePath.isNotEmpty && !kIsWeb) || track.id.startsWith('local_');
                 final streamUrl = isLocal && track.filePath.isNotEmpty
                     ? track.filePath
-                    : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream.m4a?id=${track.id}&proxy=true';
+                    : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(track.id)}&proxy=true';
                 final item = PlaybackItem(
                   id: track.id,
                   url: streamUrl,

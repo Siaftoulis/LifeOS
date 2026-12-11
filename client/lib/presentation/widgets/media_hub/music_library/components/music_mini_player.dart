@@ -116,54 +116,75 @@ class MusicMiniPlayer extends StatelessWidget {
                                   ),
                                 ),
                                 const SizedBox(height: 2),
-                                Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        effectiveArtist.isNotEmpty
-                                            ? effectiveArtist
-                                            : 'LifeOS Audio',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: skin.textMuted,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ),
-                                    if (playbackController.activeStreamType.isNotEmpty) ...[
-                                      const SizedBox(width: 6),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 5, vertical: 1.5),
-                                        decoration: BoxDecoration(
-                                          color: skin.accent.withValues(alpha: 0.15),
-                                          borderRadius: BorderRadius.circular(4),
-                                          border: Border.all(
-                                            color: skin.accent.withValues(alpha: 0.35),
-                                            width: 0.5,
+                                if (playbackController.playbackError != null)
+                                  Row(
+                                    children: [
+                                      Icon(Icons.error_outline_rounded,
+                                          size: 13, color: skin.red),
+                                      const SizedBox(width: 4),
+                                      Expanded(
+                                        child: Text(
+                                          playbackController.playbackError!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: skin.red,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w500,
                                           ),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(Icons.bolt_rounded, size: 10, color: skin.accent),
-                                            const SizedBox(width: 2),
-                                            Text(
-                                              '${playbackController.activeStreamType.toUpperCase()}${playbackController.activeBitrate > 0 ? " ${playbackController.activeBitrate ~/ 1000}K" : ""}',
-                                              style: TextStyle(
-                                                color: skin.accent,
-                                                fontSize: 8.5,
-                                                fontWeight: FontWeight.w700,
-                                                letterSpacing: 0.2,
-                                              ),
-                                            ),
-                                          ],
                                         ),
                                       ),
                                     ],
-                                  ],
-                                ),
+                                  )
+                                else
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          effectiveArtist.isNotEmpty
+                                              ? effectiveArtist
+                                              : 'LifeOS Audio',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: skin.textMuted,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                      if (playbackController.activeStreamType.isNotEmpty) ...[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 5, vertical: 1.5),
+                                          decoration: BoxDecoration(
+                                            color: skin.accent.withValues(alpha: 0.15),
+                                            borderRadius: BorderRadius.circular(4),
+                                            border: Border.all(
+                                              color: skin.accent.withValues(alpha: 0.35),
+                                              width: 0.5,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(Icons.bolt_rounded, size: 10, color: skin.accent),
+                                              const SizedBox(width: 2),
+                                              Text(
+                                                '${playbackController.activeStreamType.toUpperCase()}${playbackController.activeBitrate > 0 ? " ${playbackController.activeBitrate ~/ 1000}K" : ""}',
+                                                style: TextStyle(
+                                                  color: skin.accent,
+                                                  fontSize: 8.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  letterSpacing: 0.2,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
                               ],
                             ),
                           ),

@@ -671,9 +671,11 @@ class MusicRepository extends DaemonRepository {
         body['duration'] = t.duration;
       }
       await ApiClient.instance.postDaemon('/api/v1/music/playlists/$playlistId/tracks', body);
+      await loadPlaylists();
       return true;
     } catch (e) {
       debugPrint('Add track to playlist error: $e');
+      await loadPlaylists();
       return false;
     }
   }
@@ -684,9 +686,11 @@ class MusicRepository extends DaemonRepository {
       await dao.removeTrackFromPlaylist(playlistId, trackId);
       await dao.updatePlaylistStats(playlistId);
       await ApiClient.instance.deleteDaemon('/api/v1/music/playlists/$playlistId/tracks/$trackId');
+      await loadPlaylists();
       return true;
     } catch (e) {
       debugPrint('Remove track from playlist error: $e');
+      await loadPlaylists();
       return false;
     }
   }

@@ -11,6 +11,7 @@ class PlaybackEngine {
   AudioPlayer? _player;
   bool _disposed = false;
   double _masterVolume = 1.0;
+  bool _repeatOne = false;
 
   void Function(AudioPlayer)? onPlayerChanged;
   void Function(bool isCrossfading)? onCrossfadeChanged;
@@ -18,6 +19,7 @@ class PlaybackEngine {
   bool get isAvailable => !_disposed;
   bool get isCrossfading => false;
   double get masterVolume => _masterVolume;
+  bool get repeatOne => _repeatOne;
   AudioPlayer? get player => _player;
 
   /// Lazily creates the single dedicated web player instance.
@@ -26,6 +28,8 @@ class PlaybackEngine {
     if (_player != null) return;
     try {
       _player = AudioPlayer();
+      await _player!.setVolume(_masterVolume);
+      await _player!.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off);
     } catch (e) {
       debugPrint('PlaybackEngine (web) init error: $e');
       return;
@@ -35,7 +39,11 @@ class PlaybackEngine {
   }
 
   /// Immediately silences any active stream and binds the new stream URL.
-  Future<void> setUrl(String url, {bool autoPlay = false}) async {
+  Future<void> setUrl(
+    String url, {
+    bool autoPlay = false,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     if (_player == null) await init();
     final p = _player;
     if (p == null) return;
@@ -48,30 +56,37 @@ class PlaybackEngine {
     debugPrint('PlaybackEngine (web) setUrl: $url');
     try {
       await p.setVolume(_masterVolume);
-      await p.setUrl(url);
+      await p.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off);
+      await p.setUrl(url).timeout(timeout);
       if (autoPlay) {
         unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine (web) play error: $e')));
       }
     } catch (e) {
       debugPrint('PlaybackEngine (web) setUrl error: $e');
+      unawaited(p.stop().catchError((_) {}));
       rethrow;
     }
   }
 
   String? get preloadedUrl => null;
+  bool isStandbyReadyFor(String url) => false;
   Future<bool> switchToStandbyIfPreloaded(String url) async => false;
 
-  Future<void> preloadStandby(String url) async {
+  Future<void> preloadStandby(
+    String url, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     // No-op on web to prevent dual HTML5 audio element lockups
   }
 
   void cancelCrossfade() {}
 
-  Future<void> startCrossfade({
+  Future<bool> startCrossfade({
     required Duration duration,
+    String? expectedUrl,
     VoidCallback? onSwapped,
   }) async {
-    onSwapped?.call();
+    return false;
   }
 
   Future<void> setMasterVolume(double vol) async {
@@ -109,6 +124,7 @@ class PlaybackEngine {
   }
 
   Future<void> setRepeatOne(bool one) async {
+    _repeatOne = one;
     final p = _player;
     if (p == null) return;
     await p.setLoopMode(one ? LoopMode.one : LoopMode.off);

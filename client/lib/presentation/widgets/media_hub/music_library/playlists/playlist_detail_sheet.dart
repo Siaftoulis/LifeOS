@@ -348,7 +348,7 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
                             ? _currentPlaylist.description
                             : (isSmart
                                 ? 'Rule: ${_currentPlaylist.smartType}${_currentPlaylist.smartConfig.isNotEmpty ? " (${_currentPlaylist.smartConfig})" : ""}'
-                                : '${_fullTracks.length} tracks'),
+                                : '${_isLoading ? _currentPlaylist.trackCount : _fullTracks.length} tracks'),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -358,7 +358,7 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        '${_fullTracks.length} songs',
+                        '${_isLoading ? _currentPlaylist.trackCount : _fullTracks.length} songs',
                         style: TextStyle(
                           color: isSmart ? skin.yellow : skin.accent,
                           fontSize: 12,

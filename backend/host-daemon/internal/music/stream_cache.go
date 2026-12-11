@@ -8,8 +8,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -98,15 +100,37 @@ func (c *StreamCache) Set(videoID string, item StreamCacheItem) {
 	c.items[videoID] = elem
 }
 
+// Delete evicts a single entry from the cache (e.g. after upstream 401/403/410/429).
+func (c *StreamCache) Delete(videoID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if elem, exists := c.items[videoID]; exists {
+		c.evictList.Remove(elem)
+		delete(c.items, videoID)
+	}
+}
+
 const bridgePort = "18785"
 const bridgeURL = "http://127.0.0.1:" + bridgePort
 
-var (
-	bridgeLaunchMu sync.Mutex
-	bridgeCmd      *exec.Cmd
+const (
+	bridgeBaseBackoff = 2 * time.Second
+	bridgeMaxBackoff  = 30 * time.Second
+	maxStreamCacheTTL = 4 * time.Hour
 )
 
-func isBridgeAlive() bool {
+var (
+	bridgeLaunchMu    sync.Mutex
+	bridgeCmd         *exec.Cmd
+	bridgeFailCount   int
+	bridgeNextAttempt time.Time
+	bridgeLastErr     error
+	bridgeAliveFn     = defaultIsBridgeAlive
+	bridgeNowFn       = time.Now
+)
+
+func defaultIsBridgeAlive() bool {
 	client := &http.Client{Timeout: 600 * time.Millisecond}
 	resp, err := client.Get(bridgeURL + "/health")
 	if err != nil {
@@ -116,15 +140,49 @@ func isBridgeAlive() bool {
 	return resp.StatusCode == http.StatusOK
 }
 
+func isBridgeAlive() bool {
+	return bridgeAliveFn()
+}
+
+func recordBridgeFailureLocked(err error) {
+	bridgeFailCount++
+	shift := bridgeFailCount - 1
+	if shift > 4 {
+		shift = 4
+	}
+	backoff := bridgeBaseBackoff << shift
+	if backoff > bridgeMaxBackoff {
+		backoff = bridgeMaxBackoff
+	}
+	bridgeNextAttempt = bridgeNowFn().Add(backoff)
+	bridgeLastErr = err
+}
+
+func resetBridgeFailureLocked() {
+	bridgeFailCount = 0
+	bridgeNextAttempt = time.Time{}
+	bridgeLastErr = nil
+}
+
 // ensureNewPipeBridge verifies that the in-memory JVM bridge is listening on port 18785.
+// Failed starts apply exponential backoff and a negative cache so repeated requests do not
+// stall for 5s each. Spawned child processes are always reaped in a background goroutine.
 func ensureNewPipeBridge() error {
 	if isBridgeAlive() {
+		bridgeLaunchMu.Lock()
+		resetBridgeFailureLocked()
+		bridgeLaunchMu.Unlock()
 		return nil
 	}
 	bridgeLaunchMu.Lock()
 	defer bridgeLaunchMu.Unlock()
 	if isBridgeAlive() {
+		resetBridgeFailureLocked()
 		return nil
+	}
+
+	if !bridgeNextAttempt.IsZero() && bridgeNowFn().Before(bridgeNextAttempt) && bridgeLastErr != nil {
+		return fmt.Errorf("newpipe-bridge backoff active: %w", bridgeLastErr)
 	}
 
 	jarPath := os.Getenv("NEWPIPE_BRIDGE_JAR")
@@ -143,7 +201,9 @@ func ensureNewPipeBridge() error {
 	}
 
 	if jarPath == "" {
-		return fmt.Errorf("newpipe-bridge jar not found; set NEWPIPE_BRIDGE_JAR")
+		err := fmt.Errorf("newpipe-bridge jar not found; set NEWPIPE_BRIDGE_JAR")
+		recordBridgeFailureLocked(err)
+		return err
 	}
 
 	javaBin := "java"
@@ -157,19 +217,72 @@ func ensureNewPipeBridge() error {
 	log.Printf("music: starting in-memory newpipe-bridge: %s -jar %s --port %s", javaBin, jarPath, bridgePort)
 	cmd := exec.Command(javaBin, "-jar", jarPath, "--port", bridgePort)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("spawn newpipe-bridge failed: %w", err)
+		spawnErr := fmt.Errorf("spawn newpipe-bridge failed: %w", err)
+		recordBridgeFailureLocked(spawnErr)
+		return spawnErr
 	}
 	bridgeCmd = cmd
 
+	// Always reap the child process so a crashed/killed JVM never becomes a zombie.
+	doneCh := make(chan struct{})
+	go func(c *exec.Cmd) {
+		waitErr := c.Wait()
+		close(doneCh)
+		bridgeLaunchMu.Lock()
+		if bridgeCmd == c {
+			bridgeCmd = nil
+		}
+		bridgeLaunchMu.Unlock()
+		if waitErr != nil {
+			log.Printf("music: newpipe-bridge exited: %v", waitErr)
+		} else {
+			log.Printf("music: newpipe-bridge exited cleanly")
+		}
+	}(cmd)
+
+	exitedEarly := false
 	for i := 0; i < 35; i++ {
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-doneCh:
+			exitedEarly = true
+		case <-time.After(150 * time.Millisecond):
+		}
+		if exitedEarly {
+			break
+		}
 		if isBridgeAlive() {
+			resetBridgeFailureLocked()
 			log.Printf("music: newpipe-bridge is online on port %s", bridgePort)
 			return nil
 		}
 	}
 
-	return fmt.Errorf("newpipe-bridge did not report healthy within 5s")
+	// Kill unresponsive bridge so it cannot linger on the port; the reaper goroutine will reap it.
+	if !exitedEarly && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+	timeoutErr := fmt.Errorf("newpipe-bridge did not report healthy within 5s")
+	recordBridgeFailureLocked(timeoutErr)
+	return timeoutErr
+}
+
+// computeStreamExpiry returns a safe cache expiration capped at maxStreamCacheTTL (4h)
+// and earlier than any signed `expire` query parameter embedded in the YouTube stream URL.
+func computeStreamExpiry(rawURL string, now time.Time) time.Time {
+	maxExp := now.Add(maxStreamCacheTTL)
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return maxExp
+	}
+	if expStr := u.Query().Get("expire"); expStr != "" {
+		if expSec, err := strconv.ParseInt(expStr, 10, 64); err == nil && expSec > 0 {
+			safeURLTTL := time.Unix(expSec, 0).Add(-15 * time.Minute)
+			if safeURLTTL.After(now) && safeURLTTL.Before(maxExp) {
+				return safeURLTTL
+			}
+		}
+	}
+	return maxExp
 }
 
 type bridgeStreamsResponse struct {
@@ -246,7 +359,7 @@ func ResolveAudioStream(ctx context.Context, videoID string) (StreamCacheItem, e
 		StreamType: streamType,
 		Bitrate:    bitrate,
 		Itag:       itag,
-		ExpiresAt:  time.Now().Add(5*time.Hour + 30*time.Minute), // YouTube signed links valid 6h
+		ExpiresAt:  computeStreamExpiry(targetURL, time.Now()),
 	}
 
 	GlobalStreamCache.Set(videoID, item)

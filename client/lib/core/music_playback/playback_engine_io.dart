@@ -19,11 +19,25 @@ class PlaybackEngine {
   bool _disposed = false;
 
   double _masterVolume = 1.0;
+  bool _repeatOne = false;
   bool _isCrossfading = false;
   Timer? _crossfadeTimer;
+  int _crossfadeGen = 0;
+  int _preloadGen = 0;
 
   String? _preloadedUrl;
   String? get preloadedUrl => _preloadedUrl;
+  bool get repeatOne => _repeatOne;
+
+  /// True only when the standby player has confirmed a loaded, playable source
+  /// matching [url].
+  bool isStandbyReadyFor(String url) {
+    final sb = standbyPlayer;
+    if (sb == null || _preloadedUrl != url) return false;
+    final ps = sb.processingState;
+    return sb.audioSource != null &&
+        (ps == ProcessingState.ready || ps == ProcessingState.buffering);
+  }
 
   void Function(AudioPlayer)? onPlayerChanged;
   void Function(bool isCrossfading)? onCrossfadeChanged;
@@ -61,6 +75,11 @@ class PlaybackEngine {
     return p;
   }
 
+  Future<void> _applyPlayerSettings(AudioPlayer p) async {
+    await p.setVolume(_masterVolume);
+    await p.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off);
+  }
+
   /// Creates the primary and standby players once, wiring the platform audio pipeline
   /// and attaching DSP.
   Future<void> init({bool withPipeline = true}) async {
@@ -70,6 +89,7 @@ class PlaybackEngine {
     _playerB = await _createPlayer(withPipeline: withPipeline);
     _activeIsA = true;
 
+    await _applyPlayerSettings(_playerA!);
     AudioDspService.instance.attachPlayer(_playerA!);
     onPlayerChanged?.call(_playerA!);
   }
@@ -97,24 +117,31 @@ class PlaybackEngine {
   /// Sets the active track URL on the active player.
   /// If [autoPlay] is true, instructs ExoPlayer / audio engine to start playback eagerly
   /// as soon as the first byte packets arrive, preventing buffering stalls on Xiaomi / MIUI.
-  Future<void> setUrl(String url, {bool autoPlay = false}) async {
+  Future<void> setUrl(
+    String url, {
+    bool autoPlay = false,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     if (_playerA == null) await init();
-    _cancelCrossfade();
+    _cancelCrossfade(silenceStandby: true);
     final p = activePlayer;
     if (p == null) return;
+    _preloadGen++;
     _preloadedUrl = null;
-    p.setVolume(_masterVolume);
+    await _applyPlayerSettings(p);
 
     if (autoPlay) {
       unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine eager play error: $e')));
     }
 
     try {
-      await _loadSource(p, url);
+      await _loadSource(p, url).timeout(timeout);
     } catch (e) {
       debugPrint('PlaybackEngine setUrl error: $e');
+      unawaited(p.stop().catchError((_) {}));
       rethrow;
     }
+    await _applyPlayerSettings(p);
     AudioDspService.instance.reapply();
     if (autoPlay) {
       unawaited(p.play().catchError((e) => null));
@@ -123,36 +150,58 @@ class PlaybackEngine {
 
   /// Preloads an upcoming track on the standby player at volume 0.0
   /// so it is primed for an instant 0ms transition or DJ crossfade.
-  Future<void> preloadStandby(String url) async {
+  /// [_preloadedUrl] is only published after [_loadSource] succeeds and the
+  /// standby player confirms a ready/buffering source.
+  Future<void> preloadStandby(
+    String url, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     if (_playerA == null) await init();
     final sb = standbyPlayer;
     if (sb == null) return;
-    if (_preloadedUrl == url) return; // already loaded!
+    if (isStandbyReadyFor(url)) return; // already confirmed ready!
+    final gen = ++_preloadGen;
+    _preloadedUrl = null;
     try {
-      _preloadedUrl = url;
       await sb.setVolume(0.0);
-      await _loadSource(sb, url);
+      await _loadSource(sb, url).timeout(timeout);
+      if (gen == _preloadGen &&
+          sb == standbyPlayer &&
+          sb.audioSource != null &&
+          (sb.processingState == ProcessingState.ready ||
+              sb.processingState == ProcessingState.buffering)) {
+        _preloadedUrl = url;
+      } else {
+        _preloadedUrl = null;
+      }
     } catch (e) {
+      if (gen == _preloadGen) {
+        _preloadedUrl = null;
+      }
+      unawaited(sb.stop().catchError((_) {}));
       debugPrint('PlaybackEngine preloadStandby note: $e');
     }
   }
 
-  /// Instantly promotes the standby player to active in 0ms if it already holds the desired URL.
+  /// Instantly promotes the standby player to active in 0ms if it already holds
+  /// a confirmed playable source for [url].
   Future<bool> switchToStandbyIfPreloaded(String url) async {
-    if (_preloadedUrl != url) return false;
+    if (!isStandbyReadyFor(url)) return false;
     final outgoing = activePlayer;
     final incoming = standbyPlayer;
     if (incoming == null) return false;
 
-    _cancelCrossfade();
+    _cancelCrossfade(silenceStandby: false);
     try {
-      unawaited(outgoing?.stop());
+      unawaited(outgoing?.stop().catchError((_) {}));
       _activeIsA = !_activeIsA;
+      _preloadGen++;
       _preloadedUrl = null;
-      await activePlayer?.setVolume(_masterVolume);
-      await activePlayer?.play();
-      AudioDspService.instance.attachPlayer(activePlayer!);
-      onPlayerChanged?.call(activePlayer!);
+      final newActive = activePlayer!;
+      await _applyPlayerSettings(newActive);
+      await newActive.play();
+      AudioDspService.instance.attachPlayer(newActive);
+      onPlayerChanged?.call(newActive);
       return true;
     } catch (e) {
       debugPrint('switchToStandbyIfPreloaded error: $e');
@@ -164,34 +213,58 @@ class PlaybackEngine {
   /// gainOut = cos(t * pi / 2)
   /// gainIn  = sin(t * pi / 2)
   /// Preserves constant acoustic energy without halfway volume dips.
-  Future<void> startCrossfade({
+  /// Returns `false` (without stopping the current track) if the standby player
+  /// does not hold a confirmed playable source.
+  Future<bool> startCrossfade({
     required Duration duration,
+    String? expectedUrl,
     VoidCallback? onSwapped,
   }) async {
     final outgoing = activePlayer;
     final incoming = standbyPlayer;
-    if (outgoing == null || incoming == null || duration.inMilliseconds <= 0) {
-      // 0ms Gapless immediate switch
-      _cancelCrossfade();
-      await outgoing?.stop();
-      _activeIsA = !_activeIsA;
-      await activePlayer?.setVolume(_masterVolume);
-      await activePlayer?.play();
-      AudioDspService.instance.attachPlayer(activePlayer!);
-      onPlayerChanged?.call(activePlayer!);
-      onSwapped?.call();
-      return;
+    if (outgoing == null || incoming == null) return false;
+
+    final standbyReady = expectedUrl != null
+        ? isStandbyReadyFor(expectedUrl)
+        : (incoming.audioSource != null &&
+            (incoming.processingState == ProcessingState.ready ||
+                incoming.processingState == ProcessingState.buffering));
+    if (!standbyReady) {
+      return false;
     }
 
-    _cancelCrossfade();
+    if (duration.inMilliseconds <= 0) {
+      // 0ms Gapless immediate switch
+      _cancelCrossfade(silenceStandby: false);
+      await outgoing.stop();
+      _activeIsA = !_activeIsA;
+      _preloadGen++;
+      _preloadedUrl = null;
+      final newActive = activePlayer!;
+      await _applyPlayerSettings(newActive);
+      await newActive.play();
+      AudioDspService.instance.attachPlayer(newActive);
+      onPlayerChanged?.call(newActive);
+      onSwapped?.call();
+      return true;
+    }
+
+    _cancelCrossfade(silenceStandby: false);
+    final gen = ++_crossfadeGen;
     _isCrossfading = true;
     onCrossfadeChanged?.call(true);
 
-    await incoming.setVolume(0.0);
     try {
+      await incoming.setVolume(0.0);
+      await incoming.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off);
       await incoming.play();
     } catch (e) {
       debugPrint('PlaybackEngine crossfade start incoming error: $e');
+      if (gen == _crossfadeGen) {
+        _isCrossfading = false;
+        onCrossfadeChanged?.call(false);
+      }
+      return false;
     }
 
     // Step calculations: 50ms intervals
@@ -201,6 +274,10 @@ class PlaybackEngine {
     bool hasSwappedActive = false;
 
     _crossfadeTimer = Timer.periodic(const Duration(milliseconds: tickMs), (timer) async {
+      if (gen != _crossfadeGen || _disposed) {
+        timer.cancel();
+        return;
+      }
       currentStep++;
       final t = (currentStep / totalSteps).clamp(0.0, 1.0);
 
@@ -213,36 +290,61 @@ class PlaybackEngine {
         await incoming.setVolume((gainIn * _masterVolume).clamp(0.0, 1.0));
       } catch (_) {}
 
+      if (gen != _crossfadeGen || _disposed) {
+        timer.cancel();
+        return;
+      }
+
       // Swap active player on first tick so Now Playing displays the incoming song
       if (!hasSwappedActive && currentStep >= 1) {
         hasSwappedActive = true;
         _activeIsA = !_activeIsA;
-        AudioDspService.instance.attachPlayer(activePlayer!);
-        onPlayerChanged?.call(activePlayer!);
+        final newActive = activePlayer!;
+        unawaited(newActive.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off).catchError((_) {}));
+        AudioDspService.instance.attachPlayer(newActive);
+        onPlayerChanged?.call(newActive);
         onSwapped?.call();
       }
 
       if (currentStep >= totalSteps) {
         timer.cancel();
+        if (gen != _crossfadeGen) return;
+        _crossfadeTimer = null;
         _isCrossfading = false;
         onCrossfadeChanged?.call(false);
         _preloadedUrl = null;
         try {
           await outgoing.stop();
+          await outgoing.setLoopMode(LoopMode.off);
           await outgoing.setVolume(_masterVolume);
-          await incoming.setVolume(_masterVolume);
+          await _applyPlayerSettings(incoming);
         } catch (_) {}
       }
     });
+    return true;
   }
 
-  void cancelCrossfade() => _cancelCrossfade();
+  void cancelCrossfade() => _cancelCrossfade(silenceStandby: true);
 
-  void _cancelCrossfade() {
+  void _cancelCrossfade({bool silenceStandby = true}) {
+    _crossfadeGen++;
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
-    if (_isCrossfading) {
-      _isCrossfading = false;
+    final wasCrossfading = _isCrossfading;
+    _isCrossfading = false;
+    if (silenceStandby) {
+      final sb = standbyPlayer;
+      if (sb != null && (wasCrossfading || sb.playing)) {
+        _preloadGen++;
+        _preloadedUrl = null;
+        unawaited(sb.stop().catchError((_) {}));
+      }
+      final active = activePlayer;
+      if (active != null && wasCrossfading) {
+        unawaited(active.setVolume(_masterVolume).catchError((_) {}));
+      }
+    }
+    if (wasCrossfading) {
       onCrossfadeChanged?.call(false);
     }
   }
@@ -290,6 +392,7 @@ class PlaybackEngine {
   }
 
   Future<void> setRepeatOne(bool one) async {
+    _repeatOne = one;
     final p = activePlayer;
     if (p == null) return;
     await p.setLoopMode(one ? LoopMode.one : LoopMode.off);

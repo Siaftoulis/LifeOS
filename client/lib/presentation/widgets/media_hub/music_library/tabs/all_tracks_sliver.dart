@@ -61,7 +61,7 @@ class TrackTile extends StatelessWidget {
 
   void _showMetadata(BuildContext context) {
     final streamUrl =
-        '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream.m4a?id=${track.id}&proxy=true';
+        '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(track.id)}&proxy=true';
     TrackMetadataModal.show(
       context,
       title: track.title,

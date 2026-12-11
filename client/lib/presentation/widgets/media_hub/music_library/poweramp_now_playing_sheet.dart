@@ -179,6 +179,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   Timer? _feedbackTimer;
   Timer? _longPressSeekTimer;
   late final FocusNode _focusNode;
+  String? _lastShownError;
 
   final List<double> _peakCaps = List.filled(32, 0.0);
   final List<double> _capVelocities = List.filled(32, 0.0);
@@ -254,6 +255,13 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   void _onPlaybackChanged() {
     if (!mounted) return;
     final isPlaying = PlaybackController.instance.isPlaying;
+    final err = PlaybackController.instance.playbackError;
+    if (err != null && err != _lastShownError) {
+      _lastShownError = err;
+      _showFeedback(err, Icons.error_outline_rounded, duration: const Duration(seconds: 3));
+    } else if (err == null) {
+      _lastShownError = null;
+    }
     if (isPlaying) {
       if (!_visualizerAnim.isAnimating) _visualizerAnim.repeat();
       if (!_visualizerStopwatch.isRunning) _visualizerStopwatch.start();
@@ -302,13 +310,17 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     super.dispose();
   }
 
-  void _showFeedback(String text, IconData icon) {
+  void _showFeedback(
+    String text,
+    IconData icon, {
+    Duration duration = const Duration(milliseconds: 900),
+  }) {
     _feedbackTimer?.cancel();
     setState(() {
       _feedbackText = text;
       _feedbackIcon = icon;
     });
-    _feedbackTimer = Timer(const Duration(milliseconds: 900), () {
+    _feedbackTimer = Timer(duration, () {
       if (mounted) setState(() => _feedbackText = null);
     });
   }

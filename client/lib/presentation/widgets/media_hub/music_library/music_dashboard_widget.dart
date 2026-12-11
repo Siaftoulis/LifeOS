@@ -189,6 +189,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   bool _hasPrecachedMixesOnLaunch = false;
   List<MusicTrack> _recommendedTracks = [];
   List<MusicTrack> _dailyMixTracks = [];
+  String? _lastShownPlaybackError;
 
   @override
   void initState() {
@@ -210,6 +211,32 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   void _playbackChanged() {
     final item = _pc.currentItem;
     if (!mounted) return;
+
+    final err = _pc.playbackError;
+    if (err != null && err != _lastShownPlaybackError) {
+      _lastShownPlaybackError = err;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(err),
+          backgroundColor: context.skin.red,
+          duration: const Duration(seconds: 4),
+          action: SnackBarAction(
+            label: 'Retry',
+            textColor: Colors.white,
+            onPressed: () {
+              final idx = _pc.currentIndex;
+              if (idx >= 0 && idx < _pc.queue.length) {
+                _pc.playAt(idx);
+              }
+            },
+          ),
+        ),
+      );
+    } else if (err == null) {
+      _lastShownPlaybackError = null;
+    }
+
     if (item == null) {
       if (_currentTrackId.isNotEmpty) {
         setState(() {
@@ -485,7 +512,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     if (offline != null && offline.isNotEmpty) {
       return offline;
     }
-    return '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream.m4a?id=$trackId&proxy=true';
+    return '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(trackId)}&proxy=true';
   }
 
   void _playTrackList(List<MusicTrack> list, int startIndex) {

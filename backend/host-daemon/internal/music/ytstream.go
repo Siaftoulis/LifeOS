@@ -9,8 +9,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+)
+
+// Injectable hooks for unit tests.
+var (
+	resolveAudioStreamFn = ResolveAudioStream
+	upstreamHTTPClient   = http.DefaultClient
 )
 
 // HandleResolveStreamURL returns a JSON response containing the stream endpoint URL and starts caching.
@@ -76,7 +83,7 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]any{
-		"url":         fmt.Sprintf("/api/v1/music/ytstream/stream.m4a?id=%s&proxy=true", id),
+		"url":         fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id),
 		"direct_url":  stream.URL,
 		"stream_type": stream.StreamType,
 		"bitrate":     stream.Bitrate,
@@ -103,10 +110,15 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 // Otherwise, it immediately resolves the direct signed stream URL and proxies with 206 Range audio headers,
 // completely eliminating yt-dlp CLI subprocess execution and GoogleVideo IP-binding failures on clients.
 func HandleYTStream(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	serveYTStreamByID(w, r, id)
+}
+
+func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "*")
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Stream-Error")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Expires", "0")
@@ -116,7 +128,7 @@ func HandleYTStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	id = strings.TrimSpace(id)
 	if id == "" {
 		http.Error(w, "Missing video id", http.StatusBadRequest)
 		return
@@ -139,9 +151,10 @@ func HandleYTStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Resolve direct signed audio stream URL via in-memory cache/bridge (Zero CLI subprocesses)
-	stream, err := ResolveAudioStream(r.Context(), id)
+	stream, err := resolveAudioStreamFn(r.Context(), id)
 	if err != nil {
 		log.Printf("music ytstream %s failed to resolve: %v", id, err)
+		w.Header().Set("X-Stream-Error", "resolve-failed")
 		http.Error(w, "Failed to fetch audio stream", http.StatusBadGateway)
 		return
 	}
@@ -153,27 +166,183 @@ func HandleYTStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proxyLiveAudio(w, r, stream.URL)
+	proxyLiveAudio(w, r, id, stream)
 }
 
-func proxyLiveAudio(w http.ResponseWriter, r *http.Request, directURL string) {
-	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, directURL, nil)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+func isUpstreamRetryableStatus(status int) bool {
+	return status == http.StatusUnauthorized ||
+		status == http.StatusForbidden ||
+		status == http.StatusGone ||
+		status == http.StatusTooManyRequests
+}
+
+func isStartOfStreamRequest(r *http.Request) bool {
+	rng := strings.TrimSpace(r.Header.Get("Range"))
+	return rng == "" || strings.HasPrefix(rng, "bytes=0-")
+}
+
+// sniffMagicAudioContentType inspects leading magic bytes of an audio container.
+// Returns "" when the bytes do not match a known signature.
+func sniffMagicAudioContentType(buf []byte) string {
+	if len(buf) < 4 {
+		return ""
+	}
+	if bytes.HasPrefix(buf, []byte("\x1a\x45\xdf\xa3")) {
+		return `audio/webm; codecs="opus"`
+	}
+	if bytes.HasPrefix(buf, []byte("ID3")) || (buf[0] == 0xff && (buf[1]&0xe0) == 0xe0) {
+		return "audio/mpeg"
+	}
+	if bytes.HasPrefix(buf, []byte("OggS")) {
+		return "audio/ogg"
+	}
+	if bytes.HasPrefix(buf, []byte("fLaC")) {
+		return "audio/flac"
+	}
+	if len(buf) >= 8 && (string(buf[4:8]) == "ftyp" || bytes.Contains(buf[:min(len(buf), 64)], []byte("ftyp"))) {
+		return "audio/mp4"
+	}
+	return ""
+}
+
+// resolveAudioContentType determines the accurate audio MIME type without mislabeling
+// WebM/Opus bytes as audio/mp4.
+func resolveAudioContentType(sniffBuf []byte, stream StreamCacheItem, upstreamCT string) string {
+	// 1. Magic byte sniffing on start-of-stream bytes is authoritative.
+	if sniffed := sniffMagicAudioContentType(sniffBuf); sniffed != "" {
+		return sniffed
 	}
 
-	outReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
-	if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
-		outReq.Header.Set("Range", rangeHeader)
+	// 2. Preserve concrete upstream audio/* Content-Type unchanged.
+	ctLower := strings.ToLower(strings.TrimSpace(upstreamCT))
+	if strings.HasPrefix(ctLower, "audio/") {
+		return upstreamCT
 	}
 
-	resp, err := http.DefaultClient.Do(outReq)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+	// 3. Infer from resolved stream itag / codec metadata.
+	switch stream.Itag {
+	case 251, 250, 249:
+		return `audio/webm; codecs="opus"`
+	case 140, 139, 141:
+		return "audio/mp4"
+	}
+
+	stLower := strings.ToLower(strings.TrimSpace(stream.StreamType))
+	if strings.Contains(stLower, "opus") || strings.Contains(stLower, "webm") {
+		return `audio/webm; codecs="opus"`
+	}
+	if strings.Contains(stLower, "aac") || strings.Contains(stLower, "mp4") || strings.Contains(stLower, "m4a") {
+		return "audio/mp4"
+	}
+	if strings.Contains(stLower, "mp3") || strings.Contains(stLower, "mpeg") {
+		return "audio/mpeg"
+	}
+	if strings.Contains(stLower, "flac") {
+		return "audio/flac"
+	}
+	if strings.Contains(stLower, "ogg") || strings.Contains(stLower, "vorbis") {
+		return "audio/ogg"
+	}
+
+	// 4. Correct video/* container types to their matching audio/* MIME type.
+	if strings.HasPrefix(ctLower, "video/webm") {
+		return "audio/webm"
+	}
+	if strings.HasPrefix(ctLower, "video/mp4") {
+		return "audio/mp4"
+	}
+
+	return "audio/mp4"
+}
+
+func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stream StreamCacheItem) {
+	current := stream
+	var resp *http.Response
+
+	for attempt := 0; attempt < 2; attempt++ {
+		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, current.URL, nil)
+		if err != nil {
+			w.Header().Set("X-Stream-Error", "request-build-failed")
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		outReq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+		if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
+			outReq.Header.Set("Range", rangeHeader)
+		}
+
+		var doErr error
+		resp, doErr = upstreamHTTPClient.Do(outReq)
+		if doErr != nil {
+			GlobalStreamCache.Delete(videoID)
+			if attempt == 0 && r.Context().Err() == nil {
+				if fresh, rErr := resolveAudioStreamFn(r.Context(), videoID); rErr == nil {
+					current = fresh
+					continue
+				}
+			}
+			w.Header().Set("X-Stream-Error", "upstream-network")
+			http.Error(w, doErr.Error(), http.StatusBadGateway)
+			return
+		}
+
+		if isUpstreamRetryableStatus(resp.StatusCode) {
+			statusCode := resp.StatusCode
+			retryAfter := resp.Header.Get("Retry-After")
+			resp.Body.Close()
+
+			// Always evict stale/rejected cache entry immediately.
+			GlobalStreamCache.Delete(videoID)
+
+			if attempt == 0 && r.Context().Err() == nil {
+				log.Printf("music ytstream %s upstream HTTP %d; evicting cache and re-resolving once", videoID, statusCode)
+				if statusCode == http.StatusTooManyRequests {
+					waitDur := 500 * time.Millisecond
+					if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && secs > 0 {
+						waitDur = time.Duration(min(secs, 2)) * time.Second
+					}
+					select {
+					case <-time.After(waitDur):
+					case <-r.Context().Done():
+						return
+					}
+				}
+				fresh, rErr := resolveAudioStreamFn(r.Context(), videoID)
+				if rErr == nil {
+					current = fresh
+					continue
+				}
+				log.Printf("music ytstream %s re-resolve after HTTP %d failed: %v", videoID, statusCode, rErr)
+			}
+
+			GlobalStreamCache.Delete(videoID)
+			w.Header().Set("X-Stream-Error", fmt.Sprintf("upstream-%d", statusCode))
+			http.Error(w, fmt.Sprintf("Upstream stream rejected with HTTP %d", statusCode), http.StatusBadGateway)
+			return
+		}
+
+		break
+	}
+
+	if resp == nil {
+		w.Header().Set("X-Stream-Error", "upstream-empty")
+		http.Error(w, "Upstream stream unavailable", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+
+	// For GET requests starting at byte 0, peek the first chunk so magic bytes can confirm the container.
+	var firstChunk []byte
+	var firstReadErr error
+	buf := make([]byte, 32*1024)
+	if r.Method != http.MethodHead && isStartOfStreamRequest(r) {
+		var n int
+		n, firstReadErr = resp.Body.Read(buf)
+		if n > 0 {
+			firstChunk = buf[:n]
+		}
+	}
 
 	for k, v := range resp.Header {
 		w.Header()[k] = v
@@ -183,32 +352,37 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, directURL string) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "*")
-	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Stream-Error")
 	w.Header().Set("Accept-Ranges", "bytes")
 
-	// Crucial: Override video/mp4 or video/webm to audio/* MIME types
-	// HTML5 <audio> / just_audio_web / ExoPlayer / media_kit expect audio container types
-	ct := resp.Header.Get("Content-Type")
-	if strings.HasPrefix(ct, "video/mp4") || ct == "" || strings.HasPrefix(ct, "application/") {
-		w.Header().Set("Content-Type", "audio/mp4")
-	} else if strings.HasPrefix(ct, "video/webm") {
-		w.Header().Set("Content-Type", "audio/webm")
-	}
+	contentType := resolveAudioContentType(firstChunk, current, resp.Header.Get("Content-Type"))
+	w.Header().Set("Content-Type", contentType)
 
 	w.WriteHeader(resp.StatusCode)
 	if r.Method != http.MethodHead {
 		flusher, hasFlusher := w.(http.Flusher)
-		buf := make([]byte, 32*1024)
-		first := true
+		flushedFirst := false
+		if len(firstChunk) > 0 {
+			if _, wErr := w.Write(firstChunk); wErr != nil {
+				return
+			}
+			if hasFlusher {
+				flusher.Flush()
+				flushedFirst = true
+			}
+		}
+		if firstReadErr != nil {
+			return
+		}
 		for {
 			n, rErr := resp.Body.Read(buf)
 			if n > 0 {
 				if _, wErr := w.Write(buf[:n]); wErr != nil {
 					break
 				}
-				if first && hasFlusher {
+				if !flushedFirst && hasFlusher {
 					flusher.Flush()
-					first = false
+					flushedFirst = true
 				}
 			}
 			if rErr != nil {
@@ -231,15 +405,9 @@ func serveCachedFile(w http.ResponseWriter, r *http.Request, filePath string, st
 	n, _ := file.Read(buf)
 	_, _ = file.Seek(0, 0) // rewind
 
-	contentType := "audio/mp4"
-	if n >= 4 {
-		if bytes.HasPrefix(buf, []byte("\x1a\x45\xdf\xa3")) {
-			contentType = "audio/webm; codecs=\"opus\""
-		} else if bytes.HasPrefix(buf, []byte("ID3")) || (buf[0] == 0xff && (buf[1]&0xe0) == 0xe0) {
-			contentType = "audio/mpeg"
-		} else if n >= 8 && (string(buf[4:8]) == "ftyp" || bytes.Contains(buf[:n], []byte("ftyp"))) {
-			contentType = "audio/mp4"
-		}
+	contentType := sniffMagicAudioContentType(buf[:n])
+	if contentType == "" {
+		contentType = "audio/mp4"
 	}
 
 	w.Header().Set("Content-Type", contentType)

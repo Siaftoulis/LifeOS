@@ -21,20 +21,24 @@ func HandleGetPlaylists(w http.ResponseWriter, r *http.Request) {
 	isSmart := r.URL.Query().Get("smart")
 	userID := r.URL.Query().Get("user_id")
 
-	query := "SELECT id, COALESCE(user_id, 'panospds'), name, description, cover_art_url, is_smart, smart_type, smart_config, track_count, total_duration, created_at, updated_at FROM playlists WHERE 1=1"
+	query := `SELECT p.id, COALESCE(p.user_id, 'panospds'), p.name, p.description, p.cover_art_url,
+		p.is_smart, p.smart_type, p.smart_config,
+		(SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count,
+		(SELECT COALESCE(SUM(COALESCE(mt.duration, 0)), 0) FROM playlist_tracks pt LEFT JOIN music_tracks mt ON mt.id = pt.track_id WHERE pt.playlist_id = p.id) AS total_duration,
+		p.created_at, p.updated_at FROM playlists p WHERE 1=1`
 	var args []any
 	if isSmart == "true" {
-		query += " AND is_smart = 1"
+		query += " AND p.is_smart = 1"
 	} else if isSmart == "false" {
-		query += " AND is_smart = 0"
+		query += " AND p.is_smart = 0"
 	}
 
 	if userID != "" {
-		query += " AND (user_id = ? OR is_smart = 1)"
+		query += " AND (p.user_id = ? OR p.is_smart = 1)"
 		args = append(args, userID)
 	}
 
-	query += " ORDER BY updated_at DESC"
+	query += " ORDER BY p.updated_at DESC"
 
 	rows, err := DB.Query(query, args...)
 	if err != nil {
@@ -114,7 +118,10 @@ func HandleGetPlaylist(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var p Playlist
 	var desc, coverArt, smartType, smartConfig sql.NullString
-	err := DB.QueryRow("SELECT id, name, description, cover_art_url, is_smart, smart_type, smart_config, track_count, total_duration, created_at, updated_at FROM playlists WHERE id = ?", id).
+	err := DB.QueryRow(`SELECT p.id, p.name, p.description, p.cover_art_url, p.is_smart, p.smart_type, p.smart_config,
+		(SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count,
+		(SELECT COALESCE(SUM(COALESCE(mt.duration, 0)), 0) FROM playlist_tracks pt LEFT JOIN music_tracks mt ON mt.id = pt.track_id WHERE pt.playlist_id = p.id) AS total_duration,
+		p.created_at, p.updated_at FROM playlists p WHERE p.id = ?`, id).
 		Scan(&p.ID, &p.Name, &desc, &coverArt, &p.IsSmart, &smartType, &smartConfig, &p.TrackCount, &p.TotalDuration, &p.CreatedAt, &p.UpdatedAt)
 	if err == sql.ErrNoRows {
 		http.Error(w, "Playlist not found", http.StatusNotFound)
@@ -490,27 +497,31 @@ func buildSmartPlaylistQuery(smartType, smartConfig string, isStats bool) (strin
 			q += "ORDER BY mt.file_path"
 		}
 	case "recently_added":
-		q = "SELECT " + cols + " FROM music_tracks mt "
-		if !isStats {
-			q += "ORDER BY mt.added_at DESC LIMIT 100"
+		if isStats {
+			q = "SELECT COUNT(*), COALESCE(SUM(duration), 0) FROM (SELECT COALESCE(mt.duration, 0) AS duration FROM music_tracks mt ORDER BY mt.added_at DESC LIMIT 100)"
+		} else {
+			q = "SELECT " + cols + " FROM music_tracks mt ORDER BY mt.added_at DESC LIMIT 100"
 		}
 	case "most_played":
-		q = "SELECT " + cols + " FROM music_tracks mt WHERE mt.play_count > 0 "
-		if !isStats {
-			q += "ORDER BY mt.play_count DESC, mt.title LIMIT 100"
+		if isStats {
+			q = "SELECT COUNT(*), COALESCE(SUM(duration), 0) FROM (SELECT COALESCE(mt.duration, 0) AS duration FROM music_tracks mt WHERE mt.play_count > 0 ORDER BY mt.play_count DESC, mt.title LIMIT 100)"
+		} else {
+			q = "SELECT " + cols + " FROM music_tracks mt WHERE mt.play_count > 0 ORDER BY mt.play_count DESC, mt.title LIMIT 100"
 		}
 	default:
 		cfg := strings.ToLower(strings.TrimSpace(smartConfig))
 		if cfg != "" {
-			q = "SELECT " + cols + " FROM music_tracks mt WHERE LOWER(mt.genre) LIKE ? OR LOWER(mt.file_path) LIKE ? OR LOWER(mt.title) LIKE ? "
-			args = append(args, "%"+cfg+"%", "%"+cfg+"%", "%"+cfg+"%")
-			if !isStats {
-				q += "ORDER BY mt.artist, mt.title LIMIT 100"
+			if isStats {
+				q = "SELECT COUNT(*), COALESCE(SUM(duration), 0) FROM (SELECT COALESCE(mt.duration, 0) AS duration FROM music_tracks mt WHERE LOWER(mt.genre) LIKE ? OR LOWER(mt.file_path) LIKE ? OR LOWER(mt.title) LIKE ? ORDER BY mt.artist, mt.title LIMIT 100)"
+			} else {
+				q = "SELECT " + cols + " FROM music_tracks mt WHERE LOWER(mt.genre) LIKE ? OR LOWER(mt.file_path) LIKE ? OR LOWER(mt.title) LIKE ? ORDER BY mt.artist, mt.title LIMIT 100"
 			}
+			args = append(args, "%"+cfg+"%", "%"+cfg+"%", "%"+cfg+"%")
 		} else {
-			q = "SELECT " + cols + " FROM music_tracks mt "
-			if !isStats {
-				q += "ORDER BY mt.title LIMIT 100"
+			if isStats {
+				q = "SELECT COUNT(*), COALESCE(SUM(duration), 0) FROM (SELECT COALESCE(mt.duration, 0) AS duration FROM music_tracks mt ORDER BY mt.title LIMIT 100)"
+			} else {
+				q = "SELECT " + cols + " FROM music_tracks mt ORDER BY mt.title LIMIT 100"
 			}
 		}
 	}
