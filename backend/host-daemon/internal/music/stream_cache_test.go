@@ -319,3 +319,52 @@ func TestBridgeBackoffPreventsRepeatedStalls(t *testing.T) {
 		t.Fatalf("Expected fresh attempt after backoff expired, got: %v", err3)
 	}
 }
+
+func TestResolveAudioStreamWaterfallAndFallback(t *testing.T) {
+	origT1, origT2, origT3 := tier1ResolveFn, tier2ResolveFn, tier3ResolveFn
+	defer func() {
+		tier1ResolveFn, tier2ResolveFn, tier3ResolveFn = origT1, origT2, origT3
+		GlobalStreamCache.Delete("waterfall_vid")
+	}()
+
+	var t1Calls, t2Calls, t3Calls int32
+	tier1ResolveFn = func(ctx context.Context, videoID string) (StreamCacheItem, error) {
+		atomic.AddInt32(&t1Calls, 1)
+		return StreamCacheItem{}, context.DeadlineExceeded
+	}
+	tier2ResolveFn = func(ctx context.Context, videoID string) (StreamCacheItem, error) {
+		atomic.AddInt32(&t2Calls, 1)
+		return StreamCacheItem{}, context.DeadlineExceeded
+	}
+	tier3ResolveFn = func(ctx context.Context, videoID string) (StreamCacheItem, error) {
+		atomic.AddInt32(&t3Calls, 1)
+		return StreamCacheItem{
+			URL:        "https://googlevideo.com/videoplayback?itag=251",
+			StreamType: "opus",
+			Bitrate:    140000,
+			Itag:       251,
+			UserAgent:  visionOSUserAgent,
+			ExpiresAt:  time.Now().Add(2 * time.Hour),
+		}, nil
+	}
+
+	item, err := ResolveAudioStream(context.Background(), "waterfall_vid")
+	if err != nil {
+		t.Fatalf("Expected waterfall fallback to succeed, got error: %v", err)
+	}
+	if item.Itag != 251 || item.StreamType != "opus" {
+		t.Errorf("Unexpected stream item: %+v", item)
+	}
+	if atomic.LoadInt32(&t1Calls) != 1 || atomic.LoadInt32(&t2Calls) != 1 || atomic.LoadInt32(&t3Calls) != 1 {
+		t.Errorf("Expected 1 call per tier, got t1=%d t2=%d t3=%d", t1Calls, t2Calls, t3Calls)
+	}
+
+	// Second call must hit cache (no tier calls)
+	item2, err := ResolveAudioStream(context.Background(), "waterfall_vid")
+	if err != nil || item2.URL != item.URL {
+		t.Fatalf("Expected cached result on second call, got %+v, err=%v", item2, err)
+	}
+	if atomic.LoadInt32(&t3Calls) != 1 {
+		t.Errorf("Expected cache hit without re-invoking tier 3, got %d calls", t3Calls)
+	}
+}
