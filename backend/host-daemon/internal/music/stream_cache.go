@@ -299,129 +299,22 @@ type bridgeStreamsResponse struct {
 }
 
 const (
-	visionOSUserAgent     = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
-	visionOSClientVersion = "1.02"
-	visionOSClientNameID  = "101"
-	visitorDataTTL        = 30 * time.Minute
+	defaultStreamUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
 )
 
 var (
-	visitorDataMu        sync.Mutex
-	cachedVisitorData    string
-	cachedVisitorDataExp time.Time
-	innerTubePlayerHTTP  = &http.Client{Timeout: 8 * time.Second}
-
 	resolveInFlightMu sync.Mutex
 	resolveInFlight   = make(map[string]*inFlightResolve)
 
-	// Injectable tier resolvers for testing the 3-tier waterfall.
-	tier1ResolveFn = resolveViaInnerTubeVisionOS
-	tier2ResolveFn = resolveViaNewPipeBridge
-	tier3ResolveFn = resolveViaYtDlp
+	// Injectable tier resolvers for testing the 2-tier waterfall (newpipe-bridge -> yt-dlp).
+	tier1ResolveFn = resolveViaNewPipeBridge
+	tier2ResolveFn = resolveViaYtDlp
 )
 
 type inFlightResolve struct {
 	done chan struct{}
 	item StreamCacheItem
 	err  error
-}
-
-func getYouTubeVisitorData(ctx context.Context, forceRefresh bool) (string, error) {
-	visitorDataMu.Lock()
-	if !forceRefresh && cachedVisitorData != "" && time.Now().Before(cachedVisitorDataExp) {
-		vd := cachedVisitorData
-		visitorDataMu.Unlock()
-		return vd, nil
-	}
-	visitorDataMu.Unlock()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.youtube.com/sw.js_data", nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", visionOSUserAgent)
-
-	resp, err := innerTubePlayerHTTP.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("fetch sw.js_data: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("sw.js_data returned HTTP %d", resp.StatusCode)
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-	if err != nil {
-		return "", fmt.Errorf("read sw.js_data: %w", err)
-	}
-
-	idx := bytes.IndexByte(raw, '[')
-	if idx < 0 {
-		return "", fmt.Errorf("unexpected sw.js_data format")
-	}
-
-	var root []any
-	if err := json.Unmarshal(raw[idx:], &root); err != nil {
-		return "", fmt.Errorf("parse sw.js_data: %w", err)
-	}
-
-	vd := extractVisitorDataFromSW(root)
-	if vd == "" {
-		return "", fmt.Errorf("visitorData not found in sw.js_data")
-	}
-
-	visitorDataMu.Lock()
-	cachedVisitorData = vd
-	cachedVisitorDataExp = time.Now().Add(visitorDataTTL)
-	visitorDataMu.Unlock()
-	return vd, nil
-}
-
-func extractVisitorDataFromSW(root []any) string {
-	// Expected path: root[0][2][0][0][13]
-	if len(root) == 0 {
-		return ""
-	}
-	a0, ok := root[0].([]any)
-	if !ok || len(a0) <= 2 {
-		return ""
-	}
-	a2, ok := a0[2].([]any)
-	if !ok || len(a2) == 0 {
-		return ""
-	}
-	b0, ok := a2[0].([]any)
-	if !ok || len(b0) == 0 {
-		return ""
-	}
-	c0, ok := b0[0].([]any)
-	if !ok || len(c0) <= 13 {
-		return ""
-	}
-	if vd, ok := c0[13].(string); ok {
-		return strings.TrimSpace(vd)
-	}
-	return ""
-}
-
-type innerTubePlayerResponse struct {
-	PlayabilityStatus struct {
-		Status string `json:"status"`
-		Reason string `json:"reason"`
-	} `json:"playabilityStatus"`
-	StreamingData struct {
-		Formats         []innerTubeFormat `json:"formats"`
-		AdaptiveFormats []innerTubeFormat `json:"adaptiveFormats"`
-	} `json:"streamingData"`
-}
-
-type innerTubeFormat struct {
-	Itag           int    `json:"itag"`
-	URL            string `json:"url"`
-	MimeType       string `json:"mimeType"`
-	Bitrate        int    `json:"bitrate"`
-	AverageBitrate int    `json:"averageBitrate"`
 }
 
 func codecFromMimeType(mimeType string, itag int) string {
@@ -436,151 +329,6 @@ func codecFromMimeType(mimeType string, itag int) string {
 	default:
 		return "mp4a"
 	}
-}
-
-func pickBestInnerTubeAudio(adaptive []innerTubeFormat, progressive []innerTubeFormat) (innerTubeFormat, bool) {
-	var opus251, aac140, highestAudio innerTubeFormat
-	hasOpus251, hasAAC140, hasAudio := false, false, false
-
-	for _, f := range adaptive {
-		if f.URL == "" || !strings.HasPrefix(strings.ToLower(f.MimeType), "audio/") {
-			continue
-		}
-		br := f.AverageBitrate
-		if br <= 0 {
-			br = f.Bitrate
-		}
-		if f.Itag == 251 {
-			opus251 = f
-			hasOpus251 = true
-		} else if f.Itag == 140 {
-			aac140 = f
-			hasAAC140 = true
-		}
-		bestBr := highestAudio.AverageBitrate
-		if bestBr <= 0 {
-			bestBr = highestAudio.Bitrate
-		}
-		if !hasAudio || br > bestBr {
-			highestAudio = f
-			hasAudio = true
-		}
-	}
-
-	if hasOpus251 {
-		return opus251, true
-	}
-	if hasAAC140 {
-		return aac140, true
-	}
-	if hasAudio {
-		return highestAudio, true
-	}
-
-	for _, f := range progressive {
-		if f.URL != "" {
-			return f, true
-		}
-	}
-	return innerTubeFormat{}, false
-}
-
-// resolveViaInnerTubeVisionOS resolves a direct signed YouTube audio stream via
-// pure HTTP InnerTube VISIONOS + visitorData (sub-second, zero subprocesses).
-func resolveViaInnerTubeVisionOS(ctx context.Context, videoID string) (StreamCacheItem, error) {
-	for attempt := 0; attempt < 2; attempt++ {
-		vd, err := getYouTubeVisitorData(ctx, attempt > 0)
-		if err != nil {
-			return StreamCacheItem{}, fmt.Errorf("visionos visitorData: %w", err)
-		}
-
-		payload := map[string]any{
-			"videoId": videoID,
-			"context": map[string]any{
-				"client": map[string]any{
-					"clientName":    "VISIONOS",
-					"clientVersion": visionOSClientVersion,
-					"deviceMake":    "Apple",
-					"deviceModel":   "RealityDevice17,1",
-					"userAgent":     visionOSUserAgent,
-					"osName":        "visionOS",
-					"osVersion":     "26.5.23O471",
-					"hl":            "en",
-					"visitorData":   vd,
-				},
-			},
-			"contentCheckOk": true,
-			"racyCheckOk":    true,
-		}
-
-		bodyBytes, err := json.Marshal(payload)
-		if err != nil {
-			return StreamCacheItem{}, err
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.youtube.com/youtubei/v1/player?prettyPrint=false", bytes.NewReader(bodyBytes))
-		if err != nil {
-			return StreamCacheItem{}, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", visionOSUserAgent)
-		req.Header.Set("X-YouTube-Client-Name", visionOSClientNameID)
-		req.Header.Set("X-YouTube-Client-Version", visionOSClientVersion)
-		req.Header.Set("X-Goog-Visitor-Id", vd)
-
-		resp, err := innerTubePlayerHTTP.Do(req)
-		if err != nil {
-			return StreamCacheItem{}, fmt.Errorf("visionos player request: %w", err)
-		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-		resp.Body.Close()
-		if readErr != nil {
-			return StreamCacheItem{}, fmt.Errorf("visionos read response: %w", readErr)
-		}
-		if resp.StatusCode != http.StatusOK {
-			return StreamCacheItem{}, fmt.Errorf("visionos player HTTP %d", resp.StatusCode)
-		}
-
-		var pResp innerTubePlayerResponse
-		if err := json.Unmarshal(data, &pResp); err != nil {
-			return StreamCacheItem{}, fmt.Errorf("visionos unmarshal: %w", err)
-		}
-
-		if pResp.PlayabilityStatus.Status != "OK" {
-			if attempt == 0 && (pResp.PlayabilityStatus.Status == "LOGIN_REQUIRED" || pResp.PlayabilityStatus.Status == "UNPLAYABLE") {
-				continue
-			}
-			return StreamCacheItem{}, fmt.Errorf("visionos status %s: %s", pResp.PlayabilityStatus.Status, pResp.PlayabilityStatus.Reason)
-		}
-
-		best, ok := pickBestInnerTubeAudio(pResp.StreamingData.AdaptiveFormats, pResp.StreamingData.Formats)
-		if !ok {
-			return StreamCacheItem{}, fmt.Errorf("visionos returned no playable audio URL for %s", videoID)
-		}
-
-		br := best.AverageBitrate
-		if br <= 0 {
-			br = best.Bitrate
-		}
-		if br <= 0 {
-			br = 160000
-		}
-		itag := best.Itag
-		if itag <= 0 {
-			itag = 251
-		}
-
-		return StreamCacheItem{
-			URL:        best.URL,
-			StreamType: codecFromMimeType(best.MimeType, itag),
-			Bitrate:    br,
-			Itag:       itag,
-			UserAgent:  visionOSUserAgent,
-			ExpiresAt:  computeStreamExpiry(best.URL, time.Now()),
-		}, nil
-	}
-
-	return StreamCacheItem{}, fmt.Errorf("visionos failed after visitorData refresh for %s", videoID)
 }
 
 // resolveViaNewPipeBridge queries the local JVM newpipe-bridge on port 18785.
@@ -653,10 +401,10 @@ type ytDlpStreamJSON struct {
 	HTTPHeaders map[string]string `json:"http_headers"`
 }
 
-// resolveViaYtDlp is the resilient Tier-3 fallback using yt-dlp (with deno/EJS challenge solver)
-// whenever both direct InnerTube VISIONOS and newpipe-bridge fail.
+// resolveViaYtDlp resolves a fully playable signed audio URL via yt-dlp (with deno/EJS
+// signature & challenge solving), guaranteeing full HTTP 200/206 playback across the entire track.
 func resolveViaYtDlp(ctx context.Context, videoID string) (StreamCacheItem, error) {
-	ytCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	ytCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
 	out, err := ExecYtDlp(ytCtx, "stream-resolve", videoID, []string{
@@ -695,29 +443,51 @@ func resolveViaYtDlp(ctx context.Context, videoID string) (StreamCacheItem, erro
 		}
 	}
 
+	ua := info.HTTPHeaders["User-Agent"]
+	if ua == "" {
+		ua = defaultStreamUserAgent
+	}
+
 	return StreamCacheItem{
 		URL:        info.URL,
 		StreamType: streamType,
 		Bitrate:    bitrate,
 		Itag:       itag,
-		UserAgent:  info.HTTPHeaders["User-Agent"],
+		UserAgent:  ua,
 		ExpiresAt:  computeStreamExpiry(info.URL, time.Now()),
 	}, nil
 }
 
 // ResolveAudioStream resolves a direct signed audio stream URL using the LRU cache,
-// singleflight deduplication, and a 3-tier resilient waterfall:
-// Tier 1: Direct InnerTube VISIONOS (sub-second, zero subprocesses)
-// Tier 2: Local JVM newpipe-bridge
-// Tier 3: yt-dlp CLI fallback (handles JS challenges / signature updates)
+// singleflight deduplication, and a 2-tier waterfall:
+// Tier 1: Local JVM newpipe-bridge (sub-second when available)
+// Tier 2: yt-dlp (solves JS/PO-token challenges and guarantees full-track HTTP 200/206)
 func ResolveAudioStream(ctx context.Context, videoID string) (StreamCacheItem, error) {
-	if cached, ok := GlobalStreamCache.Get(videoID); ok {
-		return cached, nil
+	return resolveAudioStreamInternal(ctx, videoID, false)
+}
+
+// ResolveAudioStreamReliable bypasses the fast bridge tier and resolves directly via yt-dlp.
+// Called automatically by proxyLiveAudio when an upstream URL returns HTTP 401/403/410/429.
+func ResolveAudioStreamReliable(ctx context.Context, videoID string) (StreamCacheItem, error) {
+	GlobalStreamCache.Delete(videoID)
+	return resolveAudioStreamInternal(ctx, videoID, true)
+}
+
+func resolveAudioStreamInternal(ctx context.Context, videoID string, forceReliable bool) (StreamCacheItem, error) {
+	if !forceReliable {
+		if cached, ok := GlobalStreamCache.Get(videoID); ok {
+			return cached, nil
+		}
+	}
+
+	flightKey := videoID
+	if forceReliable {
+		flightKey = "reliable:" + videoID
 	}
 
 	// Singleflight deduplication so concurrent client/precache requests share one resolve.
 	resolveInFlightMu.Lock()
-	if existing, ok := resolveInFlight[videoID]; ok {
+	if existing, ok := resolveInFlight[flightKey]; ok {
 		resolveInFlightMu.Unlock()
 		select {
 		case <-existing.done:
@@ -727,46 +497,40 @@ func ResolveAudioStream(ctx context.Context, videoID string) (StreamCacheItem, e
 		}
 	}
 	call := &inFlightResolve{done: make(chan struct{})}
-	resolveInFlight[videoID] = call
+	resolveInFlight[flightKey] = call
 	resolveInFlightMu.Unlock()
 
 	defer func() {
 		resolveInFlightMu.Lock()
-		delete(resolveInFlight, videoID)
+		delete(resolveInFlight, flightKey)
 		resolveInFlightMu.Unlock()
 		close(call.done)
 	}()
 
-	// Re-check cache after winning singleflight slot.
-	if cached, ok := GlobalStreamCache.Get(videoID); ok {
-		call.item = cached
-		return cached, nil
+	if !forceReliable {
+		if cached, ok := GlobalStreamCache.Get(videoID); ok {
+			call.item = cached
+			return cached, nil
+		}
 	}
 
-	// Use a detached background deadline so a single caller cancelling does not poison shared callers.
 	resolveCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
 	var errs []string
 
-	if item, err := tier1ResolveFn(resolveCtx, videoID); err == nil && item.URL != "" {
-		GlobalStreamCache.Set(videoID, item)
-		call.item = item
-		return item, nil
-	} else if err != nil {
-		errs = append(errs, "visionos: "+err.Error())
+	if !forceReliable {
+		if item, err := tier1ResolveFn(resolveCtx, videoID); err == nil && item.URL != "" {
+			GlobalStreamCache.Set(videoID, item)
+			call.item = item
+			return item, nil
+		} else if err != nil {
+			errs = append(errs, "bridge: "+err.Error())
+		}
 	}
 
 	if item, err := tier2ResolveFn(resolveCtx, videoID); err == nil && item.URL != "" {
-		GlobalStreamCache.Set(videoID, item)
-		call.item = item
-		return item, nil
-	} else if err != nil {
-		errs = append(errs, "bridge: "+err.Error())
-	}
-
-	if item, err := tier3ResolveFn(resolveCtx, videoID); err == nil && item.URL != "" {
-		log.Printf("music: resolved %s via yt-dlp fallback (itag=%d, codec=%s)", videoID, item.Itag, item.StreamType)
+		log.Printf("music: resolved %s via yt-dlp (itag=%d, codec=%s)", videoID, item.Itag, item.StreamType)
 		GlobalStreamCache.Set(videoID, item)
 		call.item = item
 		return item, nil

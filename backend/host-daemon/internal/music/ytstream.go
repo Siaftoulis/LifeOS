@@ -16,8 +16,9 @@ import (
 
 // Injectable hooks for unit tests.
 var (
-	resolveAudioStreamFn = ResolveAudioStream
-	upstreamHTTPClient   = http.DefaultClient
+	resolveAudioStreamFn         = ResolveAudioStream
+	resolveAudioStreamReliableFn = ResolveAudioStreamReliable
+	upstreamHTTPClient           = http.DefaultClient
 )
 
 // HandleResolveStreamURL returns a JSON response containing the stream endpoint URL and starts caching.
@@ -312,7 +313,7 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 						return
 					}
 				}
-				fresh, rErr := resolveAudioStreamFn(r.Context(), videoID)
+				fresh, rErr := resolveAudioStreamReliableFn(r.Context(), videoID)
 				if rErr == nil {
 					current = fresh
 					continue

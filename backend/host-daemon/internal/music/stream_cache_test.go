@@ -81,9 +81,11 @@ func TestStreamCacheDeleteAndExpiryCap(t *testing.T) {
 
 func TestProxyLiveAudio403ReResolveAndRetry(t *testing.T) {
 	origResolve := resolveAudioStreamFn
+	origReliable := resolveAudioStreamReliableFn
 	origClient := upstreamHTTPClient
 	defer func() {
 		resolveAudioStreamFn = origResolve
+		resolveAudioStreamReliableFn = origReliable
 		upstreamHTTPClient = origClient
 		GlobalStreamCache.Delete("vid403ok")
 	}()
@@ -129,6 +131,7 @@ func TestProxyLiveAudio403ReResolveAndRetry(t *testing.T) {
 		GlobalStreamCache.Set(videoID, fresh)
 		return fresh, nil
 	}
+	resolveAudioStreamReliableFn = resolveAudioStreamFn
 	upstreamHTTPClient = srv.Client()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/music/ytstream/stream?id=vid403ok&proxy=true", nil)
@@ -152,9 +155,11 @@ func TestProxyLiveAudio403ReResolveAndRetry(t *testing.T) {
 
 func TestProxyLiveAudioPersistent403Returns502AndEvictsCache(t *testing.T) {
 	origResolve := resolveAudioStreamFn
+	origReliable := resolveAudioStreamReliableFn
 	origClient := upstreamHTTPClient
 	defer func() {
 		resolveAudioStreamFn = origResolve
+		resolveAudioStreamReliableFn = origReliable
 		upstreamHTTPClient = origClient
 		GlobalStreamCache.Delete("vid403fail")
 	}()
@@ -174,6 +179,7 @@ func TestProxyLiveAudioPersistent403Returns502AndEvictsCache(t *testing.T) {
 		GlobalStreamCache.Set(videoID, item)
 		return item, nil
 	}
+	resolveAudioStreamReliableFn = resolveAudioStreamFn
 	upstreamHTTPClient = srv.Client()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/music/ytstream/stream?id=vid403fail", nil)
@@ -321,29 +327,25 @@ func TestBridgeBackoffPreventsRepeatedStalls(t *testing.T) {
 }
 
 func TestResolveAudioStreamWaterfallAndFallback(t *testing.T) {
-	origT1, origT2, origT3 := tier1ResolveFn, tier2ResolveFn, tier3ResolveFn
+	origT1, origT2 := tier1ResolveFn, tier2ResolveFn
 	defer func() {
-		tier1ResolveFn, tier2ResolveFn, tier3ResolveFn = origT1, origT2, origT3
+		tier1ResolveFn, tier2ResolveFn = origT1, origT2
 		GlobalStreamCache.Delete("waterfall_vid")
 	}()
 
-	var t1Calls, t2Calls, t3Calls int32
+	var t1Calls, t2Calls int32
 	tier1ResolveFn = func(ctx context.Context, videoID string) (StreamCacheItem, error) {
 		atomic.AddInt32(&t1Calls, 1)
 		return StreamCacheItem{}, context.DeadlineExceeded
 	}
 	tier2ResolveFn = func(ctx context.Context, videoID string) (StreamCacheItem, error) {
 		atomic.AddInt32(&t2Calls, 1)
-		return StreamCacheItem{}, context.DeadlineExceeded
-	}
-	tier3ResolveFn = func(ctx context.Context, videoID string) (StreamCacheItem, error) {
-		atomic.AddInt32(&t3Calls, 1)
 		return StreamCacheItem{
 			URL:        "https://googlevideo.com/videoplayback?itag=251",
 			StreamType: "opus",
 			Bitrate:    140000,
 			Itag:       251,
-			UserAgent:  visionOSUserAgent,
+			UserAgent:  defaultStreamUserAgent,
 			ExpiresAt:  time.Now().Add(2 * time.Hour),
 		}, nil
 	}
@@ -355,8 +357,8 @@ func TestResolveAudioStreamWaterfallAndFallback(t *testing.T) {
 	if item.Itag != 251 || item.StreamType != "opus" {
 		t.Errorf("Unexpected stream item: %+v", item)
 	}
-	if atomic.LoadInt32(&t1Calls) != 1 || atomic.LoadInt32(&t2Calls) != 1 || atomic.LoadInt32(&t3Calls) != 1 {
-		t.Errorf("Expected 1 call per tier, got t1=%d t2=%d t3=%d", t1Calls, t2Calls, t3Calls)
+	if atomic.LoadInt32(&t1Calls) != 1 || atomic.LoadInt32(&t2Calls) != 1 {
+		t.Errorf("Expected 1 call per tier, got t1=%d t2=%d", t1Calls, t2Calls)
 	}
 
 	// Second call must hit cache (no tier calls)
@@ -364,7 +366,7 @@ func TestResolveAudioStreamWaterfallAndFallback(t *testing.T) {
 	if err != nil || item2.URL != item.URL {
 		t.Fatalf("Expected cached result on second call, got %+v, err=%v", item2, err)
 	}
-	if atomic.LoadInt32(&t3Calls) != 1 {
-		t.Errorf("Expected cache hit without re-invoking tier 3, got %d calls", t3Calls)
+	if atomic.LoadInt32(&t2Calls) != 1 {
+		t.Errorf("Expected cache hit without re-invoking tier 2, got %d calls", t2Calls)
 	}
 }
