@@ -42,7 +42,7 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 	stream, err := ResolveAudioStream(r.Context(), id)
 	if err != nil {
 		log.Printf("music ytstream resolve %s error: %v", id, err)
-		http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadGateway)
+		http.Error(w, `{"error":"Failed to resolve audio stream"}`, http.StatusBadGateway)
 		return
 	}
 
@@ -138,6 +138,13 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 	// Validate YouTube video ID
 	if len(id) > 30 || strings.ContainsAny(id, "/\\?%*:|\"<> ") {
 		http.Error(w, "Invalid video id", http.StatusBadRequest)
+		return
+	}
+
+	// Validate proxy parameter. Streaming is always proxied; accepted values are
+	// "true", "false" and "" (absent) for compatibility with existing clients.
+	if proxy := r.URL.Query().Get("proxy"); proxy != "" && proxy != "true" && proxy != "false" {
+		http.Error(w, "Invalid proxy parameter", http.StatusBadRequest)
 		return
 	}
 
@@ -263,8 +270,9 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 	for attempt := 0; attempt < 2; attempt++ {
 		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, current.URL, nil)
 		if err != nil {
+			log.Printf("music ytstream %s request build failed: %v", videoID, err)
 			w.Header().Set("X-Stream-Error", "request-build-failed")
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, "Stream request failed", http.StatusInternalServerError)
 			return
 		}
 
@@ -287,8 +295,9 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 					continue
 				}
 			}
+			log.Printf("music ytstream %s upstream network error: %v", videoID, doErr)
 			w.Header().Set("X-Stream-Error", "upstream-network")
-			http.Error(w, doErr.Error(), http.StatusBadGateway)
+			http.Error(w, "Upstream stream unavailable", http.StatusBadGateway)
 			return
 		}
 
@@ -349,9 +358,7 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 		}
 	}
 
-	for k, v := range resp.Header {
-		w.Header()[k] = v
-	}
+	copyUpstreamAudioHeaders(w.Header(), resp.Header)
 
 	// Explicitly ensure CORS & byte-range streaming headers are set for web browsers
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -397,10 +404,43 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 	}
 }
 
+// copyUpstreamAudioHeaders copies safe response headers from the upstream audio
+// server. It drops hop-by-hop headers, upstream server identity (Server, Via,
+// Alt-Svc), cookies, and cache headers so the daemon's own values stay in effect.
+func copyUpstreamAudioHeaders(dst, src http.Header) {
+	skip := map[string]bool{
+		"Server":              true,
+		"Via":                 true,
+		"Alt-Svc":             true,
+		"Date":                true,
+		"Set-Cookie":          true,
+		"Cache-Control":       true,
+		"Pragma":              true,
+		"Expires":             true,
+		"Content-Type":        true,
+		"Accept-Ranges":       true,
+		"Connection":          true,
+		"Keep-Alive":          true,
+		"Proxy-Authenticate":  true,
+		"Proxy-Authorization": true,
+		"Te":                  true,
+		"Trailer":             true,
+		"Transfer-Encoding":   true,
+		"Upgrade":             true,
+	}
+	for k, v := range src {
+		if skip[http.CanonicalHeaderKey(k)] {
+			continue
+		}
+		dst[k] = v
+	}
+}
+
 func serveCachedFile(w http.ResponseWriter, r *http.Request, filePath string, stat os.FileInfo) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		log.Printf("music cached file open failed: %v", err)
+		http.Error(w, "Failed to open cached audio", http.StatusInternalServerError)
 		return
 	}
 	defer file.Close()
