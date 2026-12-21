@@ -37,6 +37,8 @@ class SyncOutbox {
   /// How many rows the daemon refused with a permanent error, since start.
   int rejectedTotal = 0;
 
+  int _seq = 0;
+
   /// When true, new writes are still stored but old rows are never
   /// dropped to make room. Used while the login token is refused, so no
   /// command is lost until the next login. Trimming resumes on its own once
@@ -66,7 +68,7 @@ class SyncOutbox {
     }
     await _db.into(_db.syncQueue).insert(
           SyncQueueCompanion.insert(
-            id: 'sq-${DateTime.now().microsecondsSinceEpoch}',
+            id: 'sq-${DateTime.now().microsecondsSinceEpoch}-${_seq++}',
             targetTable: endpoint,
             recordId: '',
             fieldName: 'POST',

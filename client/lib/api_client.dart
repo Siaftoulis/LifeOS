@@ -244,7 +244,10 @@ class ApiClient {
   Future<Map<String, dynamic>> post(String endpoint, Map<String, dynamic> body) async {
     try {
       final res = await _http.post(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: jsonEncode(body)).timeout(const Duration(seconds: 2));
-      if (res.statusCode == 200) return jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        if (res.body.isEmpty) return {};
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
       if (_isPermanentFailure(res.statusCode)) {
         debugPrint(
           'SyncOutbox: $endpoint rejected with status ${res.statusCode}. Not queued: '
@@ -344,7 +347,7 @@ class ApiClient {
         debugPrint('SyncOutbox: replay stopped at ${row.targetTable} (${row.id}): daemon unreachable. Will retry in 15s.');
         break;
       }
-      if (status == 200) {
+      if (status >= 200 && status < 300) {
         // The token works: allow dropping old rows again.
         outbox.setHoldDrops(false);
         await outbox.remove(row.id);

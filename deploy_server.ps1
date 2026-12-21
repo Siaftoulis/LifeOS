@@ -57,16 +57,11 @@ Get-ChildItem -Path "$webSrc" -Recurse -Include *.js, *.wasm, *.html, *.css, *.j
     $inStream.Dispose()
 }
 
-# 2. Build Linux Binaries
-Write-Host "2. Building Linux amd64 binaries (lifeos-linux & server_linux)..." -ForegroundColor Yellow
+# 2. Build Linux Binary
+Write-Host "2. Building Linux amd64 binary (lifeos-linux)..." -ForegroundColor Yellow
 Push-Location "$workspaceRoot\backend\host-daemon"
 $env:GOOS="linux"; $env:GOARCH="amd64"; $env:CGO_ENABLED="0"
 go build -ldflags="-s -w" -o "$tmp\lifeos-linux" .
-Pop-Location
-
-Push-Location "$workspaceRoot\server"
-$env:GOOS="linux"; $env:GOARCH="amd64"; $env:CGO_ENABLED="0"
-go build -ldflags="-s -w" -o "$tmp\server_linux" .
 Pop-Location
 
 # 3. Create Web Tar
@@ -105,6 +100,6 @@ if (Test-Path "$tmp\idx.html") {
 # Refresh host daemon update cache
 curl.exe -s "http://100.115.141.4:50051/api/v1/system/updates/latest?refresh=true" | Out-Null
 
-Remove-Item "$tmp\web.tar", "$tmp\bin.tar", "$tmp\lifeos-linux", "$tmp\server_linux", "$tmp\idx.html" -Force -ErrorAction SilentlyContinue
+Remove-Item "$tmp\web.tar", "$tmp\bin.tar", "$tmp\lifeos-linux", "$tmp\idx.html" -Force -ErrorAction SilentlyContinue
 Write-Host "=== Deployment Finished Successfully ===" -ForegroundColor Green
 exit 0

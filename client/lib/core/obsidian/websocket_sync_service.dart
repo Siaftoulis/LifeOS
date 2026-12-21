@@ -46,17 +46,21 @@ class WebsocketSyncService {
 
       final daemonUrl = ApiClient.instance.daemonUrl;
       if (daemonUrl.isEmpty) return;
-      
-      // The websocket endpoint lives on the sync hub (:8080), not the daemon (:50051).
-      final hubUrl = daemonUrl.endsWith(':50051')
-          ? '${daemonUrl.substring(0, daemonUrl.length - ':50051'.length)}:8080'
-          : daemonUrl;
 
-      // ponytail: base64 JSON wrapper for binary Yjs updates, hub stays stateless
+      // Connect directly to the daemon collab hub (/api/markdown/collab); the old
+      // standalone :8080/ws sync relay has been removed.
+      final uri = Uri.parse(daemonUrl);
+      final wsScheme = uri.scheme == 'https' ? 'wss' : 'ws';
       final token = PreferencesService.authToken.value;
-      final endpoint = token.isNotEmpty ? '/ws?token=$token' : '/ws';
-      final wsUrl = hubUrl.replaceFirst('http', 'ws').replaceFirst('https', 'wss') + endpoint;
-      _channel = WebSocketChannel.connect(Uri.parse(wsUrl));
+      final wsUrl = uri.replace(
+        scheme: wsScheme,
+        path: '/api/markdown/collab',
+        queryParameters: {
+          'doc_id': 'vault_sync',
+          if (token.isNotEmpty) 'token': token,
+        },
+      );
+      _channel = WebSocketChannel.connect(wsUrl);
       final channel = _channel;
       // ponytail: _isConnected flips only when ready resolves; sending on a failed
       // channel throws and would kill editor keystrokes through the root listener.
