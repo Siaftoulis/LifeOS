@@ -83,7 +83,7 @@ class AuthService {
       // Clear any legacy localStorage token and validate the HttpOnly session cookie.
       oauthReadToken();
       final ok = await validateSession(allowCookie: true);
-      if (ok) {
+      if (ok && ApiClient.hasInstance) {
         ApiClient.instance.onLoginSuccess();
       }
     } else {
@@ -93,7 +93,14 @@ class AuthService {
         final userJson = PreferencesService.userProfileJson.value;
         if ((token.isNotEmpty || refresh.isNotEmpty) && userJson.isNotEmpty) {
           _refreshToken = refresh.isNotEmpty ? refresh : null;
-          restoreSession(token, userJson);
+          if (token.isNotEmpty) {
+            restoreSession(token, userJson);
+          } else if (ApiClient.hasInstance) {
+            final refreshed = await renewToken();
+            if (refreshed) {
+              ApiClient.instance.onLoginSuccess();
+            }
+          }
         }
       }
     }
@@ -131,7 +138,9 @@ class AuthService {
         if (res['user'] != null) {
           currentUser.value = UserProfile.fromJson(Map<String, dynamic>.from(res['user']));
         }
-        ApiClient.instance.onLoginSuccess();
+        if (ApiClient.hasInstance) {
+          ApiClient.instance.onLoginSuccess();
+        }
         if (!kIsWeb && rememberMe) {
           await PreferencesService.setRememberMe(true);
           await PreferencesService.setAuthToken(_token ?? '');
@@ -156,6 +165,10 @@ class AuthService {
 
   Future<bool> validateSession({bool allowCookie = false}) async {
     if (!allowCookie && (_token == null || _token!.isEmpty)) return false;
+    if (!ApiClient.hasInstance) {
+      // Keep an already-restored remembered session if called before ApiClient bootstrap.
+      return !allowCookie && currentUser.value != null && (_token?.isNotEmpty ?? false);
+    }
     try {
       final res = await ApiClient.instance.getDaemon('/api/v1/auth/me');
       if (res['authenticated'] == true && res['user'] != null) {
@@ -182,9 +195,9 @@ class AuthService {
   Future<bool> tryOAuthToken() async {
     oauthReadToken();
     final ok = await validateSession(allowCookie: true);
-    if (ok) {
+    if (ok && ApiClient.hasInstance) {
       ApiClient.instance.onLoginSuccess();
-    } else {
+    } else if (!ok) {
       _token = null;
     }
     return ok;
@@ -228,7 +241,9 @@ class AuthService {
   void restoreSession(String token, String userJson) {
     if (token.isEmpty) return;
     _token = token;
-    ApiClient.instance.onLoginSuccess();
+    if (ApiClient.hasInstance) {
+      ApiClient.instance.onLoginSuccess();
+    }
     if (userJson.isNotEmpty) {
       try {
         currentUser.value = UserProfile.fromJson(jsonDecode(userJson));

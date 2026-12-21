@@ -126,7 +126,7 @@ jobs:
 
       - name: Run Core Test Suite
         working-directory: ./client
-        run: flutter test test/local_audio_metadata_test.dart test/poweramp_dsp_and_metadata_test.dart test/music_controls_p0_test.dart test/local_music_integration_test.dart test/ota_update_service_test.dart test/semver_and_ota_test.dart
+        run: flutter test test/local_audio_metadata_test.dart test/poweramp_dsp_and_metadata_test.dart test/music_controls_p0_test.dart test/local_music_integration_test.dart test/ota_update_service_test.dart test/semver_and_ota_test.dart test/startup_initialization_test.dart
 
   backend-daemon-verify:
     name: "Daemon Tests"

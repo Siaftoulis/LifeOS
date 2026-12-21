@@ -50,8 +50,6 @@ class AppInitializer {
     final dir = kIsWeb ? null : await prefsDir();
     await PreferencesService.load(dir: dir);
     AppSkinManager.init();
-    await AuthService.instance.initSession();
-    debugPrint('LifeOSInit: PreferencesService.load() & AuthService.initSession() took ${s.elapsedMilliseconds - prefsStart}ms');
     PreferencesService.cachedBaseUrl.value = base;
     PreferencesService.cachedDaemonUrl.value = daemon;
 
@@ -62,6 +60,8 @@ class AppInitializer {
     final registryStart = s.elapsedMilliseconds;
     final api = ApiClient(baseUrl: base, daemonUrl: daemon);
     await api.initQueue(SyncOutbox(db));
+    await AuthService.instance.initSession();
+    debugPrint('LifeOSInit: PreferencesService.load() & AuthService.initSession() took ${s.elapsedMilliseconds - prefsStart}ms');
     FeatureRegistry.buildRegistry(db, api);
     debugPrint('LifeOSInit: FeatureRegistry.buildRegistry took ${s.elapsedMilliseconds - registryStart}ms');
 

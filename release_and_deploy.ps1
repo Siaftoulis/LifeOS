@@ -35,14 +35,14 @@ if ($Version -ne "") {
     $patch = [bigint]::Parse($parts[2])
 
     if ($Bump -eq "patch") {
-        $patch++
+        $patch = [bigint]::Add($patch, 1)
         $newBuild = $currentBuild + 1
     } elseif ($Bump -eq "minor") {
-        $minor++
+        $minor = [bigint]::Add($minor, 1)
         $patch = [bigint]0
         $newBuild = $currentBuild + 1
     } elseif ($Bump -eq "major") {
-        $major++
+        $major = [bigint]::Add($major, 1)
         $minor = [bigint]0
         $patch = [bigint]0
         $newBuild = $currentBuild + 1
