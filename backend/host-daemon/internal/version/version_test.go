@@ -180,8 +180,8 @@ func TestRepositoryManifestAndImmutableLedger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadManifest(%s) failed: %v", manifestPath, err)
 	}
-	if m.Version != "2.0.0" {
-		t.Errorf("expected authoritative version 2.0.0, got %s", m.Version)
+	if _, err := ParseSemVer(m.Version); err != nil {
+		t.Errorf("expected valid SemVer in version.json, got %q: %v", m.Version, err)
 	}
 
 	ledger, err := LoadLedger(ledgerPath)

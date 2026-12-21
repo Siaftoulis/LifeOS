@@ -42,18 +42,19 @@ if ($ExpectTag -ne "") {
 
 if ($Sync) {
     Write-Host "Syncing derived version files from root version.json ($ver+$build)..." -ForegroundColor Cyan
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
     # 1. .agent/version.json
     $agentObj = [ordered]@{
         version      = $ver
         build_number = $build
     }
-    ($agentObj | ConvertTo-Json) + "`n" | Set-Content -Path $agentVerPath -Encoding utf8 -NoNewline
+    [System.IO.File]::WriteAllText($agentVerPath, (($agentObj | ConvertTo-Json) + "`n"), $utf8NoBom)
 
     # 2. client/pubspec.yaml
     $pubspec = Get-Content $pubspecPath -Raw
     $pubspecUpdated = [regex]::Replace($pubspec, '(?m)^version:\s*\S+', "version: $ver+$build", 1)
-    Set-Content -Path $pubspecPath -Value $pubspecUpdated -Encoding utf8 -NoNewline
+    [System.IO.File]::WriteAllText($pubspecPath, $pubspecUpdated, $utf8NoBom)
 
     # 3. client/assets/version.json
     $assetsObj = [ordered]@{
@@ -63,7 +64,7 @@ if ($Sync) {
         api_version  = $master.api_version
         components   = $master.components
     }
-    ($assetsObj | ConvertTo-Json -Depth 5) + "`n" | Set-Content -Path $assetsVerPath -Encoding utf8 -NoNewline
+    [System.IO.File]::WriteAllText($assetsVerPath, (($assetsObj | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
 
     # 4. backend/host-daemon/web/version.json
     if (Test-Path (Split-Path -Parent $webVerPath)) {
@@ -73,7 +74,7 @@ if ($Sync) {
             build_number = "$build"
             package_name = "lifeos_client"
         }
-        ($webObj | ConvertTo-Json -Compress) | Set-Content -Path $webVerPath -Encoding utf8 -NoNewline
+        [System.IO.File]::WriteAllText($webVerPath, ($webObj | ConvertTo-Json -Compress), $utf8NoBom)
     }
 }
 

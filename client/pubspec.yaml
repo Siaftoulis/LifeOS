@@ -1,7 +1,7 @@
-﻿name: lifeos_client
+name: lifeos_client
 description: A new Flutter project.
 publish_to: 'none'
-version: 2.0.1+90
+version: 2.0.2+91
 
 environment:
   sdk: '>=3.0.0 <4.0.0'

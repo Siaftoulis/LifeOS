@@ -64,10 +64,11 @@ if ($existingTag) {
 Write-Host "Current Version: v$currentVer (Build #$currentBuild)" -ForegroundColor Gray
 Write-Host "Target Version : v$newVer (Build #$newBuild)" -ForegroundColor Green
 
-# Update authoritative version.json and sync all derived files
+# Update authoritative version.json and sync all derived files (UTF-8 without BOM)
 $master.version = $newVer
 $master.build_number = $newBuild
-($master | ConvertTo-Json -Depth 10) + "`n" | Set-Content -Path $masterFile -Encoding utf8 -NoNewline
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($masterFile, (($master | ConvertTo-Json -Depth 10) + "`n"), $utf8NoBom)
 
 & $validator -Sync
 if ($LASTEXITCODE -ne 0) {
