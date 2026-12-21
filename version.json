@@ -12,11 +12,11 @@
                        "newpipe_bridge_version":  "1.0.0"
                    },
     "last_published_release":  {
-                                   "version":  "1.6.8",
-                                   "tag":  "v1.6.8",
-                                   "build_number":  88,
-                                   "commit_sha":  "5aea9543adce561e5d73ac890eba2ff22a200aee",
-                                   "release_date":  "2026-12-11"
+                                   "version":  "2.0.0",
+                                   "tag":  "v2.0.0",
+                                   "build_number":  89,
+                                   "commit_sha":  "19110584de88eea35e2e0a8f8284eaa788a7d24d",
+                                   "release_date":  "2026-12-21"
                                },
     "notes":  "Single authoritative version source for LifeOS. Derived files (.agent/version.json, client/pubspec.yaml, client/assets/version.json, backend/host-daemon/web/version.json) must be synced via scripts/validate_version.ps1 -Sync."
 }

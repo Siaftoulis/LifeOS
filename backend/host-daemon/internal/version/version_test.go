@@ -201,11 +201,11 @@ func TestRepositoryManifestAndImmutableLedger(t *testing.T) {
 		t.Errorf("expected immutability violation for mutated v1.6.8")
 	}
 
-	// Latest recorded release must be strictly less than current HEAD version.
+	// Latest recorded release must not exceed current HEAD version (equal right after publishing).
 	last := ledger.Releases[len(ledger.Releases)-1]
 	cmp, err := CompareStrings(last.Version, m.Version)
-	if err != nil || cmp >= 0 {
-		t.Errorf("expected last published %s < current %s (cmp=%d, err=%v)", last.Version, m.Version, cmp, err)
+	if err != nil || cmp > 0 {
+		t.Errorf("expected last published %s <= current %s (cmp=%d, err=%v)", last.Version, m.Version, cmp, err)
 	}
 }
 

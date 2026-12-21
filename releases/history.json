@@ -347,6 +347,33 @@
           "sha256": "cb2ff3f3113a39d35c43761c7bdc844f3c0775a878383b7deb3fefc07296872c"
         }
       }
+    },
+    {
+      "version": "2.0.0",
+      "tag": "v2.0.0",
+      "commit_sha": "19110584de88eea35e2e0a8f8284eaa788a7d24d",
+      "release_date": "2026-12-21",
+      "channel": "stable",
+      "build_number": 89,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": false,
+      "breaking": true,
+      "summary": "Centralized SemVer 2.0.0 versioning & rollback system, single SyncOutbox engine (removed standalone server/ relay), uncached YouTube Music streaming fix, and auth/session/CORS/gallery/HMAC security hardening (#13-#23).",
+      "artifacts": {
+        "apk": {
+          "name": "app-release.apk",
+          "sha256": "1b7e43241c2b3f7849ce85e7e043c086e7f95bd3646bd563e948870080309a6b",
+          "size": 106918501
+        },
+        "zip": {
+          "name": "lifeos-windows-release.zip",
+          "sha256": "d69c29c0b1fd933c409769060320ed78c646335fcfa3794ab562d329f85f12b1",
+          "size": 30187441
+        }
+      }
     }
   ]
 }
