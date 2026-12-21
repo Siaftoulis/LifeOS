@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +10,8 @@ import '../../../auth_service.dart';
 import '../../../api_client.dart';
 import '../../../oauth_browser.dart';
 import '../../../database/preferences_service.dart';
+import 'package:superwallkit_flutter/superwallkit_flutter.dart';
+import '../../../superwall_setup.dart';
 
 class LockScreenOverlay extends StatefulWidget {
   final VoidCallback onUnlocked;
@@ -126,6 +129,9 @@ class _LockScreenOverlayState extends State<LockScreenOverlay>
       if (!mounted) return;
 
       if (success) {
+        if (ready) {
+          unawaited(_recordSignInCompleted());
+        }
         widget.onUnlocked();
       } else {
         setState(() {
@@ -140,6 +146,15 @@ class _LockScreenOverlayState extends State<LockScreenOverlay>
         _errorMsg = e.toString().replaceAll('Exception: ', '');
       });
     }
+  }
+
+  Future<void> _recordSignInCompleted() async {
+    try {
+      final result = await Superwall.shared.getPresentationResult('app_metric_sign_in_completed');
+      if (result is PlacementNotFoundPresentationResult) {
+        await Superwall.shared.registerPlacement('app_metric_sign_in_completed');
+      }
+    } catch (_) {}
   }
 
   Widget _buildMainScreen() {

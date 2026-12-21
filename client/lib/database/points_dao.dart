@@ -2,8 +2,6 @@ import 'package:drift/drift.dart';
 import 'database.dart';
 import 'tables.dart';
 
-import '../api_client.dart';
-
 part 'points_dao.g.dart';
 
 @DriftAccessor(tables: [SystemUsers, PointRules, PointsLedgers, Vouchers])
@@ -55,13 +53,6 @@ class PointsDao extends DatabaseAccessor<AppDatabase> with _$PointsDaoMixin {
     await (update(vouchers)..where((v) => v.id.equals(voucher.id))).write(
       VouchersCompanion(isRedeemed: const Value(1)),
     );
-
-    try {
-      await ApiClient.instance.postDaemon('/api/v1/points/vouchers/redeem', {
-        'voucher_id': voucher.id,
-        'user_id': user.id,
-      });
-    } catch (_) {}
 
     return true;
   }

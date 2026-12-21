@@ -2,5 +2,4 @@ go 1.26.3
 
 use (
 	./backend/host-daemon
-	./server
 )

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'database/database.dart';
 import 'database/preferences_service.dart';
 import 'database/db_executor.dart';
+import 'database/sync_outbox.dart';
 import 'theme/app_skin_manager.dart';
 import 'platform_dirs.dart';
 import 'api_client.dart';
@@ -60,6 +61,7 @@ class AppInitializer {
 
     final registryStart = s.elapsedMilliseconds;
     final api = ApiClient(baseUrl: base, daemonUrl: daemon);
+    await api.initQueue(SyncOutbox(db));
     FeatureRegistry.buildRegistry(db, api);
     debugPrint('LifeOSInit: FeatureRegistry.buildRegistry took ${s.elapsedMilliseconds - registryStart}ms');
 
