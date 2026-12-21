@@ -16,7 +16,21 @@ import (
 	"time"
 
 	"golang.org/x/image/draw"
+	"lifeos/host-daemon/internal/auth/middleware"
 )
+
+func sessionOwner(r *http.Request) (username, role string, ok bool) {
+	username, _ = r.Context().Value(middleware.UserContextKey).(string)
+	role, _ = r.Context().Value(middleware.RoleContextKey).(string)
+	if username == "" {
+		return "", "", false
+	}
+	return username, role, true
+}
+
+func isAdmin(role string) bool {
+	return role == "ADMIN"
+}
 
 func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/gallery/upload", handleUpload)
@@ -66,20 +80,33 @@ func analyzeFile(data []byte, filename, assetType, place string, takenAt time.Ti
 }
 
 func handleUpload(w http.ResponseWriter, r *http.Request) {
+	sessionUser, role, ok := sessionOwner(r)
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
 	if err := r.ParseMultipartForm(100 << 20); err != nil { // 100 MB max
 		http.Error(w, "Failed to parse form", http.StatusBadRequest)
 		return
 	}
 
-	userID := r.FormValue("user_id")
-	deviceID := r.FormValue("device_id")
+	// Owner comes from the validated session; only ADMIN may upload on behalf of another user.
+	userID := sessionUser
+	if requested := strings.TrimSpace(r.FormValue("user_id")); requested != "" && isAdmin(role) {
+		userID = requested
+	}
+	deviceID := filepath.Base(strings.TrimSpace(r.FormValue("device_id")))
+	if deviceID == "." || deviceID == "/" || deviceID == "\\" {
+		deviceID = ""
+	}
 	assetID := r.FormValue("asset_id")
 	assetType := r.FormValue("type") // PHOTO or VIDEO
 	createdAt := r.FormValue("created_at")
 	place := r.FormValue("place")
 
-	if userID == "" || assetID == "" {
-		http.Error(w, "Missing user_id or asset_id", http.StatusBadRequest)
+	if assetID == "" {
+		http.Error(w, "Missing asset_id", http.StatusBadRequest)
 		return
 	}
 
@@ -218,9 +245,19 @@ func handleAnalyze(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAssets(w http.ResponseWriter, r *http.Request) {
+	sessionUser, role, ok := sessionOwner(r)
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if DB == nil {
 		http.Error(w, "Database not initialized", http.StatusInternalServerError)
 		return
+	}
+
+	targetUser := sessionUser
+	if requested := strings.TrimSpace(r.URL.Query().Get("user_id")); requested != "" && isAdmin(role) {
+		targetUser = requested
 	}
 
 	limit := 50
@@ -238,9 +275,9 @@ func handleAssets(w http.ResponseWriter, r *http.Request) {
 
 	query := `SELECT id, user_id, device_id, filename, type, created_at, size_bytes,
 		hash, width, height, source, title, tags, colors, lat, lng, place
-		FROM assets ORDER BY created_at DESC LIMIT ? OFFSET ?`
+		FROM assets WHERE user_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`
 
-	rows, err := DB.Query(query, limit, offset)
+	rows, err := DB.Query(query, targetUser, limit, offset)
 	if err != nil {
 		http.Error(w, "Database query error", http.StatusInternalServerError)
 		return
@@ -300,6 +337,11 @@ func handleAssets(w http.ResponseWriter, r *http.Request) {
 
 // handleAsset returns a single asset's metadata (or deletes on DELETE).
 func handleAsset(w http.ResponseWriter, r *http.Request) {
+	sessionUser, role, ok := sessionOwner(r)
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	id := r.URL.Query().Get("id")
 	if DB == nil || id == "" {
 		http.Error(w, "Missing ID", http.StatusBadRequest)
@@ -307,9 +349,17 @@ func handleAsset(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodDelete {
-		var filePath string
-		err := DB.QueryRow(`SELECT filepath FROM assets WHERE id = ?`, id).Scan(&filePath)
-		if err == nil && filePath != "" {
+		var owner, filePath string
+		err := DB.QueryRow(`SELECT user_id, filepath FROM assets WHERE id = ?`, id).Scan(&owner, &filePath)
+		if err != nil {
+			http.Error(w, "Not found", http.StatusNotFound)
+			return
+		}
+		if owner != sessionUser && !isAdmin(role) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		if filePath != "" {
 			os.Remove(filepath.Join("./data", filePath))
 		}
 		DB.Exec(`DELETE FROM assets WHERE id = ?`, id)
@@ -332,6 +382,10 @@ func handleAsset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Not found", http.StatusNotFound)
 		return
 	}
+	if userID != sessionUser && !isAdmin(role) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 	lat, lng = float64(latI), float64(lngI)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -344,15 +398,20 @@ func handleAsset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleDuplicates groups assets by perceptual hash.
+// handleDuplicates groups assets by perceptual hash for the current user.
 func handleDuplicates(w http.ResponseWriter, r *http.Request) {
+	sessionUser, _, ok := sessionOwner(r)
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if DB == nil {
 		http.Error(w, "Database not initialized", http.StatusInternalServerError)
 		return
 	}
 
 	rows, err := DB.Query(`SELECT hash, id, filename, width, height, size_bytes, created_at
-		FROM assets WHERE hash != '' ORDER BY hash, width DESC`)
+		FROM assets WHERE user_id = ? AND hash != '' ORDER BY hash, width DESC`, sessionUser)
 	if err != nil {
 		http.Error(w, "Database query error", http.StatusInternalServerError)
 		return
@@ -394,8 +453,13 @@ func handleDuplicates(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(groups)
 }
 
-// handleMetaUpdate updates title/tags/source/place for an asset.
+// handleMetaUpdate updates title/tags/source/place for an asset owned by the session user.
 func handleMetaUpdate(w http.ResponseWriter, r *http.Request) {
+	sessionUser, role, ok := sessionOwner(r)
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if r.Method != http.MethodPut && r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -414,6 +478,16 @@ func handleMetaUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" {
 		http.Error(w, "Invalid body", http.StatusBadRequest)
+		return
+	}
+
+	var owner string
+	if err := DB.QueryRow(`SELECT user_id FROM assets WHERE id = ?`, body.ID).Scan(&owner); err != nil {
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
+	if owner != sessionUser && !isAdmin(role) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -446,9 +520,26 @@ func fromJSON(s string) []string {
 }
 
 func handleThumbnail(w http.ResponseWriter, r *http.Request) {
+	sessionUser, role, ok := sessionOwner(r)
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	id := r.URL.Query().Get("id")
 	if DB == nil || id == "" {
 		http.Error(w, "Missing ID", http.StatusBadRequest)
+		return
+	}
+
+	// Verify ownership before reading cached thumbnail or original file.
+	var owner, relPath string
+	err := DB.QueryRow("SELECT user_id, filepath FROM assets WHERE id = ?", id).Scan(&owner, &relPath)
+	if err != nil {
+		http.Error(w, "Not found", http.StatusNotFound)
+		return
+	}
+	if owner != sessionUser && !isAdmin(role) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -457,18 +548,9 @@ func handleThumbnail(w http.ResponseWriter, r *http.Request) {
 	thumbPath := filepath.Join(cacheDir, filepath.Base(id)+".jpg")
 
 	if info, err := os.Stat(thumbPath); err == nil && info.Size() > 0 {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Content-Type", "image/jpeg")
-		w.Header().Set("Cache-Control", "public, max-age=2592000") // 30 days
+		w.Header().Set("Cache-Control", "private, max-age=2592000") // 30 days
 		http.ServeFile(w, r, thumbPath)
-		return
-	}
-
-	// 2. Fetch original file path from DB
-	var relPath string
-	err := DB.QueryRow("SELECT filepath FROM assets WHERE id = ?", id).Scan(&relPath)
-	if err != nil {
-		http.Error(w, "Not found", http.StatusNotFound)
 		return
 	}
 
@@ -483,7 +565,6 @@ func handleThumbnail(w http.ResponseWriter, r *http.Request) {
 	img, _, err := image.Decode(file)
 	if err != nil {
 		// Unsupported or video: fallback to streaming original file
-		w.Header().Set("Access-Control-Allow-Origin", "*")
 		http.ServeFile(w, r, absPath)
 		return
 	}
@@ -530,28 +611,35 @@ func handleThumbnail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=2592000")
+	w.Header().Set("Cache-Control", "private, max-age=2592000")
 	w.Write(buf.Bytes())
 }
 
 func handleStream(w http.ResponseWriter, r *http.Request) {
+	sessionUser, role, ok := sessionOwner(r)
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	id := r.URL.Query().Get("id")
 	if DB == nil || id == "" {
 		http.Error(w, "Missing ID", http.StatusBadRequest)
 		return
 	}
 
-	var relPath string
-	err := DB.QueryRow("SELECT filepath FROM assets WHERE id = ?", id).Scan(&relPath)
+	var owner, relPath string
+	err := DB.QueryRow("SELECT user_id, filepath FROM assets WHERE id = ?", id).Scan(&owner, &relPath)
 	if err != nil {
 		http.Error(w, "Not found", http.StatusNotFound)
 		return
 	}
+	if owner != sessionUser && !isAdmin(role) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
 
 	absPath := filepath.Join("./data", relPath)
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Header().Set("Cache-Control", "private, max-age=604800")
 	http.ServeFile(w, r, absPath)
 }

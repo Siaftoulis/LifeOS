@@ -17,6 +17,7 @@ class PreferencesService {
   static final ValueNotifier<bool> rememberMe = ValueNotifier(false);
   static final ValueNotifier<String> hashedPin = ValueNotifier('');
   static final ValueNotifier<String> authToken = ValueNotifier('');
+  static final ValueNotifier<String> refreshToken = ValueNotifier('');
   static final ValueNotifier<String> userProfileJson = ValueNotifier('');
   static final ValueNotifier<List<List<String>>> layout = ValueNotifier([['home', 'configurator', 'rpg_hub']]);
   static final ValueNotifier<Map<String, String>> appCategories = ValueNotifier({});
@@ -76,8 +77,10 @@ class PreferencesService {
       hashedPin.value = data['hashedPin'] ?? '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
       try {
         authToken.value = await _secureStorage.read(key: 'authToken').timeout(const Duration(seconds: 2)) ?? '';
+        refreshToken.value = await _secureStorage.read(key: 'refreshToken').timeout(const Duration(seconds: 2)) ?? '';
       } catch (_) {
         authToken.value = '';
+        refreshToken.value = '';
       }
       userProfileJson.value = data['userProfileJson'] ?? '';
       if (data['layout'] != null) layout.value = sanitizeLayout((data['layout'] as List).map((r) => List<String>.from(r)).toList());
@@ -159,6 +162,7 @@ class PreferencesService {
 
       try {
         await _secureStorage.write(key: 'authToken', value: authToken.value).timeout(const Duration(seconds: 2));
+        await _secureStorage.write(key: 'refreshToken', value: refreshToken.value).timeout(const Duration(seconds: 2));
       } catch (_) {}
     } catch (_) {}
   }
@@ -336,6 +340,7 @@ class PreferencesService {
   static Future<void> setLayout(List<List<String>> v) async { layout.value = sanitizeLayout(v); await save(); }
   static Future<void> setRememberMe(bool v) async { rememberMe.value = v; await save(); }
   static Future<void> setAuthToken(String v) async { authToken.value = v; await save(); }
+  static Future<void> setRefreshToken(String v) async { refreshToken.value = v; await save(); }
   static Future<void> setUserProfileJson(String v) async { userProfileJson.value = v; await save(); }
   static Future<void> setAppDrawerFolderView(bool v) async { appDrawerFolderView.value = v; await save(); }
   static Future<void> saveAppCategories(Map<String, String> cats) async {

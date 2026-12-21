@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +14,11 @@ import (
 )
 
 var JwtSecret = []byte(getJwtSecret())
+
+// UserLookup is registered by package auth during init() so JWT validation
+// checks live DB existence, role, token_version, and must_change_password on
+// every authenticated request without creating an import cycle.
+var UserLookup func(username string) (role string, tokenVersion int, mustChangePassword bool, exists bool)
 
 // getJwtSecret: JWT_SECRET env → persisted random key in data/jwt_secret → random per-run.
 // No hardcoded default: a known fallback secret would let anyone forge tokens.
@@ -31,7 +35,7 @@ func getJwtSecret() string {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err == nil {
 		secret := hex.EncodeToString(raw)
-		os.MkdirAll(filepath.Dir(path), 0755)
+		os.MkdirAll(filepath.Dir(path), 0700)
 		os.WriteFile(path, []byte(secret), 0600)
 		return secret
 	}
@@ -49,43 +53,28 @@ const (
 	RoleContextKey = contextKey("role")
 )
 
-func isLocalhostRequest(r *http.Request) bool {
-	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	remote := r.RemoteAddr
-	if rem, _, err := net.SplitHostPort(remote); err == nil {
-		remote = rem
-	}
-	isLocalHostHeader := host == "localhost" || host == "127.0.0.1" || host == "::1"
-	isLocalRemote := remote == "127.0.0.1" || remote == "::1" || remote == "localhost" || remote == ""
-	return isLocalHostHeader && isLocalRemote
-}
-
-func RequireAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		claims, ok := ValidateToken(r.Header.Get("Authorization"))
-		if !ok {
-			if isLocalhostRequest(r) {
-				ctx := context.WithValue(r.Context(), UserContextKey, "panospds")
-				ctx = context.WithValue(ctx, RoleContextKey, "ADMIN")
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
-			http.Error(w, "Invalid token", http.StatusUnauthorized)
-			return
-		}
-		ctx := context.WithValue(r.Context(), UserContextKey, claims.Username)
-		ctx = context.WithValue(ctx, RoleContextKey, claims.Role)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	}
-}
+const (
+	AccessCookieName  = "lifeos_access"
+	RefreshCookieName = "lifeos_refresh"
+)
 
 type Claims struct {
-	Username string `json:"username"`
-	Role     string `json:"role"`
+	Username     string `json:"username"`
+	Role         string `json:"role"`
+	TokenVersion int    `json:"tv"`
 	jwt.RegisteredClaims
+}
+
+// ExtractAuthHeader returns the Bearer token header if present, otherwise wraps
+// the HttpOnly access cookie as a Bearer value.
+func ExtractAuthHeader(r *http.Request) string {
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		return auth
+	}
+	if c, err := r.Cookie(AccessCookieName); err == nil && c.Value != "" {
+		return "Bearer " + c.Value
+	}
+	return ""
 }
 
 func ValidateToken(authHeader string) (*Claims, bool) {
@@ -97,7 +86,7 @@ func ValidateToken(authHeader string) (*Claims, bool) {
 	claims := &Claims{}
 	token, err := jwt.ParseWithClaims(parts[1], claims, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("Unexpected signing method: %v", token.Header["alg"])
+			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return JwtSecret, nil
 	})
@@ -107,8 +96,60 @@ func ValidateToken(authHeader string) (*Claims, bool) {
 	return claims, true
 }
 
-// WithAuthGate: global authentication for every /api/ route, except an explicit
-// public allowlist. The whole daemon is unusable without a valid session.
+func isAllowedDuringPasswordChange(path string) bool {
+	return path == "/api/v1/auth/password" ||
+		path == "/api/v1/auth/logout" ||
+		path == "/api/v1/auth/me" ||
+		path == "/api/v1/auth/refresh"
+}
+
+func authenticateRequest(r *http.Request) (context.Context, int, string) {
+	claims, ok := ValidateToken(ExtractAuthHeader(r))
+	if !ok {
+		return nil, http.StatusUnauthorized, "Invalid token"
+	}
+
+	role := claims.Role
+	if UserLookup != nil {
+		dbRole, dbVersion, mustChange, exists := UserLookup(claims.Username)
+		if !exists {
+			return nil, http.StatusUnauthorized, "Invalid token"
+		}
+		if claims.TokenVersion != dbVersion {
+			return nil, http.StatusUnauthorized, "Session revoked"
+		}
+		// Never trust the role inside the token — always use the live DB role.
+		role = dbRole
+		if mustChange && !isAllowedDuringPasswordChange(r.URL.Path) {
+			return nil, http.StatusForbidden, "password_change_required"
+		}
+	}
+
+	ctx := context.WithValue(r.Context(), UserContextKey, claims.Username)
+	ctx = context.WithValue(ctx, RoleContextKey, role)
+	return ctx, 0, ""
+}
+
+// RequireAuth validates the request token (Bearer header or HttpOnly cookie)
+// and verifies live DB state. There is no localhost or Host-header bypass.
+func RequireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// If WithAuthGate already authenticated this request, avoid redundant DB lookups.
+		if existingUser, _ := r.Context().Value(UserContextKey).(string); existingUser != "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, status, msg := authenticateRequest(r)
+		if status != 0 {
+			http.Error(w, msg, status)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
+	}
+}
+
+// WithAuthGate enforces global authentication for every /api/ route except an
+// explicit public allowlist. There is no localhost or Host-header bypass.
 func WithAuthGate(public []string, next http.Handler) http.Handler {
 	publicSet := make(map[string]bool, len(public))
 	var publicPrefixes []string
@@ -131,13 +172,12 @@ func WithAuthGate(public []string, next http.Handler) http.Handler {
 				}
 			}
 			if !isPublicPrefix {
-				if isLocalhostRequest(r) {
-					ctx := context.WithValue(r.Context(), UserContextKey, "panospds")
-					ctx = context.WithValue(ctx, RoleContextKey, "ADMIN")
-					next.ServeHTTP(w, r.WithContext(ctx))
+				ctx, status, msg := authenticateRequest(r)
+				if status != 0 {
+					http.Error(w, msg, status)
 					return
 				}
-				RequireAuth(next.ServeHTTP)(w, r)
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 		}

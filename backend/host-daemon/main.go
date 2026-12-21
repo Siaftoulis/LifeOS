@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"net/url"
+	"strings"
 	"lifeos/host-daemon/internal/accounting"
 	"lifeos/host-daemon/internal/auth"
 	"lifeos/host-daemon/internal/auth/middleware"
@@ -210,36 +213,67 @@ func main() {
 	// Web portal: family browser access (login + modules) served at / with Gzip & smart caching
 	mux.Handle("/", newWebPortalHandler("./web"))
 
-	// ponytail: global auth gate. Every /api/ route requires a valid JWT except
-	// login, register (public by design), the OAuth entry points and the collab
-	// websocket (browsers can't set WS headers; HandleCollab validates the
-	// ?token= query param itself).
+	// Global auth gate: every /api/ route requires a valid session except an explicit
+	// minimal public allowlist (read-only media embeds, liturgical texts, OTA updates,
+	// login/register/refresh/logout/OAuth, and WS endpoints that verify tokens themselves).
 	authGated := middleware.WithAuthGate([]string{
 		"/api/v1/ping",
 		"/api/v1/auth/login",
 		"/api/v1/auth/register",
+		"/api/v1/auth/refresh",
+		"/api/v1/auth/logout",
 		"/api/v1/auth/profiles",
 		"/api/v1/auth/oauth/providers",
 		"/api/v1/auth/oauth/github/start",
 		"/api/v1/auth/oauth/github/callback",
 		"/api/v1/auth/oauth/google/start",
 		"/api/v1/auth/oauth/google/callback",
-		"/api/markdown/collab",
-		"/api/v1/events", // WS: validates ?token= / Bearer itself
-		"/api/v1/radar/live", // WS: radar live coordinates
-		"/api/v1/music/*",
-		"/api/v1/prayers/*",
-		"/api/v1/gallery/*",
-		"/api/v1/system/updates/*",
+		"/api/markdown/collab", // WS: validates ?token= / Bearer / cookie itself
+		"/api/v1/events",       // WS: validates ?token= / Bearer / cookie itself
+		"/api/v1/radar/live",   // WS: radar live coordinates
+		"/api/v1/music/stream/",
+		"/api/v1/music/ytstream/",
+		"/api/v1/music/resolve",
+		"/api/v1/music/lyrics",
+		"/api/v1/prayers/daily",
+		"/api/v1/prayers/categories",
+		"/api/v1/prayers/service",
+		"/api/v1/prayers/synaxarion",
+		"/api/v1/prayers/synaxarion/",
+		"/api/v1/prayers/typikon/",
+		"/api/v1/prayers/paraklesis/",
+		"/api/v1/prayers/horologion",
+		"/api/v1/prayers/horologion/",
+		"/api/v1/prayers/euchologion",
+		"/api/v1/prayers/euchologion/",
+		"/api/v1/prayers/lectionary",
+		"/api/v1/prayers/lectionary/",
+		"/api/v1/prayers/triodion",
+		"/api/v1/prayers/triodion/",
+		"/api/v1/prayers/pentecostarion",
+		"/api/v1/prayers/pentecostarion/",
+		"/api/v1/prayers/menaion",
+		"/api/v1/prayers/menaion/",
+		"/api/v1/prayers/octoechos",
+		"/api/v1/prayers/octoechos/",
+		"/api/v1/prayers/eothina",
+		"/api/v1/prayers/canon",
+		"/api/v1/prayers/canons",
+		"/api/v1/prayers/psalter",
+		"/api/v1/prayers/psalter/",
+		"/api/v1/prayers/sacraments",
+		"/api/v1/prayers/sacraments/",
+		"/api/v1/prayers/scripture",
+		"/api/v1/prayers/scripture/",
+		"/api/v1/system/updates/latest",
+		"/api/v1/system/updates/download",
 	}, mux)
 
-	// Global CORS middleware: handles preflight OPTIONS and adds CORS headers for Web clients
-	handler := withCORS(authGated)
+	// Security headers + strict origin-allowlist CORS middleware
+	handler := withSecurityHeaders(withCORS(authGated))
 
-	// ponytail: Funnel upstream — public traffic arrives here via Tailscale
-	// Funnel (RemoteAddr looks like a tailnet peer), so password auth and
-	// self-registration are explicitly denied on this path. The web portal
-	// uses OAuth exclusively.
+	// Funnel upstream: public traffic arrives here via Tailscale Funnel, so
+	// password auth and self-registration are explicitly denied on this path.
 	publicOnly := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/auth/register" {
 			http.Error(w, "Registration is invite-only (admin creates accounts)", http.StatusForbidden)
@@ -263,12 +297,29 @@ func main() {
 	// Start the Custom DDNS Updater routine
 	go startCustomDDNSUpdater()
 
-	// ponytail: LIFEOS_LOCAL_ONLY=1 skips the embedded Tailscale listener
-	// (needs control server login); serve plain HTTP on :50051 instead.
+	// LIFEOS_LOCAL_ONLY=1 skips the embedded Tailscale listener.
 	if os.Getenv("LIFEOS_LOCAL_ONLY") != "1" {
 		if err := InitTailnet("lifeos-host", 50051, handler); err != nil {
 			log.Printf("Tailnet init error: %v", err)
 		}
+	}
+
+	// Enforce TLS 1.3 minimum when certificates are configured (tailscale cert / mkcert).
+	certFile := os.Getenv("TLS_CERT_FILE")
+	keyFile := os.Getenv("TLS_KEY_FILE")
+	if certFile != "" && keyFile != "" {
+		srv := &http.Server{
+			Addr:    port,
+			Handler: handler,
+			TLSConfig: &tls.Config{
+				MinVersion: tls.VersionTLS13,
+			},
+		}
+		log.Printf("LifeOS Host Daemon serving TLS 1.3 on %s", port)
+		if err := srv.ListenAndServeTLS(certFile, keyFile); err != nil {
+			log.Fatalf("Host Daemon TLS execution failed: %v", err)
+		}
+		return
 	}
 
 	if err := http.ListenAndServe(port, handler); err != nil {
@@ -276,17 +327,63 @@ func main() {
 	}
 }
 
-// withCORS handles preflight OPTIONS and injects standard CORS headers for web client calls
+func isAllowedOrigin(origin string) bool {
+	if origin == "" {
+		return false
+	}
+	if origin == "https://pds-laptop-old.husky-forel.ts.net" {
+		return true
+	}
+	if extra := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS")); extra != "" {
+		for _, allowed := range strings.Split(extra, ",") {
+			if strings.TrimSpace(allowed) == origin {
+				return true
+			}
+		}
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if (u.Scheme == "http" || u.Scheme == "https") &&
+		(u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1") {
+		return true
+	}
+	return false
+}
+
+// withSecurityHeaders sets baseline security headers (HSTS on HTTPS, nosniff, DENY framing).
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// withCORS echoes Access-Control-Allow-Origin only for explicitly allowed origins.
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Origin, Range, X-Requested-With, Cache-Control")
-		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type")
-		w.Header().Set("Access-Control-Max-Age", "86400")
+		origin := r.Header.Get("Origin")
+		w.Header().Add("Vary", "Origin")
+		if isAllowedOrigin(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Origin, Range, X-Requested-With, Cache-Control")
+			w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Stream-Error")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+		}
 
 		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
+			if isAllowedOrigin(origin) {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusForbidden)
+			}
 			return
 		}
 

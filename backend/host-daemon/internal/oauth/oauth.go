@@ -13,9 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"lifeos/host-daemon/internal/auth"
-	"lifeos/host-daemon/internal/auth/middleware"
 )
 
 // Private-app OAuth login: family members sign in with their existing
@@ -124,21 +122,22 @@ func resolveLifeOSUser(provider, externalID, displayName string) (*auth.User, bo
 	return nil, false
 }
 
-func issueToken(w http.ResponseWriter, user *auth.User) {
-	// 30-day persistent session token for "Stay Logged In"
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"username": user.Username,
-		"role":     user.Role,
-		"exp":      time.Now().Add(time.Hour * 24 * 30).Unix(),
-	})
-	tokenString, err := token.SignedString(middleware.JwtSecret)
+func issueToken(w http.ResponseWriter, r *http.Request, user *auth.User) {
+	// Short-lived (1h) access token + 30-day rotating refresh token stored in HttpOnly cookies.
+	// Never embed tokens in inline HTML scripts or localStorage.
+	accessToken, accessExp, err := auth.SignAccessToken(user)
 	if err != nil {
 		http.Error(w, "Token generation failed", http.StatusInternalServerError)
 		return
 	}
+	refreshToken, refreshExp, err := auth.IssueRefreshToken(user.Username)
+	if err != nil {
+		http.Error(w, "Session creation failed", http.StatusInternalServerError)
+		return
+	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(`<!DOCTYPE html><script>localStorage.setItem('lifeos_token','` + tokenString + `');location.href='/';</script>`))
+	auth.SetSessionCookies(w, r, accessToken, accessExp, refreshToken, refreshExp)
+	http.Redirect(w, r, "/", http.StatusFound)
 }
 
 func deniedPage(w http.ResponseWriter, reason string) {
@@ -160,9 +159,10 @@ func HandleStart(provider string) http.HandlerFunc {
 		stateMu.Lock()
 		states[state] = stateEntry{provider: provider, exp: time.Now().Add(10 * time.Minute)}
 		stateMu.Unlock()
+		secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 		http.SetCookie(w, &http.Cookie{
 			Name: "oauth_state", Value: state, Path: "/",
-			HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 600,
+			HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode, MaxAge: 600,
 		})
 
 		q := url.Values{"redirect_uri": {redirectURI(provider)}, "state": {state}}
@@ -220,7 +220,7 @@ func HandleCallback(provider string) http.HandlerFunc {
 
 		// ponytail: no session store, access logged to daemon log
 		log.Printf("[oauth] %s login: %s -> %s (%s)", provider, externalID, user.Username, name)
-		issueToken(w, user)
+		issueToken(w, r, user)
 	}
 }
 

@@ -1,13 +1,21 @@
 import 'dart:convert';
 import 'package:web/web.dart' as web;
 
-// ponytail: web-only OAuth helpers — localStorage holds the JWT the daemon
-// drops after the OAuth callback, and navigation happens in the browser.
+// Web sessions now rely on HttpOnly, SameSite=Lax cookies issued by the daemon
+// (lifeos_access / lifeos_refresh). Tokens are never stored in localStorage.
 
-String? oauthReadToken() => web.window.localStorage.getItem('lifeos_token');
+String? oauthReadToken() {
+  // Clean up any legacy localStorage token left by older versions.
+  try {
+    web.window.localStorage.removeItem('lifeos_token');
+  } catch (_) {}
+  return null;
+}
 
 void oauthClearToken() {
-  web.window.localStorage.removeItem('lifeos_token');
+  try {
+    web.window.localStorage.removeItem('lifeos_token');
+  } catch (_) {}
 }
 
 void oauthStart(String provider, String baseUrl) {

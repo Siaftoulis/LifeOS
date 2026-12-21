@@ -2,8 +2,10 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -12,8 +14,15 @@ import (
 	"lifeos/host-daemon/internal/auth/middleware"
 )
 
+const (
+	AccessTokenTTL = 1 * time.Hour
+	maxLimiterKeys = 10000
+)
+
 func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/auth/login", HandleLogin)
+	mux.HandleFunc("/api/v1/auth/refresh", HandleRefresh)
+	mux.HandleFunc("/api/v1/auth/logout", HandleLogout)
 	mux.HandleFunc("/api/v1/auth/register", HandleRegister)
 	mux.HandleFunc("/api/v1/auth/profiles", HandlePublicProfiles)
 	mux.HandleFunc("/api/v1/auth/me", middleware.RequireAuth(HandleMe))
@@ -23,41 +32,95 @@ func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/auth/password", middleware.RequireAuth(HandlePassword))
 	mux.HandleFunc("/api/v1/auth/online", middleware.RequireAuth(HandleOnlineUsers))
 	mux.HandleFunc("/api/v1/auth/heartbeat", middleware.RequireAuth(HandleHeartbeat))
+	mux.HandleFunc("/api/v1/auth/audit", middleware.RequireAuth(HandleLoginAudit))
 	mux.HandleFunc("/api/v1/notifications", middleware.RequireAuth(HandleNotifications))
 }
 
 type LoginRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	RememberMe bool   `json:"remember_me"`
 }
 
-// Simple per-IP login throttle: 5 failures per 5 minutes → blocked.
+// ipLimiter provides bounded in-memory sliding-window limiting.
 type ipLimiter struct {
-	mu    sync.Mutex
-	fails map[string][]time.Time
+	mu     sync.Mutex
+	fails  map[string][]time.Time
+	window time.Duration
+	limit  int
 }
 
-var loginLimiter = &ipLimiter{fails: make(map[string][]time.Time)}
+func newWindowLimiter(limit int, window time.Duration) *ipLimiter {
+	return &ipLimiter{
+		fails:  make(map[string][]time.Time),
+		window: window,
+		limit:  limit,
+	}
+}
+
+var (
+	loginLimiter    = newWindowLimiter(5, 5*time.Minute)
+	profilesLimiter = newWindowLimiter(20, 1*time.Minute)
+)
+
+func (l *ipLimiter) win() time.Duration {
+	if l.window <= 0 {
+		return 5 * time.Minute
+	}
+	return l.window
+}
+
+func (l *ipLimiter) max() int {
+	if l.limit <= 0 {
+		return 5
+	}
+	return l.limit
+}
+
+func (l *ipLimiter) pruneLocked(now time.Time) {
+	cutoff := now.Add(-l.win())
+	for k, list := range l.fails {
+		fresh := list[:0]
+		for _, t := range list {
+			if t.After(cutoff) {
+				fresh = append(fresh, t)
+			}
+		}
+		if len(fresh) == 0 {
+			delete(l.fails, k)
+		} else {
+			l.fails[k] = fresh
+		}
+	}
+}
 
 func (l *ipLimiter) blocked(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
-	cutoff := now.Add(-5 * time.Minute)
+	cutoff := now.Add(-l.win())
 	fresh := l.fails[ip][:0]
 	for _, t := range l.fails[ip] {
 		if t.After(cutoff) {
 			fresh = append(fresh, t)
 		}
 	}
+	if len(fresh) == 0 {
+		delete(l.fails, ip)
+		return false
+	}
 	l.fails[ip] = fresh
-	return len(fresh) >= 5
+	return len(fresh) >= l.max()
 }
 
 func (l *ipLimiter) fail(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.fails[ip] = append(l.fails[ip], time.Now())
+	now := time.Now()
+	if len(l.fails) >= maxLimiterKeys {
+		l.pruneLocked(now)
+	}
+	l.fails[ip] = append(l.fails[ip], now)
 }
 
 func (l *ipLimiter) clear(ip string) {
@@ -66,16 +129,168 @@ func (l *ipLimiter) clear(ip string) {
 	delete(l.fails, ip)
 }
 
+// Persistent per-username exponential backoff stored in SQLite (survives restarts):
+// 5 fails -> 30s, 10 fails -> 5m, 20 fails -> 1h.
+func userBackoffDuration(failCount int) time.Duration {
+	switch {
+	case failCount >= 20:
+		return 1 * time.Hour
+	case failCount >= 10:
+		return 5 * time.Minute
+	case failCount >= 5:
+		return 30 * time.Second
+	default:
+		return 0
+	}
+}
+
+func isKeyLocked(key string) bool {
+	if db == nil {
+		return false
+	}
+	dbLock.RLock()
+	defer dbLock.RUnlock()
+	var lockedUntil int64
+	if err := db.QueryRow(`SELECT locked_until FROM login_throttle WHERE key = ?`, key).Scan(&lockedUntil); err != nil {
+		return false
+	}
+	return time.Now().Unix() < lockedUntil
+}
+
+func recordKeyFailure(key string) {
+	if db == nil {
+		return
+	}
+	now := time.Now()
+	dbLock.Lock()
+	defer dbLock.Unlock()
+
+	var failCount int
+	var lastFail int64
+	err := db.QueryRow(`SELECT fail_count, last_fail FROM login_throttle WHERE key = ?`, key).Scan(&failCount, &lastFail)
+	if err != nil || now.Unix()-lastFail > int64((2*time.Hour).Seconds()) {
+		failCount = 1
+	} else {
+		failCount++
+	}
+	var lockedUntil int64
+	if d := userBackoffDuration(failCount); d > 0 {
+		lockedUntil = now.Add(d).Unix()
+	}
+	_, _ = db.Exec(`
+		INSERT INTO login_throttle (key, fail_count, last_fail, locked_until)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET fail_count = excluded.fail_count, last_fail = excluded.last_fail, locked_until = excluded.locked_until
+	`, key, failCount, now.Unix(), lockedUntil)
+	// Expire old entries to bound DB growth
+	_, _ = db.Exec(`DELETE FROM login_throttle WHERE last_fail < ?`, now.Add(-24*time.Hour).Unix())
+}
+
+func clearKeyThrottle(key string) {
+	if db == nil {
+		return
+	}
+	dbLock.Lock()
+	defer dbLock.Unlock()
+	_, _ = db.Exec(`DELETE FROM login_throttle WHERE key = ?`, key)
+}
+
+func clientIP(r *http.Request) string {
+	if cf := strings.TrimSpace(r.Header.Get("Cf-Connecting-Ip")); cf != "" {
+		return cf
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func isHTTPSRequest(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// SignAccessToken creates a short-lived (<= 1h) HS256 JWT bound to the user's live token_version.
+func SignAccessToken(user *User) (string, time.Time, error) {
+	exp := time.Now().Add(AccessTokenTTL)
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"username": user.Username,
+		"role":     user.Role,
+		"tv":       user.TokenVersion,
+		"exp":      exp.Unix(),
+	})
+	signed, err := token.SignedString(middleware.JwtSecret)
+	return signed, exp, err
+}
+
+// SetSessionCookies sets HttpOnly SameSite=Lax cookies for web browsers.
+func SetSessionCookies(w http.ResponseWriter, r *http.Request, accessToken string, accessExp time.Time, refreshToken string, refreshExp time.Time) {
+	secure := isHTTPSRequest(r)
+	http.SetCookie(w, &http.Cookie{
+		Name:     middleware.AccessCookieName,
+		Value:    accessToken,
+		Path:     "/",
+		Expires:  accessExp,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	if refreshToken != "" {
+		http.SetCookie(w, &http.Cookie{
+			Name:     middleware.RefreshCookieName,
+			Value:    refreshToken,
+			Path:     "/api/v1/auth",
+			Expires:  refreshExp,
+			HttpOnly: true,
+			Secure:   secure,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
+}
+
+func clearSessionCookies(w http.ResponseWriter, r *http.Request) {
+	secure := isHTTPSRequest(r)
+	http.SetCookie(w, &http.Cookie{
+		Name:     middleware.AccessCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     middleware.RefreshCookieName,
+		Value:    "",
+		Path:     "/api/v1/auth",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func HandleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := strings.Split(r.RemoteAddr, ":")[0]
-	if !isTrustedPeer(r) && loginLimiter.blocked(ip) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	ip := clientIP(r)
+	// Brute-force protection applies to ALL peers (loopback, LAN, tailnet, and public).
+	if loginLimiter.blocked(ip) || isKeyLocked("ip:"+ip) {
 		http.Error(w, "Too many login attempts, try again later", http.StatusTooManyRequests)
 		return
 	}
 
 	var req LoginRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "Invalid request", http.StatusBadRequest)
+		return
+	}
+	userKey := "user:" + strings.ToLower(strings.TrimSpace(req.Username))
+	if req.Username != "" && isKeyLocked(userKey) {
+		http.Error(w, "Too many login attempts, try again later", http.StatusTooManyRequests)
 		return
 	}
 
@@ -84,68 +299,164 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if !authenticated {
 		loginLimiter.fail(ip)
+		recordKeyFailure("ip:" + ip)
+		if req.Username != "" {
+			recordKeyFailure(userKey)
+		}
+		RecordLoginAudit(req.Username, ip, false, "invalid_credentials")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"authenticated": false,
 		})
 		return
 	}
 	loginLimiter.clear(ip)
+	clearKeyThrottle("ip:" + ip)
+	clearKeyThrottle(userKey)
 
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"username": user.Username,
-		"role":     user.Role,
-		"exp":      time.Now().Add(time.Hour * 24 * 30).Unix(),
-	})
-	tokenString, err := token.SignedString(middleware.JwtSecret)
+	accessToken, accessExp, err := SignAccessToken(user)
 	if err != nil {
 		http.Error(w, "Failed to generate token", http.StatusInternalServerError)
 		return
 	}
 
-	RecordUserActivity(user.Username, r)
+	refreshToken, refreshExp, err := IssueRefreshToken(user.Username)
+	if err != nil {
+		http.Error(w, "Failed to generate session", http.StatusInternalServerError)
+		return
+	}
 
+	SetSessionCookies(w, r, accessToken, accessExp, refreshToken, refreshExp)
+	RecordUserActivity(user.Username, r)
+	RecordLoginAudit(user.Username, ip, true, "password")
+
+	user.PasswordHash = ""
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"authenticated":        true,
+		"token":                accessToken,
+		"refresh_token":        refreshToken,
+		"expires_at":           accessExp.Unix(),
+		"role":                 user.Role,
+		"must_change_password": user.MustChangePassword,
+		"user":                 user,
+	})
+}
+
+// HandleRefresh rotates a 30-day refresh token and issues a fresh 1-hour access token.
+func HandleRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var raw string
+	if c, err := r.Cookie(middleware.RefreshCookieName); err == nil && c.Value != "" {
+		raw = c.Value
+	}
+	if raw == "" {
+		var req struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			raw = strings.TrimSpace(req.RefreshToken)
+		}
+	}
+	if raw == "" {
+		http.Error(w, "Missing refresh token", http.StatusUnauthorized)
+		return
+	}
+
+	user, newRefresh, newRefreshExp, err := RotateRefreshToken(raw)
+	if err != nil {
+		clearSessionCookies(w, r)
+		http.Error(w, "Invalid or expired refresh token", http.StatusUnauthorized)
+		return
+	}
+
+	accessToken, accessExp, err := SignAccessToken(user)
+	if err != nil {
+		http.Error(w, "Failed to generate token", http.StatusInternalServerError)
+		return
+	}
+
+	SetSessionCookies(w, r, accessToken, accessExp, newRefresh, newRefreshExp)
+	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"authenticated": true,
-		"token":         tokenString,
-		"role":          user.Role,
+		"token":         accessToken,
+		"refresh_token": newRefresh,
+		"expires_at":    accessExp.Unix(),
 		"user":          user,
 	})
 }
 
-// HandlePublicProfiles returns list of profiles for the lockscreen/login switcher.
-// Passwords and hashes are completely omitted.
-func HandlePublicProfiles(w http.ResponseWriter, r *http.Request) {
+// HandleLogout revokes all active access/refresh sessions for the authenticated user
+// and clears HttpOnly browser cookies.
+func HandleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	if c, err := r.Cookie(middleware.RefreshCookieName); err == nil && c.Value != "" {
+		RevokeRefreshToken(c.Value)
+	}
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.RefreshToken != "" {
+		RevokeRefreshToken(req.RefreshToken)
+	}
+
+	if claims, ok := middleware.ValidateToken(middleware.ExtractAuthHeader(r)); ok {
+		_ = BumpTokenVersion(claims.Username)
+	}
+
+	clearSessionCookies(w, r)
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+}
+
+// HandlePublicProfiles returns minimal non-sensitive profile info for the login switcher.
+// Email, role, status, and wildcard CORS are intentionally excluded.
+func HandlePublicProfiles(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if profilesLimiter.blocked(ip) {
+		http.Error(w, "Too many requests", http.StatusTooManyRequests)
+		return
+	}
+	profilesLimiter.fail(ip)
+
+	w.Header().Set("Content-Type", "application/json")
 
 	users := GetUsers()
 	type PublicProfile struct {
 		ID          string `json:"id"`
 		Username    string `json:"username"`
-		Email       string `json:"email"`
-		Role        string `json:"role"`
 		AvatarAsset string `json:"avatar_asset"`
 		DisplayName string `json:"display_name"`
-		Status      string `json:"status"`
 	}
 
-	var profiles []PublicProfile
+	profiles := make([]PublicProfile, 0, len(users))
 	for _, u := range users {
 		profiles = append(profiles, PublicProfile{
 			ID:          u.ID,
 			Username:    u.Username,
-			Email:       u.Email,
-			Role:        u.Role,
 			AvatarAsset: u.AvatarAsset,
 			DisplayName: u.DisplayName,
-			Status:      u.Status,
 		})
-	}
-	if profiles == nil {
-		profiles = []PublicProfile{}
 	}
 
 	json.NewEncoder(w).Encode(profiles)
+}
+
+func HandleLoginAudit(w http.ResponseWriter, r *http.Request) {
+	role, _ := r.Context().Value(middleware.RoleContextKey).(string)
+	if role != "ADMIN" {
+		http.Error(w, "Admin privileges required", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(GetRecentLoginAudit(100))
 }
 
 func HandleUsers(w http.ResponseWriter, r *http.Request) {
@@ -173,7 +484,7 @@ func HandleUsers(w http.ResponseWriter, r *http.Request) {
 			DisplayName string `json:"display_name"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			http.Error(w, "Invalid request", http.StatusBadRequest)
 			return
 		}
 
@@ -183,6 +494,10 @@ func HandleUsers(w http.ResponseWriter, r *http.Request) {
 
 		newUser, err := CreateUser(req.Username, req.Password, req.Role)
 		if err != nil {
+			if errors.Is(err, os.ErrInvalid) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -224,7 +539,7 @@ func HandleUsers(w http.ResponseWriter, r *http.Request) {
 
 		err := DeleteUser(username)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, "Failed to delete user", http.StatusInternalServerError)
 			return
 		}
 
@@ -248,7 +563,15 @@ func HandleUsers(w http.ResponseWriter, r *http.Request) {
 
 		updatedUser, err := UpdateUser(req.Username, req.Role, req.DisplayName, req.Email, req.Status, req.Password)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			if errors.Is(err, os.ErrInvalid) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if errors.Is(err, os.ErrNotExist) {
+				http.Error(w, "User not found", http.StatusNotFound)
+				return
+			}
+			http.Error(w, "Failed to update user", http.StatusInternalServerError)
 			return
 		}
 		json.NewEncoder(w).Encode(updatedUser)
@@ -264,7 +587,7 @@ func HandleProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Identity comes from the token, never from the request body
+	// Identity comes from the validated session, never from the request body.
 	username, _ := r.Context().Value(middleware.UserContextKey).(string)
 
 	var req struct {
@@ -277,7 +600,7 @@ func HandleProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
 
@@ -291,12 +614,10 @@ func HandleProfile(w http.ResponseWriter, r *http.Request) {
 
 	var newToken string
 	if updatedUser.Username != username {
-		token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-			"username": updatedUser.Username,
-			"role":     updatedUser.Role,
-			"exp":      time.Now().Add(time.Hour * 24 * 30).Unix(),
-		})
-		newToken, _ = token.SignedString(middleware.JwtSecret)
+		var accessExp time.Time
+		newToken, accessExp, _ = SignAccessToken(updatedUser)
+		refreshToken, refreshExp, _ := IssueRefreshToken(updatedUser.Username)
+		SetSessionCookies(w, r, newToken, accessExp, refreshToken, refreshExp)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -338,17 +659,37 @@ func HandlePassword(w http.ResponseWriter, r *http.Request) {
 		NewPassword string `json:"new_password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
 
 	if err := ChangePassword(username, req.OldPassword, req.NewPassword); err != nil {
-		http.Error(w, err.Error(), http.StatusForbidden)
+		if errors.Is(err, os.ErrInvalid) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "Password change denied", http.StatusForbidden)
 		return
 	}
 
+	// Re-issue a fresh session bound to the bumped token_version for the caller
+	// while all other old sessions remain revoked.
+	user, exists := GetUserByUsername(username)
+	var newToken string
+	var newRefresh string
+	if exists {
+		var accessExp, refreshExp time.Time
+		newToken, accessExp, _ = SignAccessToken(user)
+		newRefresh, refreshExp, _ = IssueRefreshToken(user.Username)
+		SetSessionCookies(w, r, newToken, accessExp, newRefresh, refreshExp)
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":       true,
+		"token":         newToken,
+		"refresh_token": newRefresh,
+	})
 }
 
 func HandleLock(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +733,11 @@ func isTrustedPeer(r *http.Request) bool {
 	if r.Header.Get("Cf-Connecting-Ip") != "" {
 		return false
 	}
-	ip := net.ParseIP(strings.Split(r.RemoteAddr, ":")[0])
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
 	if ip == nil {
 		return false
 	}
@@ -413,8 +758,8 @@ func HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ip := strings.Split(r.RemoteAddr, ":")[0]
-	if loginLimiter.blocked(ip) {
+	ip := clientIP(r)
+	if loginLimiter.blocked(ip) || isKeyLocked("ip:"+ip) {
 		http.Error(w, "Too many attempts, try again later", http.StatusTooManyRequests)
 		return
 	}
@@ -426,7 +771,7 @@ func HandleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
 
@@ -436,6 +781,11 @@ func HandleRegister(w http.ResponseWriter, r *http.Request) {
 	newUser, err := CreateUser(req.Username, req.Password, "USER")
 	if err != nil {
 		loginLimiter.fail(ip)
+		recordKeyFailure("ip:" + ip)
+		if errors.Is(err, os.ErrInvalid) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "User already exists or invalid data", http.StatusConflict)
 		return
 	}

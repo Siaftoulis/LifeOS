@@ -14,6 +14,7 @@ class UserProfile {
   final String avatarAsset;
   final String frame;
   final String nameStyle;
+  final bool mustChangePassword;
 
   UserProfile({
     required this.id,
@@ -25,6 +26,7 @@ class UserProfile {
     required this.avatarAsset,
     this.frame = 'none',
     this.nameStyle = 'default',
+    this.mustChangePassword = false,
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) {
@@ -38,6 +40,7 @@ class UserProfile {
       avatarAsset: json['avatar_asset'] ?? '',
       frame: json['frame'] ?? 'none',
       nameStyle: json['name_style'] ?? 'default',
+      mustChangePassword: json['must_change_password'] == true,
     );
   }
 
@@ -51,6 +54,7 @@ class UserProfile {
     'avatar_asset': avatarAsset,
     'frame': frame,
     'name_style': nameStyle,
+    'must_change_password': mustChangePassword,
   };
 }
 
@@ -62,25 +66,12 @@ class AuthService {
 
   final ValueNotifier<UserProfile?> currentUser = ValueNotifier(null);
   String? _token;
+  String? _refreshToken;
 
   static bool get isLocalhost {
     if (!kIsWeb) return false;
     final host = Uri.base.host.toLowerCase();
     return host == 'localhost' || host == '127.0.0.1' || host == '0.0.0.0' || host == '';
-  }
-
-  void ensureLocalhostUser() {
-    if (currentUser.value == null) {
-      currentUser.value = UserProfile(
-        id: 'u-admin-1',
-        username: 'panospds',
-        email: 'panagiotissiaftoulis@gmail.com',
-        role: 'ADMIN',
-        displayName: 'Panos PDS',
-        status: 'Online',
-        avatarAsset: 'assets/avatars/admin.png',
-      );
-    }
   }
 
   bool get isAuthenticated => currentUser.value != null;
@@ -89,179 +80,153 @@ class AuthService {
 
   Future<void> initSession() async {
     if (kIsWeb) {
-      final token = oauthReadToken();
-      if (token != null && token.isNotEmpty) {
-        _token = token;
-        final ok = await validateSession();
-        if (!ok) {
-          _token = null;
-        } else {
-          ApiClient.instance.onLoginSuccess();
-        }
+      // Clear any legacy localStorage token and validate the HttpOnly session cookie.
+      oauthReadToken();
+      final ok = await validateSession(allowCookie: true);
+      if (ok) {
+        ApiClient.instance.onLoginSuccess();
       }
     } else {
       if (PreferencesService.rememberMe.value) {
         final token = PreferencesService.authToken.value;
+        final refresh = PreferencesService.refreshToken.value;
         final userJson = PreferencesService.userProfileJson.value;
-        if (token.isNotEmpty && userJson.isNotEmpty) {
+        if ((token.isNotEmpty || refresh.isNotEmpty) && userJson.isNotEmpty) {
+          _refreshToken = refresh.isNotEmpty ? refresh : null;
           restoreSession(token, userJson);
         }
       }
     }
   }
 
+  /// Fetches minimal public profiles (id, username, display_name, avatar_asset)
+  /// with no hardcoded personal emails or fallback admin accounts.
   Future<List<UserProfile>> getPublicProfiles() async {
     try {
       final res = await ApiClient.instance.getDaemon('/api/v1/auth/profiles');
       if (res is List) {
-        return res.map((item) => UserProfile.fromJson(item as Map<String, dynamic>)).toList();
+        return res
+            .map((item) => UserProfile.fromJson(item as Map<String, dynamic>))
+            .toList();
       }
     } catch (e) {
       debugPrint('Error fetching public profiles: $e');
     }
-    // Safe default fallback profiles
-    return [
-      UserProfile(
-        id: 'u-admin-1',
-        username: 'panospds',
-        email: 'panagiotissiaftoulis@gmail.com',
-        role: 'ADMIN',
-        displayName: 'Panos PDS',
-        status: 'System Administrator',
-        avatarAsset: '',
-      ),
-      UserProfile(
-        id: 'u-anna-2',
-        username: 'annadim',
-        email: 'adimopoulou1234@gmail.com',
-        role: 'USER',
-        displayName: 'Anna Dimopoulou',
-        status: 'Family Member',
-        avatarAsset: '',
-      ),
-    ];
+    return [];
   }
 
+  /// Authenticates strictly against the daemon. Network errors never grant
+  /// offline access or fabricate a session/role.
   Future<bool> login(String username, String password, {bool rememberMe = false}) async {
     try {
       final res = await ApiClient.instance.postDaemon('/api/v1/auth/login', {
         'username': username,
         'password': password,
+        'remember_me': rememberMe,
       });
 
       if (res['authenticated'] == true) {
-        _token = res['token'];
+        _token = res['token'] as String?;
+        _refreshToken = res['refresh_token'] as String?;
         if (res['user'] != null) {
-          currentUser.value = UserProfile.fromJson(res['user']);
+          currentUser.value = UserProfile.fromJson(Map<String, dynamic>.from(res['user']));
         }
         ApiClient.instance.onLoginSuccess();
-        if (rememberMe) {
+        if (!kIsWeb && rememberMe) {
           await PreferencesService.setRememberMe(true);
           await PreferencesService.setAuthToken(_token ?? '');
-          await PreferencesService.setUserProfileJson(currentUser.value != null ? jsonEncode(currentUser.value!.toJson()) : '');
+          await PreferencesService.setRefreshToken(_refreshToken ?? '');
+          await PreferencesService.setUserProfileJson(
+            currentUser.value != null ? jsonEncode(currentUser.value!.toJson()) : '',
+          );
         } else {
           await PreferencesService.setRememberMe(false);
           await PreferencesService.setAuthToken('');
+          await PreferencesService.setRefreshToken('');
           await PreferencesService.setUserProfileJson('');
         }
         return true;
       }
+      return false;
     } catch (e) {
       debugPrint('Login error: $e');
-      final errorStr = e.toString();
-      if (errorStr.contains('timed out') || 
-          errorStr.contains('Connection refused') || 
-          errorStr.contains('SocketException') ||
-          errorStr.contains('SocketHTTP') ||
-          errorStr.contains('50051')) {
-        debugPrint('Daemon server unreachable. Falling back to local offline mode.');
-        _token = 'offline_session_token';
-        ApiClient.instance.onLoginSuccess();
-        final userObj = {
-          'id': 'local_${username.toLowerCase()}',
-          'username': username,
-          'email': username == 'annadim' ? 'adimopoulou1234@gmail.com' : 'panagiotissiaftoulis@gmail.com',
-          'role': username == 'panospds' ? 'ADMIN' : 'USER',
-          'display_name': username == 'annadim' ? 'Anna Dimopoulou' : username,
-          'status': 'Local Mode',
-          'avatar_asset': '',
-        };
-        currentUser.value = UserProfile.fromJson(userObj);
-        if (rememberMe) {
-          await PreferencesService.setRememberMe(true);
-          await PreferencesService.setAuthToken(_token!);
-          await PreferencesService.setUserProfileJson(jsonEncode(userObj));
-        }
-        return true;
-      }
-      throw Exception(e.toString().replaceAll('Exception: ', ''));
+      throw Exception('Server unreachable or login failed');
     }
-    return false;
   }
 
-  Future<bool> validateSession() async {
-    if (_token == null || _token!.isEmpty) return false;
+  Future<bool> validateSession({bool allowCookie = false}) async {
+    if (!allowCookie && (_token == null || _token!.isEmpty)) return false;
     try {
       final res = await ApiClient.instance.getDaemon('/api/v1/auth/me');
       if (res['authenticated'] == true && res['user'] != null) {
-        currentUser.value = UserProfile.fromJson(res['user']);
+        currentUser.value = UserProfile.fromJson(Map<String, dynamic>.from(res['user']));
         return true;
       }
+      return false;
     } catch (e) {
-      debugPrint('Session validation network check failed (offline fallback active): $e');
-      if (currentUser.value != null) return true;
+      debugPrint('Session validation network check failed: $e');
+      // Keep an already-authenticated remembered session offline for cached read-only data;
+      // never create a new session on network error.
+      if (!allowCookie && currentUser.value != null && (_token?.isNotEmpty ?? false)) {
+        return true;
+      }
     }
     return false;
   }
 
-  // OAuth (web): daemon redirects back with the JWT in localStorage
+  // OAuth (web): daemon sets HttpOnly cookies and redirects back to /.
   void startOAuth(String provider) {
     oauthStart(provider, ApiClient.instance.daemonUrl);
   }
 
   Future<bool> tryOAuthToken() async {
-    final token = oauthReadToken();
-    if (token == null || token.isEmpty) return false;
-    _token = token;
-    final ok = await validateSession();
-    if (!ok) {
-      _token = null;
-    } else {
+    oauthReadToken();
+    final ok = await validateSession(allowCookie: true);
+    if (ok) {
       ApiClient.instance.onLoginSuccess();
-      // Persistent session: keep in localStorage and preferences so refresh does NOT log out!
-      if (currentUser.value != null) {
-        await PreferencesService.setRememberMe(true);
-        await PreferencesService.setAuthToken(_token ?? '');
-        await PreferencesService.setUserProfileJson(jsonEncode(currentUser.value!.toJson()));
-      }
+    } else {
+      _token = null;
     }
     return ok;
   }
 
-  /// Tries to get a usable token again, without a password.
-  ///
-  /// The daemon has no token-refresh endpoint and its JWTs live 30 days, so a
-  /// real refresh is not possible here: this can only re-read a token that was
-  /// saved after a new login (web: OAuth localStorage, native: saved prefs when
-  /// rememberMe is on). It returns true only when that saved token differs from
-  /// the one in use, so the caller can retry a call refused with 401. If the
-  /// user has not logged in again, it returns false and the caller must wait for
-  /// the next login.
+  /// Rotates the short-lived access token using the HttpOnly refresh cookie (web)
+  /// or persisted refresh token (native). Returns true only when a fresh token is issued.
   Future<bool> renewToken() async {
-    final before = _token;
-    String? next;
-    if (kIsWeb) {
-      next = oauthReadToken();
-    } else if (PreferencesService.rememberMe.value) {
-      final saved = PreferencesService.authToken.value;
-      if (saved.isNotEmpty) next = saved;
+    try {
+      final body = <String, dynamic>{};
+      if (!kIsWeb) {
+        final rt = _refreshToken ?? PreferencesService.refreshToken.value;
+        if (rt.isEmpty) return false;
+        body['refresh_token'] = rt;
+      }
+      final res = await ApiClient.instance.postDaemon('/api/v1/auth/refresh', body);
+      if (res is Map && res['authenticated'] == true) {
+        final newAccess = res['token']?.toString() ?? '';
+        final newRefresh = res['refresh_token']?.toString() ?? '';
+        if (newAccess.isNotEmpty) {
+          _token = newAccess;
+        }
+        if (newRefresh.isNotEmpty) {
+          _refreshToken = newRefresh;
+        }
+        if (!kIsWeb && PreferencesService.rememberMe.value) {
+          await PreferencesService.setAuthToken(_token ?? '');
+          await PreferencesService.setRefreshToken(_refreshToken ?? '');
+        }
+        if (res['user'] is Map) {
+          currentUser.value = UserProfile.fromJson(Map<String, dynamic>.from(res['user']));
+        }
+        return true;
+      }
+    } catch (e) {
+      debugPrint('Token refresh failed: $e');
     }
-    if (next == null || next.isEmpty || next == before) return false;
-    _token = next;
-    return true;
+    return false;
   }
 
   void restoreSession(String token, String userJson) {
+    if (token.isEmpty) return;
     _token = token;
     ApiClient.instance.onLoginSuccess();
     if (userJson.isNotEmpty) {
@@ -274,13 +239,23 @@ class AuthService {
     }
   }
 
-  void logout() {
+  Future<void> logout() async {
+    try {
+      final body = <String, dynamic>{};
+      if (!kIsWeb && (_refreshToken?.isNotEmpty ?? false)) {
+        body['refresh_token'] = _refreshToken;
+      }
+      await ApiClient.instance.postDaemon('/api/v1/auth/logout', body);
+    } catch (_) {}
+
     _token = null;
+    _refreshToken = null;
     currentUser.value = null;
     oauthClearToken();
-    PreferencesService.setRememberMe(false);
-    PreferencesService.setAuthToken('');
-    PreferencesService.setUserProfileJson('');
+    await PreferencesService.setRememberMe(false);
+    await PreferencesService.setAuthToken('');
+    await PreferencesService.setRefreshToken('');
+    await PreferencesService.setUserProfileJson('');
   }
 
   Future<bool> updateProfile({
@@ -292,7 +267,7 @@ class AuthService {
     String nameStyle = 'default',
   }) async {
     if (currentUser.value == null) return false;
-    
+
     try {
       final res = await ApiClient.instance.putDaemon('/api/v1/auth/profile', {
         'new_username': newUsername ?? currentUser.value!.username,
@@ -302,11 +277,13 @@ class AuthService {
         'frame': frame,
         'name_style': nameStyle,
       });
-      
+
       if (res['success'] == true) {
         if (res['token'] != null && (res['token'] as String).isNotEmpty) {
           _token = res['token'];
-          await PreferencesService.setAuthToken(_token!);
+          if (!kIsWeb && PreferencesService.rememberMe.value) {
+            await PreferencesService.setAuthToken(_token!);
+          }
         }
 
         if (res['user'] != null) {
@@ -325,7 +302,7 @@ class AuthService {
           );
         }
 
-        if (PreferencesService.rememberMe.value) {
+        if (!kIsWeb && PreferencesService.rememberMe.value) {
           await PreferencesService.setUserProfileJson(jsonEncode(currentUser.value!.toJson()));
         }
         return true;
