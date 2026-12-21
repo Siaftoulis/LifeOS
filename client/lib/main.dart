@@ -8,6 +8,7 @@ import 'core/lifeos_just_audio_media_kit.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:flutter/rendering.dart';
 import 'app_bootstrap.dart';
+import 'superwall_setup.dart';
 import 'core/offline_map_service.dart';
 import 'core/music_playback/android_media_bridge.dart';
 import 'desktop_widget_manager.dart';
@@ -16,6 +17,7 @@ import 'desktop_widget_manager.dart';
 Future<void> main([List<String> args = const []]) async {
   try {
     WidgetsFlutterBinding.ensureInitialized();
+    configureSuperwall();
     debugPaintSizeEnabled = false;
     
     if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {

@@ -6,7 +6,6 @@ LifeOS — self-hosted, offline-first Flutter + Go monorepo (Windows client prim
 
 - `client/` — Flutter app (Android + Windows + Web). Entry: `lib/main.dart`. All Dart lives here.
 - `backend/host-daemon/` — THE backend: single Go daemon, all `/api/v1/*` routes (≈34 modules), SQLite per domain, serves the Flutter web build at `/`. Listeners: tailnet `:50051`, funnel localhost `:50052`. Error-prone entry: `main.go` (auth-gate allowlist at ~line 202).
-- `server/` — separate lightweight Go sync relay (`:8080`, only `/api/sync` + `/ws`). Not a domain API.
 - `data/` — stale DB copies from an older layout; the daemon's live data is `backend/host-daemon/data/`.
 - `vault/` — Obsidian docs (specs per module in `vault/02 - Technical Specs/<Module>/` — read these before extending a module).
 - `appflowy_repo/`, `aves_repo/`, `native_yrs/` — vendored upstream repos. **Do not edit.** They are the sole source of pre-existing `flutter analyze` errors.
@@ -55,5 +54,7 @@ LifeOS — self-hosted, offline-first Flutter + Go monorepo (Windows client prim
 ## Other gotchas
 
 - `vault/` files get touched by background watchers/sync agents constantly — inspect `git status` and stage only intended files when committing.
-- API auth: every `/api/*` path needs JWT except the public allowlist in `main.go` (currently includes ALL `/api/v1/music/*` — unauthenticated by design, keep in mind, don't silently break the web portal's no-auth music embeds).
+- Sync: there is exactly ONE sync engine — the outbox queue driven by `client/lib/api_client.dart` (`initQueue` + `post` + `_flushQueue`), stored in the Drift `sync_queue` table through `client/lib/database/sync_outbox.dart`. It buffers failed writes and retries every 15s. Limits: 500 rows and 2 MB, oldest dropped with a log line — but dropping is paused while the login token is refused, so no command is lost until the next login. A fast repeat of the same call (same endpoint and body, inside 5s) is stored once, not twice. Permanent 4xx answers (all but 401/408/429) are not queued and are dropped from the queue with a log line, so one bad write cannot block the rest. On 401 the replay asks `AuthService.renewToken()` for a fresh saved token and retries the row once; the daemon has no refresh endpoint and its JWTs live 30 days, so `renewToken()` can only re-read a token saved after a new login — it cannot mint one. If the token is still refused, the rows stay queued with size limits paused, one clean log line says sync waits for the next login, and replay resumes by itself after login. Do not add a second one.
+
+API auth: every `/api/*` path needs JWT except the public allowlist in `main.go` (currently includes ALL `/api/v1/music/*` — unauthenticated by design, keep in mind, don't silently break the web portal's no-auth music embeds).
 - Client connects to the daemon over `daemonUrl` (local discovery list in `client/lib/api_client.dart`); on web it's same-origin.

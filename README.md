@@ -156,21 +156,13 @@ Listens on port `:50051` over your Tailscale mesh network (and `:50052` as the p
 
 > **First run**: A browser will open for Tailscale authentication. Log in to your Tailscale account to register this node.
 
-### 2. Sync Relay (optional)
-Lightweight service for delta-based sync and Yjs collaboration relay:
-```bash
-cd server
-go run main.go
-```
-Runs on port `:8080` (`POST /api/sync` → JSONL append log; `GET /ws` → Yjs room relay).
-
-### 3. Flutter Client (for development)
+### 2. Flutter Client (for development)
 ```bash
 cd client
 flutter run
 ```
 
-### 4. Web Portal (deploy)
+### 3. Web Portal (deploy)
 ```powershell
 .\deploy_server.ps1          # build web + cross-compile Linux binaries + deploy via Tailscale SSH
 .\client\deploy.ps1          # web-only deploy
@@ -225,12 +217,8 @@ LifeOS uses [Tailscale](https://tailscale.com) to create a private encrypted mes
 │                            │  .ts.net (public, invite-only)    │  │
 │                            └────────────┬──────────────────────┘  │
 │                                         │                         │
-│                            ┌────────────▼──────────────────────┐  │
-│                            │  Sync Relay (Go)  :8080           │  │
-│                            │  • POST /api/sync → JSONL log     │  │
-│                            │  • GET /ws  Yjs collab relay +    │  │
-│                            │    per-room ACL                   │  │
-│                            └───────────────────────────────────┘  │
+│                            (no second sync service: one daemon,    │
+│                             one client outbox queue)              │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -278,9 +266,6 @@ LifeOS/
 │       ├── system/ backup/ sync/ voice/ devsim/
 │       └── middleware/jwt.go        # Global auth gate
 │
-├── server/                          # Lightweight sync relay (:8080)
-│   └── main.go, sync_hub.go, database.go   # JSONL sync + Yjs relay + ACL
-│
 ├── native_yrs/                      # Rust Yrs CRDT C-ABI crate (libnative_yrs)
 ├── docs/                            # Zen editor architecture + markdown reference
 ├── vault/                           # Obsidian documentation vault
@@ -307,7 +292,7 @@ LifeOS/
 | **Database** | Drift (SQLite, WAL) | 60 local-first tables on device |
 | **Server DBs** | SQLite per module | `data/` — one `.db` per domain |
 | **Networking** | Tailscale tsnet | Embedded WireGuard mesh + Funnel |
-| **Real-time** | gorilla/websocket | Events bus, radar live feed, Yjs collab relay |
+| **Real-time** | gorilla/websocket | Events bus, radar live feed, Yjs collab |
 | **Auth** | JWT (HS256) + bcrypt + OAuth | Sessions, roles, GitHub/Google SSO |
 | **Maps** | flutter_map + OSM | Offline-capable map rendering |
 | **Audio** | just_audio, media_kit, on_audio_query | Playback + local scanning + DSP EQ |
@@ -425,7 +410,6 @@ One daemon, one API: `/api/v1/<domain>`. Every domain endpoint supports `?q=` se
 | `/api/v1/events?token=` | Global events bus (points, movies watched, …) |
 | `/api/v1/radar/live?device_id=` | Real-time location broadcast |
 | `/api/markdown/collab?doc_id=` | Per-document collab hubs (JWT-validated) |
-| `/ws?token=` (:8080 relay) | Yjs room relay with per-room ACL |
 
 **Total: 85+ endpoints** across ~38 domain packages on the single daemon.
 
@@ -504,10 +488,6 @@ Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
 
 # Start the host daemon
 cd backend/host-daemon
-go run main.go
-
-# In a new terminal, start the sync relay
-cd server
 go run main.go
 
 # In a new terminal, run the Flutter client

@@ -20,7 +20,7 @@ class DiagnosticsController {
 
   Future<(DiagStatus, String)> checkNet() async {
     try {
-      await api.post('/api/sync', {});
+      await api.getDaemon('/api/v1/ping');
       return (DiagStatus.healthy, 'Daemon online · 0% packet loss');
     } catch (_) { return (DiagStatus.blocked, 'Host daemon unreachable'); }
   }

@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'auth_service.dart';
 import 'core/local_discovery_service.dart';
+import 'database/database.dart' show SyncQueueData;
+import 'database/sync_outbox.dart';
 import 'sync_queue_file.dart';
 
 // ponytail: package:http works on io + web (BrowserClient auto-selected), so
@@ -13,10 +15,21 @@ class ApiClient {
   String baseUrl;
   String daemonUrl;
   final http.Client _http = http.Client();
-  final List<Map<String, dynamic>> _syncQueue = [];
   final ValueNotifier<int> queueLengthNotifier = ValueNotifier<int>(0);
   final ValueNotifier<String> connectionStatusNotifier = ValueNotifier<String>('LOCAL WI-FI 🏠');
   static ApiClient? _instance;
+
+  // THE single sync engine: an outbox. Every write that fails goes into the
+  // Drift `sync_queue` table (see SyncOutbox) and is retried every 15s. Writes
+  // issued before the outbox is attached wait in `_pendingMutations`.
+  SyncOutbox? _outbox;
+  final List<Map<String, dynamic>> _pendingMutations = [];
+  Timer? _flushTimer;
+
+  /// Called after a successful login. Releases the outbox hold, so old rows may
+  /// be trimmed again and the queue drains on the next replay.
+  void onLoginSuccess() => _outbox?.setHoldDrops(false);
+
   ApiClient._internal(String base, String daemon)
       : baseUrl = _normalizeUrl(base),
         daemonUrl = _normalizeUrl(daemon) {
@@ -90,31 +103,65 @@ class ApiClient {
     debugPrint('ApiClient: Updated URLs base=$baseUrl daemon=$daemonUrl');
   }
 
-  // ponytail: queue persists to a temp file on io only; on web it lives in memory
-  Future<void> _persistQueue() async {
+  /// Attaches the outbox that holds the durable queue, imports any leftover
+  /// temp-file queue from older builds, then starts the retry loop.
+  /// Call once, after the database is open.
+  Future<void> initQueue(SyncOutbox outbox) async {
+    _outbox = outbox;
+    await _migrateLegacyQueueFile();
+    if (_pendingMutations.isNotEmpty) {
+      final pending = List<Map<String, dynamic>>.from(_pendingMutations);
+      _pendingMutations.clear();
+      for (final item in pending) {
+        await _enqueue(item['endpoint'] as String, Map<String, dynamic>.from(item['payload'] as Map));
+      }
+    }
+    await _refreshQueueLength();
+    _flushTimer?.cancel();
+    _flushTimer = Timer.periodic(const Duration(seconds: 15), (_) => _flushQueue());
+  }
+
+  /// One-time import of the old `${systemTemp}/sync_queue.json` file.
+  Future<void> _migrateLegacyQueueFile() async {
     if (kIsWeb) return;
     try {
       final f = syncQueueFile();
-      await f.writeAsString(jsonEncode(_syncQueue));
-    } catch (_) {}
+      if (f == null || !await f.exists()) return;
+      final decoded = jsonDecode(await f.readAsString()) as List;
+      for (final item in decoded) {
+        final m = Map<String, dynamic>.from(item as Map);
+        await _enqueue(m['endpoint'] as String, Map<String, dynamic>.from(m['payload'] as Map));
+      }
+      await f.delete();
+      debugPrint('Local-First Engine: imported ${decoded.length} queued requests from the old temp file.');
+    } catch (_) {
+      debugPrint('Local-First Engine: no legacy queue file to import.');
+    }
   }
 
-  void _updateQueueState() { queueLengthNotifier.value = _syncQueue.length; }
+  Future<void> _enqueue(String endpoint, Map<String, dynamic> body) async {
+    final outbox = _outbox;
+    if (outbox == null) {
+      _pendingMutations.add({'endpoint': endpoint, 'payload': body});
+      queueLengthNotifier.value = _pendingMutations.length;
+      return;
+    }
+    await outbox.enqueue(endpoint, body);
+    await _refreshQueueLength();
+    debugPrint('Local-First Engine: Request buffered. Queue length: ${queueLengthNotifier.value}');
+  }
 
-  Future<void> initQueue() async {
+  Future<void> _refreshQueueLength() async {
+    final outbox = _outbox;
+    if (outbox == null) {
+      queueLengthNotifier.value = _pendingMutations.length;
+      return;
+    }
     try {
-      if (!kIsWeb) {
-        final f = syncQueueFile();
-        if (await f.exists()) {
-          final raw = await f.readAsString();
-          final decoded = jsonDecode(raw) as List;
-          _syncQueue.addAll(decoded.cast<Map<String, dynamic>>());
-          _updateQueueState();
-          debugPrint('Local-First Engine: Restored ${_syncQueue.length} queued mutations from disk.');
-        }
-      }
-    } catch (_) { debugPrint('Local-First Engine: No persisted queue found.'); }
-    Timer.periodic(const Duration(seconds: 15), (_) => _flushQueue());
+      queueLengthNotifier.value = await outbox.count();
+    } catch (_) {
+      queueLengthNotifier.value = 0;
+    }
   }
 
   static Future<String> discoverBaseUrl() => _discover('/api/v1/ping');
@@ -189,18 +236,30 @@ class ApiClient {
     return headers;
   }
 
+  /// A 4xx (except 401/408/429) means the daemon will refuse the call every
+  /// time. Such a write must not enter the queue: it would never leave it.
+  static bool _isPermanentFailure(int status) =>
+      status >= 400 && status < 500 && status != 401 && status != 408 && status != 429;
+
   Future<Map<String, dynamic>> post(String endpoint, Map<String, dynamic> body) async {
     try {
-      final res = await _http.post(Uri.parse('$baseUrl$endpoint'), headers: _headers, body: jsonEncode(body)).timeout(const Duration(seconds: 2));
-      if (res.statusCode == 200) return jsonDecode(res.body) as Map<String, dynamic>;
-      throw Exception();
+      final res = await _http.post(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: jsonEncode(body)).timeout(const Duration(seconds: 2));
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        if (res.body.isEmpty) return {};
+        return jsonDecode(res.body) as Map<String, dynamic>;
+      }
+      if (_isPermanentFailure(res.statusCode)) {
+        debugPrint(
+          'SyncOutbox: $endpoint rejected with status ${res.statusCode}. Not queued: '
+          'the same call would fail again on every retry.',
+        );
+        return {};
+      }
     } catch (_) {
-      _syncQueue.add({'endpoint': endpoint, 'payload': body, 'timestamp': DateTime.now().toIso8601String()});
-      _updateQueueState();
-      await _persistQueue();
-      debugPrint('Local-First Engine: Request buffered. Queue length: ${_syncQueue.length}');
-      return {};
+      // Network error or timeout: keep the write and retry later.
     }
+    await _enqueue(endpoint, body);
+    return {};
   }
 
   Future<dynamic> postDaemon(String endpoint, Map<String, dynamic> body) async {
@@ -253,16 +312,70 @@ class ApiClient {
     throw Exception();
   }
 
-  Future<void> _flushQueue() async {
-    if (_syncQueue.isEmpty) return;
-    final copy = List<Map<String, dynamic>>.from(_syncQueue); _syncQueue.clear(); _updateQueueState();
-    for (final item in copy) {
-      try {
-        final res = await _http.post(Uri.parse('$baseUrl${item['endpoint']}'), headers: _headers, body: jsonEncode(item['payload'])).timeout(const Duration(seconds: 2));
-        if (res.statusCode != 200) throw Exception();
-      } catch (_) { _syncQueue.add(item); }
+  /// Sends one queued row. Returns the status code, or null when the daemon
+  /// could not be reached at all.
+  Future<int?> _sendRow(SyncQueueData row) async {
+    try {
+      final res = await _http
+          .post(Uri.parse('$daemonUrl${row.targetTable}'), headers: _headers, body: row.newValue ?? '{}')
+          .timeout(const Duration(seconds: 2));
+      return res.statusCode;
+    } catch (_) {
+      return null;
     }
-    _updateQueueState();
-    await _persistQueue();
+  }
+
+  /// One replay pass, oldest first. Stops at the first row that must wait, so
+  /// the order of the writes is kept.
+  Future<void> _flushQueue() async {
+    final outbox = _outbox;
+    if (outbox == null) return;
+    List<SyncQueueData> rows;
+    try {
+      rows = await outbox.pending();
+    } catch (_) {
+      return;
+    }
+    for (final row in rows) {
+      var status = await _sendRow(row);
+      // A refused token may just be stale: ask for a saved one and retry once.
+      if (status == 401 && await AuthService.instance.renewToken()) {
+        status = await _sendRow(row);
+      }
+      if (status == null) {
+        // The daemon is down. Keep the row, the order, and try again in 15s.
+        debugPrint('SyncOutbox: replay stopped at ${row.targetTable} (${row.id}): daemon unreachable. Will retry in 15s.');
+        break;
+      }
+      if (status >= 200 && status < 300) {
+        // The token works: allow dropping old rows again.
+        outbox.setHoldDrops(false);
+        await outbox.remove(row.id);
+        continue;
+      }
+      if (status == 401) {
+        // No usable token. Keep every row and pause the size limits, so no write
+        // is lost before the next login. The hold flag says it once, not every 15s.
+        if (!outbox.holdDrops) {
+          outbox.setHoldDrops(true);
+          debugPrint(
+            'SyncOutbox: the daemon refused the login token (401) and no newer token is saved. '
+            'Replay is paused with ${rows.length} write(s) kept safe and no writes dropped '
+            'until the next login. The daemon has no token-refresh endpoint and its JWTs last '
+            '30 days, so only a new login can fix it.',
+          );
+        }
+        break;
+      }
+      if (_isPermanentFailure(status)) {
+        // Drop this one row and go on, so one bad write cannot block the rest.
+        await outbox.reject(row, status);
+        continue;
+      }
+      // 5xx / 408 / 429: temporary. Stop here to keep the order.
+      debugPrint('SyncOutbox: replay stopped at ${row.targetTable} (${row.id}): status $status. Will retry in 15s.');
+      break;
+    }
+    await _refreshQueueLength();
   }
 }

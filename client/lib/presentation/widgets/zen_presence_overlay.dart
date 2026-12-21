@@ -1,15 +1,12 @@
 import 'package:flutter/material.dart';
 import '../../core/obsidian/zen_collab_service.dart';
-import '../../database/custom_sync_manager.dart';
 
 class ZenPresenceOverlay extends StatelessWidget {
   final Map<String, RemotePresence> presences;
-  final SyncStatus? syncStatus;
 
   const ZenPresenceOverlay({
     super.key,
     required this.presences,
-    this.syncStatus,
   });
 
   @override
@@ -18,9 +15,7 @@ class ZenPresenceOverlay extends StatelessWidget {
       (p) => DateTime.now().difference(p.lastSeen).inSeconds < 30,
     ).toList();
 
-    final showSyncBadge = syncStatus != null && syncStatus != SyncStatus.idle;
-
-    if (activeUsers.isEmpty && !showSyncBadge) {
+    if (activeUsers.isEmpty) {
       return const SizedBox.shrink();
     }
 
@@ -34,10 +29,6 @@ class ZenPresenceOverlay extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (showSyncBadge) ...[
-            _buildSyncStatusBadge(context, syncStatus!),
-            if (activeUsers.isNotEmpty) const SizedBox(width: 8),
-          ],
           ...activeUsers.map((presence) {
             final color = _parseColor(presence.colorHex);
             return Padding(
@@ -80,52 +71,6 @@ class ZenPresenceOverlay extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  Widget _buildSyncStatusBadge(BuildContext context, SyncStatus status) {
-    final (color, label, icon) = _getSyncStatusDecoration(status);
-
-    return Tooltip(
-      message: 'Sync status: $label',
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.15),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color, width: 1.0),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 12, color: color),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  (Color, String, IconData) _getSyncStatusDecoration(SyncStatus status) {
-    switch (status) {
-      case SyncStatus.syncing:
-        return (Colors.blueAccent, 'Syncing...', Icons.sync);
-      case SyncStatus.synced:
-        return (Colors.green, 'Synced', Icons.check_circle_outline);
-      case SyncStatus.retrying:
-        return (Colors.orangeAccent, 'Retrying...', Icons.sync_problem);
-      case SyncStatus.error:
-        return (Colors.redAccent, 'Sync Error', Icons.error_outline);
-      case SyncStatus.idle:
-        return (Colors.grey, 'Idle', Icons.cloud_queue);
-    }
   }
 
   Color _parseColor(String hex) {

@@ -95,6 +95,8 @@ class AuthService {
         final ok = await validateSession();
         if (!ok) {
           _token = null;
+        } else {
+          ApiClient.instance.onLoginSuccess();
         }
       }
     } else {
@@ -152,6 +154,7 @@ class AuthService {
         if (res['user'] != null) {
           currentUser.value = UserProfile.fromJson(res['user']);
         }
+        ApiClient.instance.onLoginSuccess();
         if (rememberMe) {
           await PreferencesService.setRememberMe(true);
           await PreferencesService.setAuthToken(_token ?? '');
@@ -173,6 +176,7 @@ class AuthService {
           errorStr.contains('50051')) {
         debugPrint('Daemon server unreachable. Falling back to local offline mode.');
         _token = 'offline_session_token';
+        ApiClient.instance.onLoginSuccess();
         final userObj = {
           'id': 'local_${username.toLowerCase()}',
           'username': username,
@@ -223,6 +227,7 @@ class AuthService {
     if (!ok) {
       _token = null;
     } else {
+      ApiClient.instance.onLoginSuccess();
       // Persistent session: keep in localStorage and preferences so refresh does NOT log out!
       if (currentUser.value != null) {
         await PreferencesService.setRememberMe(true);
@@ -233,8 +238,32 @@ class AuthService {
     return ok;
   }
 
+  /// Tries to get a usable token again, without a password.
+  ///
+  /// The daemon has no token-refresh endpoint and its JWTs live 30 days, so a
+  /// real refresh is not possible here: this can only re-read a token that was
+  /// saved after a new login (web: OAuth localStorage, native: saved prefs when
+  /// rememberMe is on). It returns true only when that saved token differs from
+  /// the one in use, so the caller can retry a call refused with 401. If the
+  /// user has not logged in again, it returns false and the caller must wait for
+  /// the next login.
+  Future<bool> renewToken() async {
+    final before = _token;
+    String? next;
+    if (kIsWeb) {
+      next = oauthReadToken();
+    } else if (PreferencesService.rememberMe.value) {
+      final saved = PreferencesService.authToken.value;
+      if (saved.isNotEmpty) next = saved;
+    }
+    if (next == null || next.isEmpty || next == before) return false;
+    _token = next;
+    return true;
+  }
+
   void restoreSession(String token, String userJson) {
     _token = token;
+    ApiClient.instance.onLoginSuccess();
     if (userJson.isNotEmpty) {
       try {
         currentUser.value = UserProfile.fromJson(jsonDecode(userJson));
