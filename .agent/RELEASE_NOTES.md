@@ -1,30 +1,27 @@
-## LifeOS v1.6.8 (Build #88)
+## LifeOS v2.0.0 (Build #89)
 
-### 1. Αξιοπιστία Αναπαραγωγής & Crossfade / Gapless Transitions (Client)
-* **Επιβεβαιωμένο Standby Preload (#9)**: Το `_preloadedUrl` στο `PlaybackEngine` καταχωρίζεται πλέον μόνο αφού ολοκληρωθεί επιτυχώς η φόρτωση της πηγής και ο standby player επιβεβαιώσει κατάσταση `ready` ή `buffering` (`isStandbyReadyFor`). Σε αποτυχία προφόρτωσης εκτελείται καθαρό fallback σε κανονικό `playAt()` αντί για σιωπή στο τέλος του κομματιού.
-* **Καθαρή Ακύρωση Crossfade & Προστασία από State Races (#7, #10)**: Το `_cancelCrossfade()` σταματά άμεσα τον standby player, επαναφέρει την ένταση στον ενεργό player και ακυρώνει εκκρεμή tick callbacks μέσω monotonic token (`_crossfadeGen`). Τα `onSwapped` callbacks προστατεύονται με `_playToken` ώστε καθυστερημένα callbacks να μην αλλοιώνουν το `currentIndex` και το `_isCrossfadingTrack` να μη μένει κολλημένο σε `true`.
-* **Διατήρηση Repeat-One Μετά από Player Swaps (#10)**: Η ρύθμιση `LoopMode.one` αποθηκεύεται στο `PlaybackEngine` και επανεφαρμόζεται αυτόματα σε κάθε εναλλαγή player, crossfade ή `setUrl`.
-* **Ορατά Σφάλματα Αναπαραγωγής, Timeout & Auto-Skip (#8)**: Εφαρμόστηκε ανώτατο όριο φόρτωσης 15 δευτερολέπτων στο `setUrl`, fail-fast watchdog, ένα αυτόματο client retry για απομακρυσμένα streams, και αυτόματη μετάβαση στο επόμενο κομμάτι (έως 2 διαδοχικές φορές) όταν μια πηγή αποτύχει. Το `isPlaying` δεν αναφέρει πλέον ψευδώς `true` μετά από αποτυχημένη φόρτωση, ενώ τα σφάλματα εμφανίζονται στο Mini Player, στο Music Dashboard (SnackBar με Retry) και στο Now Playing Sheet.
-* **Διόρθωση Cold-Start Vault Playback URL (#6)**: Το vault-seed fallback στο `togglePlayPause()` χρησιμοποιεί πλέον `/api/v1/music/stream/?id=...` αντί του path-style URL που επέστρεφε HTTP 400.
+### Breaking Changes
+* **Auth and Session Hardening (#13, #15, #18, #22)**: Access JWTs now expire after 1 hour with `token_version` revocation and 30-day rotating hashed refresh tokens (`/api/v1/auth/refresh`, `/api/v1/auth/logout`). Web OAuth moved from `localStorage` to `HttpOnly; SameSite=Lax` cookies. Older clients (`v1.6.8` and earlier) do not auto-refresh expired 1-hour tokens and must be updated.
+* **Narrowed Public Allowlist and Restricted CORS (#19, #20, #23)**: `/api/v1/gallery/*`, non-stream `/api/v1/music/*` routes, `/api/v1/prayers/favorites`, and `/api/v1/prayers/rule/*` now require JWT authentication. Wildcard CORS was replaced with an explicit origin allowlist (`https://pds-laptop-old.husky-forel.ts.net`, `localhost`, `127.0.0.1`), and `/api/v1/auth/profiles` no longer exposes `email`, `role`, or `status`.
+* **Localhost and Offline Login Bypasses Removed (#13, #18)**: Removed automatic ADMIN elevation on loopback requests and removed the client offline login fallback (`offline_session_token`).
+* **Removed Standalone Sync Relay**: Deleted the legacy `server/` Go sync relay (`:8080`), dead `/api/sync/push` endpoint, `CustomSyncManager`, `sync_interceptor.dart`, and unused `telemetry_service.dart`.
 
-### 2. Backend Streaming, MIME Detection, 403 Re-Resolve & Bridge Hardening
-* **Αυτόματη Ανανέωση σε Expired / 403 Upstream Streams (#12)**: Σε upstream `401/403/410/429`, το `HandleYTStream` διαγράφει αμέσως το παλιό entry από το `StreamCache`, εκτελεί 1 αυτόματο re-resolve και retry, και αν αποτύχει εκ νέου επιστρέφει `502` με header `X-Stream-Error: upstream-<code>`. Το cache TTL μειώθηκε σε μέγιστο 4 ωρών (ή νωρίτερα βάσει του signed `expire` parameter).
-* **Ακριβές Audio MIME Sniffing για Opus/WebM (#11)**: Το `proxyLiveAudio` ανιχνεύει πλέον magic bytes στο πρώτο chunk, διατηρεί έγκυρα upstream `audio/*` headers και χρησιμοποιεί `Itag`/`StreamType` (`audio/webm; codecs="opus"` για Opus itag 251/250/249, `audio/mp4` για AAC itag 140/139/141). Αντικαταστάθηκε η κατάληξη `stream.m4a` με ουδέτερο `stream` στα client endpoints.
-* **Διαχείριση Διεργασίας & Backoff για NewPipe Bridge (#10)**: Η διεργασία JVM γίνεται πλέον reap σε goroutine (`cmd.Wait()`), τερματίζεται αν δεν απαντήσει εντός 5s, και εφαρμόζεται exponential backoff (2s-30s) με negative cache ώστε διαδοχικά αιτήματα να μην κολλάνε ανά 5s.
-* **Backwards Compatibility στο `/api/v1/music/stream/` (#6)**: Το `HandleGetStream` υποστηρίζει πλέον τόσο `?id=<id>` όσο και legacy `/api/v1/music/stream/<id>[.ext]`.
+### 1. Security Hardening (Backend & Client)
+* **Password Policy and Initial Admin Seed (#14, #15)**: Enforced minimum 12-character passwords (max 72 bytes, blocklist check, username exclusion) with bcrypt cost 12 across user creation, updates, and password changes. Removed hardcoded seed passwords (`1897` / `1234`) and boot-time resets; fresh databases generate a random password saved to `data/initial_admin_password` (`0600`) with `must_change_password = 1`.
+* **Brute-Force Protection and Audit Log (#16)**: Removed trusted-peer bypasses on login and registration. Added persistent SQLite exponential backoff (`login_throttle`), bounded rate limiting, dummy bcrypt verification on unknown users, and admin-only `GET /api/v1/auth/audit`.
+* **HMAC Secret Hardening (#21)**: Removed the hardcoded HMAC fallback and switched to `HMAC_SECRET` env or a persisted 32-byte random secret in `data/hmac_secret` (`0600`).
+* **Per-User Gallery Isolation (#19)**: Scoped all gallery upload, listing, metadata, delete, thumbnail, and stream operations by authenticated `user_id` with path traversal sanitization on `device_id` and private cache headers.
+* **TLS 1.3 Readiness (#17)**: Enforced `tls.VersionTLS13` minimum when `TLS_CERT_FILE` and `TLS_KEY_FILE` are configured (LAN certificate provisioning remains separate).
+* **Security Headers**: Added `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and HSTS on HTTPS responses.
 
-### 3. Διόρθωση Μετρητή Τραγουδιών στις Playlists (#2)
-* **Άμεση Ανανέωση Μετρητών**: Τα `addTrackToPlaylist` και `removeTrackFromPlaylist` ανανεώνουν πλέον τη λίστα playlists στον client, ενώ το backend υπολογίζει ζωντανά το `track_count` από το `playlist_tracks`, ευθυγραμμίζει το όριο `LIMIT 100` στα στατιστικά smart playlists και καθαρίζει τις εγγραφές κατά τη διαγραφή τραγουδιού.
+### 2. Centralized Version Management, Upgrade, Downgrade & Rollback
+* **Single Source of Truth**: Introduced root `version.json`, immutable release ledger `releases/history.json`, and `scripts/validate_version.ps1` (`-Sync` and CI drift checks) synchronizing `.agent/version.json`, `client/pubspec.yaml`, `client/assets/version.json`, and `backend/host-daemon/web/version.json`.
+* **Arbitrary-Precision SemVer 2.0.0**: Implemented Go (`math/big.Int`) and Dart (`BigInt`) parsers/comparators supporting unlimited numeric components (`1.0.999 < 1.0.1000`, `2.100.10000`) while rejecting leading zeros and invalid formats.
+* **Build-Time Daemon Metadata**: Replaced hardcoded `"1.5.0"` in `/api/v1/ping` with `-ldflags`-injected version, build number, commit SHA, channel, and API version. Added `/api/v1/system/version`, `/api/v1/system/updates/releases`, and `/api/v1/system/updates/compatibility`.
+* **Release Immutability & SHA-256 Verification**: Enforced immutable Git tags in `release_and_deploy.ps1` and verified SHA-256 checksums for cached/downloaded artifacts in both daemon and client.
+* **Safe Downgrade & Rollback**: Added compatibility checks blocking unsafe API mismatches, irreversible database schema downgrades, and unconfirmed cross-major downgrades. Added WAL-safe online SQLite (`VACUUM INTO`) snapshot/rollback endpoints (admin-only JWT) with pre-rollback safety snapshots, Windows automatic binary backup/rollback during updates, and explicit Android `versionCode` downgrade guidance (`adb install -r -d` or backup/reinstall).
 
----
-
-### English Summary
-* **Confirmed Standby Preloading (#9)**: `PlaybackEngine` now publishes `_preloadedUrl` only after `_loadSource` succeeds and the standby player reports `ready`/`buffering` (`isStandbyReadyFor`), falling back to `playAt` instead of playing silence when preload fails.
-* **Crossfade Cancellation & Race Guards (#7, #10)**: `_cancelCrossfade` silences the standby player, restores active volume, and guards ticks and `onSwapped` callbacks with monotonic tokens so rapid skips never cause overlapping audio, stale `currentIndex`, or stuck auto-advance.
-* **Repeat-One Persistence (#10)**: Stored repeat-one state inside both IO and Web engines and reapplied it automatically across every player swap and `setUrl`.
-* **Visible Playback Errors, Timeouts & Auto-Skip (#8)**: Enforced 15s load timeouts, fail-fast watchdog, single remote stream retry, max 2 consecutive auto-skips, accurate play/pause state on failed loads, and error indicators in Mini Player, Dashboard SnackBar (with Retry), and Now Playing Sheet.
-* **Vault-Seed Stream URL Fix (#6)**: Fixed cold-start vault fallback URL to use `?id=...` and added path-style fallback support in Go `HandleGetStream`.
-* **Upstream 403 Cache Eviction & Re-Resolve (#12)**: Evicts stale cache entries on upstream `401/403/410/429`, automatically re-resolves and retries once, caps cache TTL to 4h (respecting signed `expire`), and returns `502` with `X-Stream-Error` on persistent failure.
-* **Accurate Opus/WebM MIME Detection (#11)**: Added magic-byte sniffing and `Itag`/`StreamType` MIME resolution in `proxyLiveAudio`, preserved concrete upstream `audio/*` types, and neutralized `.m4a` URL suffixes.
-* **Bridge Reaping & Exponential Backoff (#10)**: Reaped `newpipe-bridge` child processes via `cmd.Wait()`, killed unresponsive spawns, and added exponential backoff (2s-30s) with negative caching.
-* **Playlist Track Counter Sync (#2)**: Refreshed playlists after add/remove mutations on client, computed live `track_count` in Go handlers, aligned smart playlist `LIMIT 100` stats, and cleaned up `playlist_tracks` on track deletion.
+### 3. Unified Sync Outbox & YouTube Music Streaming
+* **Single Sync Engine**: Consolidated client offline syncing on `SyncOutbox` backed by the Drift `sync_queue` table with deduplication, 2xx status validation, PK collision avoidance, 500-row / 2 MB bounds (pausing drops while awaiting login), and WebSocket sync pointed at `/api/markdown/collab?doc_id=vault_sync`.
+* **Uncached YouTube Music Streaming**: Removed the 403-trapped raw InnerTube tier in favor of `newpipe-bridge` with direct `yt-dlp` escalation on HTTP 403 and singleflight deduplication. Validated `proxy` query parameters, filtered upstream headers, and sanitized client error responses.
+* **Client Dependencies & UI**: Added `superwallkit_flutter: 2.10.0`, updated `lock_screen_overlay.dart` and `zen_presence_overlay.dart`, fixed `GitHubUpdateFetcher` repository reference, and added release selection and rollback UI to `SystemUpdatesWidget`.

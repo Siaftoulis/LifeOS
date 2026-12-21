@@ -28,10 +28,12 @@ jobs:
           VERSION=${GITHUB_REF#refs/tags/}
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
           echo "Target Release: $VERSION"
-          if [ -f .agent/version.json ]; then
-            BUILD_NUM=$(jq -r '.build_number // 81' .agent/version.json)
+          if [ -f version.json ]; then
+            BUILD_NUM=$(jq -r '.build_number // 0' version.json)
+          elif [ -f .agent/version.json ]; then
+            BUILD_NUM=$(jq -r '.build_number // 0' .agent/version.json)
           else
-            BUILD_NUM="81"
+            BUILD_NUM="0"
           fi
           echo "BUILD_NUM=$BUILD_NUM" >> $GITHUB_OUTPUT
 
@@ -124,7 +126,7 @@ jobs:
 
       - name: Run Core Test Suite
         working-directory: ./client
-        run: flutter test test/local_audio_metadata_test.dart test/poweramp_dsp_and_metadata_test.dart test/music_controls_p0_test.dart test/local_music_integration_test.dart
+        run: flutter test test/local_audio_metadata_test.dart test/poweramp_dsp_and_metadata_test.dart test/music_controls_p0_test.dart test/local_music_integration_test.dart test/ota_update_service_test.dart test/semver_and_ota_test.dart
 
   backend-daemon-verify:
     name: "Daemon Tests"
@@ -142,7 +144,7 @@ jobs:
 
       - name: Run Go Unit Tests
         working-directory: ./backend/host-daemon
-        run: go test ./internal/music
+        run: go test ./internal/music ./internal/version ./internal/system
 
   audit-assets-integrity:
     name: "Asset Integrity"
@@ -154,10 +156,29 @@ jobs:
 
       - name: Audit Assets & Schemas
         run: |
-          test -f .agent/version.json && echo "version.json found." || (echo "version.json missing!" && exit 1)
+          test -f version.json && echo "root version.json found." || (echo "root version.json missing!" && exit 1)
+          test -f releases/history.json && echo "releases/history.json found." || (echo "releases/history.json missing!" && exit 1)
+          test -f .agent/version.json && echo ".agent/version.json found." || (echo ".agent/version.json missing!" && exit 1)
           test -f client/pubspec.yaml && echo "client/pubspec.yaml found." || (echo "pubspec.yaml missing!" && exit 1)
+          test -f client/assets/version.json && echo "client/assets/version.json found." || (echo "client/assets/version.json missing!" && exit 1)
           test -f client/android/app/lifeos-release.jks && echo "lifeos-release.jks found." || (echo "keystore missing!" && exit 1)
-          echo "Asset & schema verification passed."
+          ROOT_VER=$(jq -r '.version' version.json)
+          ROOT_BUILD=$(jq -r '.build_number' version.json)
+          AGENT_VER=$(jq -r '.version' .agent/version.json)
+          AGENT_BUILD=$(jq -r '.build_number' .agent/version.json)
+          ASSET_VER=$(jq -r '.version' client/assets/version.json)
+          ASSET_BUILD=$(jq -r '.build_number' client/assets/version.json)
+          PUB_VER=$(grep -E '^version:' client/pubspec.yaml | awk '{print $2}')
+          TAG_VER="${GITHUB_REF#refs/tags/v}"
+          echo "Checking consistency: tag=$TAG_VER root=$ROOT_VER+$ROOT_BUILD agent=$AGENT_VER+$AGENT_BUILD asset=$ASSET_VER+$ASSET_BUILD pubspec=$PUB_VER"
+          test "$ROOT_VER" = "$AGENT_VER" && test "$ROOT_BUILD" = "$AGENT_BUILD" || (echo "Drift between version.json and .agent/version.json!" && exit 1)
+          test "$ROOT_VER" = "$ASSET_VER" && test "$ROOT_BUILD" = "$ASSET_BUILD" || (echo "Drift between version.json and client/assets/version.json!" && exit 1)
+          test "$PUB_VER" = "${ROOT_VER}+${ROOT_BUILD}" || (echo "Drift between version.json and client/pubspec.yaml!" && exit 1)
+          if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            test "$TAG_VER" = "$ROOT_VER" || (echo "Release tag v$TAG_VER does not match version.json $ROOT_VER!" && exit 1)
+          fi
+          ! grep -Eq '"version"\s*:\s*"[0-9]+\.[0-9]+\.[0-9]+"' backend/host-daemon/main.go || (echo "Hardcoded version found in main.go!" && exit 1)
+          echo "Asset, schema & version consistency verification passed."
 
   audit-android:
     name: "Android Config Audit"

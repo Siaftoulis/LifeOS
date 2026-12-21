@@ -1,31 +1,57 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../api_client.dart';
+import 'semver.dart';
 
 class LifeOSRelease {
   final String tagName;
+  final String version;
   final String title;
   final String body;
   final DateTime publishedAt;
   final String? apkUrl;
   final String? zipUrl;
+  final String? sha256Apk;
+  final String? sha256Zip;
+  final String channel;
+  final String? commitSha;
+  final int apiVersion;
+  final int clientDriftSchema;
+  final int backendAuthSchema;
+  final String? minCompatibleFrom;
+  final bool reversibleMigrations;
+  final bool breaking;
   final int buildNumber;
 
   const LifeOSRelease({
     required this.tagName,
+    String? version,
     required this.title,
     required this.body,
     required this.publishedAt,
     this.apkUrl,
     this.zipUrl,
+    this.sha256Apk,
+    this.sha256Zip,
+    this.channel = 'stable',
+    this.commitSha,
+    this.apiVersion = 0,
+    this.clientDriftSchema = 0,
+    this.backendAuthSchema = 0,
+    this.minCompatibleFrom,
+    this.reversibleMigrations = false,
+    this.breaking = false,
     required this.buildNumber,
-  });
+  }) : version = version ?? tagName;
+
+  SemVer? get semVer => SemVer.tryParse(tagName) ?? SemVer.tryParse(version);
 
   factory LifeOSRelease.fromJson(Map<String, dynamic> json) {
     String? apk = json['apk_url'] as String?;
@@ -37,7 +63,6 @@ class LifeOSRelease {
         final name = (asset['name'] as String? ?? '').toLowerCase();
         final url = asset['browser_download_url'] as String?;
         if (name.endsWith('.apk')) {
-          // Always prioritize universal/fat APK (app-release.apk)
           if (apk == null || name == 'app-release.apk' || name.contains('universal')) {
             apk = url;
           } else if (!name.contains('v7a') && !name.contains('arm32') && apk.contains('v7a')) {
@@ -50,10 +75,12 @@ class LifeOSRelease {
     }
 
     final tag = json['tag_name'] as String? ?? '';
+    final ver = (json['version'] as String?)?.trim().isNotEmpty == true
+        ? (json['version'] as String).trim()
+        : (SemVer.tryParse(tag)?.coreString ?? tag.replaceFirst(RegExp(r'^v'), ''));
     final body = json['body'] as String? ?? '';
     final title = json['title'] as String? ?? json['name'] as String? ?? tag;
 
-    // Extract build number: check json['build_number'] first, then tag (+38), body (Build #38), or title
     int buildNum = (json['build_number'] as num?)?.toInt() ?? 0;
     if (buildNum == 0 && tag.contains('+')) {
       buildNum = int.tryParse(tag.split('+').last) ?? 0;
@@ -76,14 +103,81 @@ class LifeOSRelease {
 
     return LifeOSRelease(
       tagName: tag,
+      version: ver,
       title: title,
       body: body,
       publishedAt: DateTime.tryParse(json['published_at'] as String? ?? '') ?? DateTime.now(),
       apkUrl: apk,
       zipUrl: zip,
+      sha256Apk: json['sha256_apk'] as String?,
+      sha256Zip: json['sha256_zip'] as String?,
+      channel: (json['channel'] as String?)?.isNotEmpty == true ? json['channel'] as String : 'stable',
+      commitSha: json['commit_sha'] as String?,
+      apiVersion: (json['api_version'] as num?)?.toInt() ?? 0,
+      clientDriftSchema: (json['client_drift_schema'] as num?)?.toInt() ?? 0,
+      backendAuthSchema: (json['backend_auth_schema'] as num?)?.toInt() ?? 0,
+      minCompatibleFrom: json['min_compatible_from'] as String?,
+      reversibleMigrations: json['reversible_migrations'] as bool? ?? false,
+      breaking: json['breaking'] as bool? ?? false,
       buildNumber: buildNum,
     );
   }
+}
+
+class CompatibilityResult {
+  final bool allowed;
+  final String direction; // "upgrade" | "downgrade" | "reinstall"
+  final String currentVersion;
+  final String targetVersion;
+  final bool requiresBackup;
+  final bool requiresExplicitConfirm;
+  final bool databaseRollbackRequired;
+  final bool platformReinstallRequired;
+  final List<String> blockers;
+  final List<String> warnings;
+  final String recoveryInstructions;
+
+  const CompatibilityResult({
+    required this.allowed,
+    required this.direction,
+    required this.currentVersion,
+    required this.targetVersion,
+    this.requiresBackup = false,
+    this.requiresExplicitConfirm = false,
+    this.databaseRollbackRequired = false,
+    this.platformReinstallRequired = false,
+    this.blockers = const [],
+    this.warnings = const [],
+    this.recoveryInstructions = '',
+  });
+
+  factory CompatibilityResult.fromJson(Map<String, dynamic> json) {
+    return CompatibilityResult(
+      allowed: json['allowed'] as bool? ?? false,
+      direction: json['direction'] as String? ?? 'upgrade',
+      currentVersion: json['current_version'] as String? ?? '',
+      targetVersion: json['target_version'] as String? ?? '',
+      requiresBackup: json['requires_backup'] as bool? ?? false,
+      requiresExplicitConfirm: json['requires_explicit_confirmation'] as bool? ?? false,
+      databaseRollbackRequired: json['database_rollback_required'] as bool? ?? false,
+      platformReinstallRequired: json['platform_reinstall_required'] as bool? ?? false,
+      blockers: ((json['blockers'] as List?) ?? []).map((e) => e.toString()).toList(),
+      warnings: ((json['warnings'] as List?) ?? []).map((e) => e.toString()).toList(),
+      recoveryInstructions: json['recovery_instructions'] as String? ?? '',
+    );
+  }
+}
+
+class InstallResult {
+  final bool success;
+  final String message;
+  final bool requiresManualAction;
+
+  const InstallResult({
+    required this.success,
+    required this.message,
+    this.requiresManualAction = false,
+  });
 }
 
 class OtaUpdateService {
@@ -96,19 +190,27 @@ class OtaUpdateService {
   final ValueNotifier<bool> isChecking = ValueNotifier(false);
   final ValueNotifier<bool> isDownloading = ValueNotifier(false);
   final ValueNotifier<double> downloadProgress = ValueNotifier(0.0);
+  final ValueNotifier<LifeOSRelease?> latestAvailableRelease = ValueNotifier(null);
   final ValueNotifier<LifeOSRelease?> updateReadyRelease = ValueNotifier(null);
+  final ValueNotifier<LifeOSRelease?> requestedTargetRelease = ValueNotifier(null);
   final ValueNotifier<String?> downloadedFilePath = ValueNotifier(null);
   final ValueNotifier<String> statusMessage = ValueNotifier('');
 
-  int _currentBuildNumber = 45;
-  String _currentVersionTag = 'v1.5.7';
+  int _currentBuildNumber = 0;
+  String _currentVersionTag = 'v0.0.0-unknown';
+  String? _previousInstalledVersion;
+  String? _availableRollbackVersion;
+  int _clientDriftSchema = 4;
 
   int get currentBuildNumber => _currentBuildNumber;
   String get currentVersionTag => _currentVersionTag;
+  String? get previousInstalledVersion => _previousInstalledVersion;
+  String? get availableRollbackVersion => _availableRollbackVersion;
 
   Future<void> initialize() async {
     updateReadyRelease.value = null;
     await _resolveCurrentVersion();
+    await _loadLocalReleaseState();
     await cleanupOldUpdates();
     // Manual updates only: updates are strictly checked when user presses 'Check Now'.
   }
@@ -127,17 +229,65 @@ class OtaUpdateService {
     } catch (_) {
       try {
         final jsonStr = await rootBundle.loadString('assets/version.json');
-        final data = jsonDecode(jsonStr);
-        _currentBuildNumber = (data['build_number'] as num?)?.toInt() ?? 45;
-        _currentVersionTag = 'v${data['version'] ?? '1.5.7'}';
+        final data = jsonDecode(jsonStr) as Map<String, dynamic>;
+        _currentBuildNumber = (data['build_number'] as num?)?.toInt() ?? 0;
+        final v = (data['version'] as String?)?.trim() ?? '0.0.0-unknown';
+        _currentVersionTag = v.startsWith('v') ? v : 'v$v';
+        final comps = data['components'];
+        if (comps is Map<String, dynamic>) {
+          _clientDriftSchema = (comps['client_drift_schema'] as num?)?.toInt() ?? _clientDriftSchema;
+        }
       } catch (_) {
-        _currentBuildNumber = 45;
-        _currentVersionTag = 'v1.5.7';
+        _currentBuildNumber = 0;
+        _currentVersionTag = 'v0.0.0-unknown';
       }
     }
   }
 
-  /// Silently checks for updates without throwing intrusive UI alerts
+  Future<void> _loadLocalReleaseState() async {
+    if (kIsWeb) return;
+    try {
+      final dir = await _getUpdatesDirectory();
+      final stateFile = File('${dir.path}/installed_state.json');
+      if (await stateFile.exists()) {
+        final data = jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
+        _previousInstalledVersion = data['previous_version'] as String?;
+        _availableRollbackVersion = data['rollback_version'] as String?;
+      }
+      if (Platform.isWindows) {
+        final rbDir = Directory('${dir.path}/rollback');
+        if (await rbDir.exists()) {
+          final entries = await rbDir.list().where((e) => e is Directory).toList();
+          if (entries.isNotEmpty) {
+            entries.sort((a, b) => b.path.compareTo(a.path));
+            _availableRollbackVersion = entries.first.uri.pathSegments.where((s) => s.isNotEmpty).last;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _recordLocalReleaseState({required String targetTag, String? rollbackVersion}) async {
+    if (kIsWeb) return;
+    try {
+      final dir = await _getUpdatesDirectory();
+      final stateFile = File('${dir.path}/installed_state.json');
+      final payload = {
+        'installed_version': targetTag,
+        'installed_build': _currentBuildNumber,
+        'previous_version': _currentVersionTag,
+        'rollback_version': rollbackVersion ?? _availableRollbackVersion,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      await stateFile.writeAsString(jsonEncode(payload));
+      _previousInstalledVersion = _currentVersionTag;
+      if (rollbackVersion != null) {
+        _availableRollbackVersion = rollbackVersion;
+      }
+    } catch (_) {}
+  }
+
+  /// Checks for updates without throwing intrusive UI alerts.
   Future<void> checkSilentUpdate({bool forceRefresh = false}) async {
     if (kIsWeb || isChecking.value || isDownloading.value) return;
 
@@ -145,18 +295,18 @@ class OtaUpdateService {
     try {
       await _resolveCurrentVersion();
       final latest = await fetchLatestRelease(forceRefresh: forceRefresh);
+      latestAvailableRelease.value = latest;
       if (latest != null) {
         if (isNewer(latest)) {
           debugPrint('[OTA] Newer version found: ${latest.tagName} (Current: $_currentVersionTag, Build: $_currentBuildNumber)');
-          // Verify if already downloaded and valid
           final cached = await getCachedUpdateFile(latest);
           if (cached != null) {
             downloadedFilePath.value = cached.path;
             updateReadyRelease.value = latest;
+            requestedTargetRelease.value = latest;
             downloadProgress.value = 1.0;
             statusMessage.value = 'Ready to install ${latest.tagName}';
           } else {
-            // Auto download release in background
             await downloadReleaseInBackground(latest);
           }
         } else {
@@ -173,47 +323,183 @@ class OtaUpdateService {
     }
   }
 
+  /// Compares two release versions using strict arbitrary-precision SemVer 2.0.0.
+  /// Returns true when [release] is strictly newer than the installed version.
   bool isNewer(LifeOSRelease release, {String? currentTag, int? currentBuild}) {
     final curTag = currentTag ?? _currentVersionTag;
     final curBuild = currentBuild ?? _currentBuildNumber;
 
-    // Compare semantic versions (e.g. 1.5.0 vs 1.5.1)
-    final currentClean = curTag.split('+').first.replaceAll(RegExp(r'[^0-9\.]'), '');
-    final remoteClean = release.tagName.split('+').first.replaceAll(RegExp(r'[^0-9\.]'), '');
+    final curSv = SemVer.tryParse(curTag);
+    final remSv = SemVer.tryParse(release.tagName) ?? SemVer.tryParse(release.version);
 
-    final semVerComp = _compareSemVer(remoteClean, currentClean);
-    if (semVerComp > 0) {
-      return true;
-    }
-    if (semVerComp < 0) {
+    if (curSv != null && remSv != null) {
+      final cmp = remSv.compareTo(curSv);
+      if (cmp > 0) return true;
+      if (cmp < 0) return false;
+      if (release.buildNumber > 0 && curBuild > 0) {
+        return release.buildNumber > curBuild;
+      }
       return false;
     }
 
-    // SemVer is identical: compare explicit build numbers if present
-    if (release.buildNumber > 0 && curBuild > 0) {
-      return release.buildNumber > curBuild;
-    }
-
+    // Legacy non-SemVer integer tags (e.g. v37) fallback safely without false positives.
     return false;
   }
 
-  int _compareSemVer(String v1, String v2) {
-    final p1 = v1.split('.').where((s) => s.isNotEmpty).map((e) => int.tryParse(e) ?? 0).toList();
-    final p2 = v2.split('.').where((s) => s.isNotEmpty).map((e) => int.tryParse(e) ?? 0).toList();
-    final maxLen = p1.length > p2.length ? p1.length : p2.length;
+  /// Evaluates upgrade/downgrade safety locally (also queries daemon when available).
+  CompatibilityResult evaluateCompatibilityLocal(
+    LifeOSRelease target, {
+    String? currentTag,
+    int? currentDriftSchema,
+    bool confirmBackup = false,
+    String? platform,
+  }) {
+    final curTag = currentTag ?? _currentVersionTag;
+    final curSv = SemVer.tryParse(curTag);
+    final tgtSv = SemVer.tryParse(target.tagName) ?? SemVer.tryParse(target.version);
+    final plat = (platform ?? (kIsWeb ? 'web' : Platform.operatingSystem)).toLowerCase();
 
-    for (int i = 0; i < maxLen; i++) {
-      final num1 = i < p1.length ? p1[i] : 0;
-      final num2 = i < p2.length ? p2[i] : 0;
-      if (num1 > num2) return 1;
-      if (num1 < num2) return -1;
+    if (curSv == null || tgtSv == null) {
+      return CompatibilityResult(
+        allowed: false,
+        direction: 'unknown',
+        currentVersion: curTag,
+        targetVersion: target.tagName,
+        blockers: ['Cannot compare non-SemVer version tags ($curTag -> ${target.tagName})'],
+      );
     }
-    return 0;
+
+    final cmp = tgtSv.compareTo(curSv);
+    final direction = cmp > 0 ? 'upgrade' : (cmp < 0 ? 'downgrade' : 'reinstall');
+    final blockers = <String>[];
+    final warnings = <String>[];
+    var requiresBackup = false;
+    var requiresConfirm = false;
+    var dbRollbackRequired = false;
+    var platformReinstallRequired = false;
+    var recovery = '';
+
+    final hasAsset = plat == 'android'
+        ? (target.apkUrl?.isNotEmpty ?? false)
+        : (plat == 'windows' ? (target.zipUrl?.isNotEmpty ?? false) : true);
+    if (!hasAsset) {
+      blockers.add('No $plat artifact available for release ${target.tagName}.');
+    }
+
+    final hasChecksum = plat == 'android'
+        ? (target.sha256Apk?.isNotEmpty ?? false)
+        : (target.sha256Zip?.isNotEmpty ?? false);
+    if (!hasChecksum) {
+      warnings.add('Release ${target.tagName} has no published SHA-256 checksum; verify source before installing.');
+    }
+
+    if (direction == 'upgrade') {
+      if (target.breaking) {
+        requiresBackup = true;
+        requiresConfirm = true;
+        warnings.add('Release ${target.tagName} includes breaking changes.');
+      }
+      return CompatibilityResult(
+        allowed: blockers.isEmpty,
+        direction: direction,
+        currentVersion: curSv.toString(),
+        targetVersion: tgtSv.toString(),
+        requiresBackup: requiresBackup,
+        requiresExplicitConfirm: requiresConfirm,
+        blockers: blockers,
+        warnings: warnings,
+      );
+    }
+
+    if (direction == 'reinstall') {
+      return CompatibilityResult(
+        allowed: blockers.isEmpty,
+        direction: direction,
+        currentVersion: curSv.toString(),
+        targetVersion: tgtSv.toString(),
+        requiresBackup: true,
+        warnings: ['Reinstalling the same version ${tgtSv.toString()}.'],
+        blockers: blockers,
+      );
+    }
+
+    // Downgrade safety gates.
+    requiresBackup = true;
+    requiresConfirm = true;
+
+    if (curSv.major > tgtSv.major) {
+      warnings.add('Cross-major downgrade (${curSv.toString()} -> ${tgtSv.toString()}) crosses breaking compatibility boundaries.');
+      if (!confirmBackup) {
+        blockers.add('Cross-major downgrade requires explicit backup confirmation.');
+      }
+    }
+
+    final curSchema = currentDriftSchema ?? _clientDriftSchema;
+    if (target.clientDriftSchema > 0 && curSchema > target.clientDriftSchema) {
+      dbRollbackRequired = true;
+      if (!target.reversibleMigrations) {
+        blockers.add('Irreversible Drift database schema downgrade: installed v$curSchema > target v${target.clientDriftSchema}.');
+        recovery = 'Restore a database backup matching schema v${target.clientDriftSchema} before installing the older client.';
+      } else {
+        warnings.add('Drift database schema rollback required (v$curSchema -> v${target.clientDriftSchema}).');
+      }
+    }
+
+    if (plat == 'android') {
+      platformReinstallRequired = true;
+      warnings.add('Android blocks in-place downgrades when versionCode is lower. Use adb install -r -d or back up data, uninstall, and install the older APK.');
+      if (recovery.isEmpty) {
+        recovery = 'Back up local data, verify APK SHA-256, then install with "adb install -r -d lifeos-${target.tagName}.apk" or uninstall and reinstall.';
+      }
+    }
+
+    return CompatibilityResult(
+      allowed: blockers.isEmpty,
+      direction: direction,
+      currentVersion: curSv.toString(),
+      targetVersion: tgtSv.toString(),
+      requiresBackup: requiresBackup,
+      requiresExplicitConfirm: requiresConfirm,
+      databaseRollbackRequired: dbRollbackRequired,
+      platformReinstallRequired: platformReinstallRequired,
+      blockers: blockers,
+      warnings: warnings,
+      recoveryInstructions: recovery,
+    );
   }
 
-  /// Fetches latest release, checking Go host-daemon first, with GitHub fallback
+  /// Fetches compatibility report from daemon (falling back to local SemVer evaluator).
+  Future<CompatibilityResult> checkCompatibility(LifeOSRelease target, {bool confirmBackup = false}) async {
+    try {
+      final daemonUrl = ApiClient.instance.daemonUrl;
+      if (daemonUrl.isNotEmpty) {
+        final plat = kIsWeb ? 'web' : Platform.operatingSystem;
+        final uri = Uri.parse(
+          '$daemonUrl/api/v1/system/updates/compatibility'
+          '?current=${Uri.encodeQueryComponent(_currentVersionTag)}'
+          '&target=${Uri.encodeQueryComponent(target.tagName)}'
+          '&platform=${Uri.encodeQueryComponent(plat)}'
+          '&confirm_backup=$confirmBackup',
+        );
+        final res = await http.get(uri).timeout(const Duration(seconds: 4));
+        if (res.statusCode == 200) {
+          return CompatibilityResult.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+        }
+      }
+    } catch (_) {}
+    return evaluateCompatibilityLocal(target, confirmBackup: confirmBackup);
+  }
+
+  /// Verifies a downloaded artifact file against a hex SHA-256 digest.
+  Future<bool> verifyFileSha256(File file, String expectedSha256) async {
+    final exp = expectedSha256.trim().toLowerCase();
+    if (exp.length != 64) return false;
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString().toLowerCase() == exp;
+  }
+
+  /// Fetches latest release, checking Go host-daemon first, with GitHub fallback.
   Future<LifeOSRelease?> fetchLatestRelease({bool forceRefresh = false}) async {
-    // 1. Try Go Host Daemon Server Cache
     try {
       String? daemonUrl;
       try {
@@ -227,7 +513,6 @@ class OtaUpdateService {
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
           if (data is Map<String, dynamic> && data['tag_name'] != null) {
-            debugPrint('[OTA] Fetched release info from Host Daemon: ${data['tag_name']}');
             return LifeOSRelease.fromJson(data);
           }
         }
@@ -236,7 +521,6 @@ class OtaUpdateService {
       debugPrint('[OTA] Daemon release check skipped/failed: $e');
     }
 
-    // 2. Direct GitHub Fallback
     try {
       final res = await http.get(
         Uri.parse('https://api.github.com/repos/$_githubRepo/releases/latest'),
@@ -244,15 +528,48 @@ class OtaUpdateService {
       ).timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
         return LifeOSRelease.fromJson(data);
-      } else {
-        debugPrint('[OTA] GitHub API responded with HTTP ${res.statusCode}');
       }
     } catch (e) {
       debugPrint('[OTA] GitHub fallback check failed: $e');
     }
     return null;
+  }
+
+  /// Lists immutable published releases (for upgrade, downgrade, or rollback selection).
+  Future<List<LifeOSRelease>> fetchAvailableReleases() async {
+    try {
+      final daemonUrl = ApiClient.instance.daemonUrl;
+      if (daemonUrl.isNotEmpty) {
+        final res = await http
+            .get(Uri.parse('$daemonUrl/api/v1/system/updates/releases'))
+            .timeout(const Duration(seconds: 5));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          final list = (data['releases'] as List?) ?? [];
+          return list
+              .whereType<Map<String, dynamic>>()
+              .map(LifeOSRelease.fromJson)
+              .toList();
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final res = await http.get(
+        Uri.parse('https://api.github.com/repos/$_githubRepo/releases?per_page=30'),
+        headers: {'Accept': 'application/vnd.github.v3+json'},
+      ).timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final list = (jsonDecode(res.body) as List?) ?? [];
+        return list
+            .whereType<Map<String, dynamic>>()
+            .map(LifeOSRelease.fromJson)
+            .toList();
+      }
+    } catch (_) {}
+    return [];
   }
 
   Future<Directory> _getUpdatesDirectory() async {
@@ -288,6 +605,13 @@ class OtaUpdateService {
       final file = File('${dir.path}/lifeos-${release.tagName}.$ext');
       final minExpectedSize = Platform.isAndroid ? 20000000 : 10000000;
       if (await file.exists() && await file.length() > minExpectedSize) {
+        final expectedSha = Platform.isAndroid ? release.sha256Apk : release.sha256Zip;
+        if (expectedSha != null && expectedSha.isNotEmpty) {
+          if (!await verifyFileSha256(file, expectedSha)) {
+            await file.delete().catchError((_) => file);
+            return null;
+          }
+        }
         return file;
       }
     } catch (_) {}
@@ -296,8 +620,8 @@ class OtaUpdateService {
 
   Future<bool> downloadReleaseInBackground(LifeOSRelease release) async {
     if (kIsWeb) return false;
+    requestedTargetRelease.value = release;
 
-    // Resolve download candidate URLs (check daemon download proxy first, then direct GitHub asset URL)
     final candidateUrls = <String>[];
     String? daemonUrl;
     try {
@@ -306,7 +630,9 @@ class OtaUpdateService {
 
     final assetType = Platform.isAndroid ? 'apk' : 'zip';
     if (daemonUrl != null && daemonUrl.isNotEmpty) {
-      candidateUrls.add('$daemonUrl/api/v1/system/updates/download?asset=$assetType');
+      candidateUrls.add(
+        '$daemonUrl/api/v1/system/updates/download?asset=$assetType&version=${Uri.encodeQueryComponent(release.tagName)}',
+      );
     }
     final directUrl = Platform.isAndroid ? release.apkUrl : release.zipUrl;
     if (directUrl != null && directUrl.isNotEmpty && !candidateUrls.contains(directUrl)) {
@@ -329,14 +655,19 @@ class OtaUpdateService {
       final saveFile = File('${updatesDir.path}/lifeos-${release.tagName}.$ext');
       final partFile = File('${updatesDir.path}/lifeos-${release.tagName}.$ext.part');
 
-      // Check if already fully cached
       final minExpectedSize = Platform.isAndroid ? 20000000 : 10000000;
+      final expectedSha = Platform.isAndroid ? release.sha256Apk : release.sha256Zip;
+
       if (await saveFile.exists() && await saveFile.length() > minExpectedSize) {
-        downloadedFilePath.value = saveFile.path;
-        updateReadyRelease.value = release;
-        downloadProgress.value = 1.0;
-        statusMessage.value = 'Ready to install ${release.tagName}';
-        return true;
+        final ok = expectedSha == null || expectedSha.isEmpty || await verifyFileSha256(saveFile, expectedSha);
+        if (ok) {
+          downloadedFilePath.value = saveFile.path;
+          updateReadyRelease.value = release;
+          downloadProgress.value = 1.0;
+          statusMessage.value = 'Ready to install ${release.tagName}';
+          return true;
+        }
+        await saveFile.delete().catchError((_) => saveFile);
       }
 
       if (await partFile.exists()) {
@@ -351,7 +682,6 @@ class OtaUpdateService {
           final candidateRes = await client.send(request).timeout(const Duration(seconds: 15));
           if (candidateRes.statusCode == 200) {
             response = candidateRes;
-            debugPrint('[OTA] Successfully connected to download stream: $downloadUrl');
             break;
           }
         } catch (e) {
@@ -379,6 +709,14 @@ class OtaUpdateService {
 
         final partLength = await partFile.length();
         if (await partFile.exists() && partLength > minExpectedSize) {
+          if (expectedSha != null && expectedSha.isNotEmpty) {
+            final valid = await verifyFileSha256(partFile, expectedSha);
+            if (!valid) {
+              await partFile.delete().catchError((_) => partFile);
+              statusMessage.value = 'Checksum verification failed for ${release.tagName}';
+              return false;
+            }
+          }
           if (await saveFile.exists()) {
             await saveFile.delete().catchError((_) => saveFile);
           }
@@ -388,13 +726,9 @@ class OtaUpdateService {
           updateReadyRelease.value = release;
           downloadProgress.value = 1.0;
           statusMessage.value = 'Ready to install ${release.tagName}';
-          debugPrint('[OTA] Download complete: ${saveFile.path} ($partLength bytes)');
-
-          // Clean up older cached versions
           await cleanupOldUpdates(preserveTag: release.tagName);
           return true;
         } else {
-          debugPrint('[OTA] Downloaded file invalid or too small: $partLength bytes');
           if (await partFile.exists()) {
             await partFile.delete().catchError((_) => partFile);
           }
@@ -410,12 +744,20 @@ class OtaUpdateService {
     return false;
   }
 
-  /// Installs the prepared update on Android or Windows
+  /// Installs the prepared update or explicit target release (upgrade or downgrade).
   Future<bool> installUpdate({String? customFilePath}) async {
     final targetPath = customFilePath ?? downloadedFilePath.value;
     if (targetPath == null || targetPath.isEmpty) return false;
 
+    final targetRelease = requestedTargetRelease.value ?? updateReadyRelease.value;
     if (Platform.isAndroid) {
+      if (targetRelease != null) {
+        final compat = evaluateCompatibilityLocal(targetRelease);
+        if (compat.direction == 'downgrade') {
+          statusMessage.value = compat.recoveryInstructions;
+          return false;
+        }
+      }
       try {
         final result = await _channel.invokeMethod<bool>('installApk', {'filePath': targetPath});
         return result ?? false;
@@ -424,13 +766,13 @@ class OtaUpdateService {
         return false;
       }
     } else if (Platform.isWindows) {
-      return await _installWindowsUpdate(targetPath);
+      return await _installWindowsUpdate(targetPath, targetTag: targetRelease?.tagName ?? 'unknown');
     }
     return false;
   }
 
-  /// Windows in-place automated updater
-  Future<bool> _installWindowsUpdate(String zipPath) async {
+  /// Windows in-place updater with automatic binary backup and rollback on copy failure.
+  Future<bool> _installWindowsUpdate(String zipPath, {required String targetTag}) async {
     try {
       statusMessage.value = 'Extracting update...';
       final zipFile = File(zipPath);
@@ -443,7 +785,6 @@ class OtaUpdateService {
       }
       await stagingDir.create(recursive: true);
 
-      // Extract ZIP archive into staging
       final bytes = await zipFile.readAsBytes();
       final archive = ZipDecoder().decodeBytes(bytes);
 
@@ -460,17 +801,31 @@ class OtaUpdateService {
 
       final exePath = Platform.resolvedExecutable;
       final appDir = File(exePath).parent.path;
-      final runnerBat = File('${updatesDir.path}/update_runner.bat');
+      final rollbackDir = Directory('${updatesDir.path}/rollback/$_currentVersionTag');
+      await rollbackDir.create(recursive: true);
+      await _recordLocalReleaseState(targetTag: targetTag, rollbackVersion: _currentVersionTag);
 
-      // Generate atomic detached batch script
+      final runnerBat = File('${updatesDir.path}/update_runner.bat');
       final scriptContent = '''
 @echo off
 setlocal
 echo Waiting for LifeOS to close...
 timeout /t 2 /nobreak >nul
 
-echo Copying updated files to $appDir...
+echo Backing up current version to "${rollbackDir.path}"...
+xcopy "$appDir\\*" "${rollbackDir.path}\\" /E /Y /C /H /R /K >nul
+if errorlevel 1 (
+  echo Backup failed! Aborting update without modifying installed app.
+  start "" "$exePath"
+  exit /b 1
+)
+
+echo Applying release $targetTag to "$appDir"...
 xcopy "${stagingDir.path}\\*" "$appDir\\" /E /Y /C /H /R /K >nul
+if errorlevel 1 (
+  echo Update copy failed! Rolling back to "${rollbackDir.path}"...
+  xcopy "${rollbackDir.path}\\*" "$appDir\\" /E /Y /C /H /R /K >nul
+)
 
 echo Cleaning up staging...
 rmdir /s /q "${stagingDir.path}" >nul
@@ -483,14 +838,12 @@ start "" "$exePath"
 
       await runnerBat.writeAsString(scriptContent);
 
-      debugPrint('[OTA] Launching detached Windows updater script: ${runnerBat.path}');
       await Process.start(
         'cmd.exe',
         ['/c', runnerBat.path],
         mode: ProcessStartMode.detached,
       );
 
-      // Exit cleanly so updater script can overwrite locked binaries
       exit(0);
     } catch (e) {
       debugPrint('[OTA] Windows in-place update error: $e');
@@ -499,7 +852,50 @@ start "" "$exePath"
     }
   }
 
-  /// Cleans obsolete and orphan update artifacts from local device cache
+  /// Restores the previously backed-up Windows binary directory.
+  Future<InstallResult> rollbackWindowsToPrevious() async {
+    if (kIsWeb || !Platform.isWindows) {
+      return const InstallResult(
+        success: false,
+        message: 'In-place binary rollback is only supported on Windows desktop. On Android, use adb install -r -d or reinstall the target APK after backing up data.',
+        requiresManualAction: true,
+      );
+    }
+    try {
+      final updatesDir = await _getUpdatesDirectory();
+      final rbVersion = _availableRollbackVersion;
+      if (rbVersion == null || rbVersion.isEmpty) {
+        return const InstallResult(
+          success: false,
+          message: 'No previous Windows binary backup available to roll back to.',
+        );
+      }
+      final rbDir = Directory('${updatesDir.path}/rollback/$rbVersion');
+      if (!await rbDir.exists()) {
+        return InstallResult(
+          success: false,
+          message: 'Rollback backup directory missing: ${rbDir.path}',
+        );
+      }
+      final exePath = Platform.resolvedExecutable;
+      final appDir = File(exePath).parent.path;
+      final bat = File('${updatesDir.path}/rollback_runner.bat');
+      await bat.writeAsString('''
+@echo off
+setlocal
+timeout /t 2 /nobreak >nul
+xcopy "${rbDir.path}\\*" "$appDir\\" /E /Y /C /H /R /K >nul
+start "" "$exePath"
+(goto) 2>nul & del "%~f0"
+''');
+      await Process.start('cmd.exe', ['/c', bat.path], mode: ProcessStartMode.detached);
+      exit(0);
+    } catch (e) {
+      return InstallResult(success: false, message: 'Rollback failed: $e');
+    }
+  }
+
+  /// Cleans obsolete and orphan update artifacts from local device cache (preserves rollback/).
   Future<void> cleanupOldUpdates({String? preserveTag}) async {
     try {
       final dir = await _getUpdatesDirectory();
@@ -509,14 +905,12 @@ start "" "$exePath"
       for (final entity in files) {
         if (entity is File) {
           final name = entity.uri.pathSegments.last;
+          if (name == 'installed_state.json') continue;
           if (name.endsWith('.part')) {
-            // Delete dangling partial downloads
             await entity.delete().catchError((_) => entity);
           } else if (preserveTag != null && !name.contains(preserveTag)) {
-            // Delete previous versions
             await entity.delete().catchError((_) => entity);
           } else if (preserveTag == null && updateReadyRelease.value == null) {
-            // No update pending: purge old downloads
             await entity.delete().catchError((_) => entity);
           }
         }

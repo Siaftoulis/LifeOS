@@ -57,11 +57,15 @@ Get-ChildItem -Path "$webSrc" -Recurse -Include *.js, *.wasm, *.html, *.css, *.j
     $inStream.Dispose()
 }
 
-# 2. Build Linux Binary
+# 2. Build Linux Binary (with centralized version ldflags)
 Write-Host "2. Building Linux amd64 binary (lifeos-linux)..." -ForegroundColor Yellow
+$masterVer = Get-Content "$workspaceRoot\version.json" -Raw | ConvertFrom-Json
+$gitSha = (git -C "$workspaceRoot" rev-parse HEAD).Trim()
+$buildDate = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+$ldflags = "-s -w -X lifeos/host-daemon/internal/version.BuildVersion=$($masterVer.version) -X lifeos/host-daemon/internal/version.BuildNumberStr=$($masterVer.build_number) -X lifeos/host-daemon/internal/version.BuildCommitSHA=$gitSha -X lifeos/host-daemon/internal/version.BuildDate=$buildDate -X lifeos/host-daemon/internal/version.BuildChannel=$($masterVer.channel)"
 Push-Location "$workspaceRoot\backend\host-daemon"
 $env:GOOS="linux"; $env:GOARCH="amd64"; $env:CGO_ENABLED="0"
-go build -ldflags="-s -w" -o "$tmp\lifeos-linux" .
+go build -ldflags="$ldflags" -o "$tmp\lifeos-linux" .
 Pop-Location
 
 # 3. Create Web Tar
@@ -72,16 +76,18 @@ tar -cf "$tmp\web.tar" -C "$webSrc" .
 Write-Host "4. Deploying to pds-laptop-old (/var/lib/lifeos-host-daemon)..." -ForegroundColor Yellow
 cmd /c "tailscale ssh root@pds-laptop-old ""cd /var/lib/lifeos-host-daemon && rm -rf web && mkdir -p web && tar -xf - -C web && rm -f web/flutter_service_worker.js"" < $tmp\web.tar"
 
-# Deploy Linux daemon binary (and newpipe-bridge.jar if available)
+# Deploy Linux daemon binary (plus centralized version.json, release ledger & newpipe-bridge.jar if available)
 Write-Host "5. Uploading lifeos-linux daemon binary & updating service..." -ForegroundColor Yellow
+Copy-Item "$workspaceRoot\version.json" "$tmp\version.json" -Force
+Copy-Item "$workspaceRoot\releases\history.json" "$tmp\releases_history.json" -Force
+$binFiles = @("lifeos-linux", "version.json", "releases_history.json")
 $jarSrc = "$workspaceRoot\backend\newpipe-bridge\build\libs\newpipe-bridge.jar"
 if (Test-Path $jarSrc) {
     Copy-Item $jarSrc "$tmp\newpipe-bridge.jar" -Force
-    tar -cf "$tmp\bin.tar" -C "$tmp" lifeos-linux newpipe-bridge.jar
-} else {
-    tar -cf "$tmp\bin.tar" -C "$tmp" lifeos-linux
+    $binFiles += "newpipe-bridge.jar"
 }
-cmd /c "tailscale ssh root@pds-laptop-old ""cd /var/lib/lifeos-host-daemon && tar -xf - && systemctl stop lifeos-host-daemon && cp lifeos-linux /usr/local/bin/lifeos-host-daemon && chmod +x /usr/local/bin/lifeos-host-daemon lifeos-linux && systemctl start lifeos-host-daemon"" < $tmp\bin.tar"
+tar -cf "$tmp\bin.tar" -C "$tmp" @binFiles
+cmd /c "tailscale ssh root@pds-laptop-old ""cd /var/lib/lifeos-host-daemon && tar -xf - && mkdir -p data releases && cp -f version.json data/version.json && mv -f releases_history.json releases/history.json && systemctl stop lifeos-host-daemon && cp lifeos-linux /usr/local/bin/lifeos-host-daemon && chmod +x /usr/local/bin/lifeos-host-daemon lifeos-linux && systemctl start lifeos-host-daemon"" < $tmp\bin.tar"
 
 # 6. Verification
 Write-Host "6. Verifying deployment on https://pds-laptop-old.husky-forel.ts.net/ ..." -ForegroundColor Yellow
@@ -100,6 +106,6 @@ if (Test-Path "$tmp\idx.html") {
 # Refresh host daemon update cache
 curl.exe -s "http://100.115.141.4:50051/api/v1/system/updates/latest?refresh=true" | Out-Null
 
-Remove-Item "$tmp\web.tar", "$tmp\bin.tar", "$tmp\lifeos-linux", "$tmp\idx.html" -Force -ErrorAction SilentlyContinue
+Remove-Item "$tmp\web.tar", "$tmp\bin.tar", "$tmp\lifeos-linux", "$tmp\version.json", "$tmp\releases_history.json", "$tmp\idx.html" -Force -ErrorAction SilentlyContinue
 Write-Host "=== Deployment Finished Successfully ===" -ForegroundColor Green
 exit 0

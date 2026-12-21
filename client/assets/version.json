@@ -1,4 +1,12 @@
-{
-  "version": "1.5.8",
-  "build_number": 46
+﻿{
+    "version":  "2.0.0",
+    "build_number":  89,
+    "channel":  "stable",
+    "api_version":  1,
+    "components":  {
+                       "client_drift_schema":  4,
+                       "backend_auth_schema":  2,
+                       "backend_system_schema":  1,
+                       "newpipe_bridge_version":  "1.0.0"
+                   }
 }

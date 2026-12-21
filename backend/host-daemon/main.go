@@ -3,8 +3,6 @@ package main
 import (
 	"crypto/tls"
 	"encoding/json"
-	"net/url"
-	"strings"
 	"lifeos/host-daemon/internal/accounting"
 	"lifeos/host-daemon/internal/auth"
 	"lifeos/host-daemon/internal/auth/middleware"
@@ -40,14 +38,17 @@ import (
 	"lifeos/host-daemon/internal/sandbox"
 	"lifeos/host-daemon/internal/sync"
 	"lifeos/host-daemon/internal/system"
+	"lifeos/host-daemon/internal/telemetry"
+	"lifeos/host-daemon/internal/version"
 	"lifeos/host-daemon/internal/vm"
 	"lifeos/host-daemon/internal/voice"
 	"lifeos/host-daemon/internal/youtube"
 	"lifeos/host-daemon/internal/zen"
-	"lifeos/host-daemon/internal/telemetry"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 )
 
 func main() {
@@ -202,11 +203,16 @@ func main() {
 	}
 
 	mux.HandleFunc("/api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
+		cur := version.Current()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"server":  "lifeos-host-daemon",
-			"version": "1.5.0",
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":       "ok",
+			"server":       "lifeos-host-daemon",
+			"version":      cur.Version,
+			"build_number": cur.BuildNumber,
+			"channel":      cur.Channel,
+			"api_version":  cur.APIVersion,
+			"commit_sha":   cur.CommitSHA,
 		})
 	})
 
@@ -265,7 +271,10 @@ func main() {
 		"/api/v1/prayers/sacraments/",
 		"/api/v1/prayers/scripture",
 		"/api/v1/prayers/scripture/",
+		"/api/v1/system/version",
 		"/api/v1/system/updates/latest",
+		"/api/v1/system/updates/releases",
+		"/api/v1/system/updates/compatibility",
 		"/api/v1/system/updates/download",
 	}, mux)
 

@@ -14,6 +14,7 @@ class SystemUpdatesWidget extends StatefulWidget {
 class _SystemUpdatesWidgetState extends State<SystemUpdatesWidget> {
   final OtaUpdateService _ota = OtaUpdateService.instance;
   LifeOSRelease? _latestRelease;
+  List<LifeOSRelease> _availableReleases = const [];
 
   @override
   void initState() {
@@ -24,8 +25,78 @@ class _SystemUpdatesWidgetState extends State<SystemUpdatesWidget> {
   Future<void> _checkLatest({bool force = false}) async {
     await _ota.checkSilentUpdate(forceRefresh: force);
     final rel = await _ota.fetchLatestRelease(forceRefresh: force);
+    final all = await _ota.fetchAvailableReleases();
     if (mounted) {
-      setState(() => _latestRelease = rel);
+      setState(() {
+        _latestRelease = rel;
+        _availableReleases = all;
+      });
+    }
+  }
+
+  Future<void> _selectAndPrepareRelease(LifeOSRelease target) async {
+    final compat = await _ota.checkCompatibility(target, confirmBackup: false);
+    if (!mounted) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: EverforestColors.bg1,
+          title: Text(
+            '${compat.direction.toUpperCase()} -> ${target.tagName}',
+            style: TextStyle(color: EverforestColors.fg, fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'From ${compat.currentVersion} to ${compat.targetVersion}',
+                  style: TextStyle(color: EverforestColors.grey, fontSize: 12),
+                ),
+                if (compat.blockers.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text('Blocked:', style: TextStyle(color: EverforestColors.red, fontWeight: FontWeight.bold, fontSize: 12)),
+                  for (final b in compat.blockers)
+                    Text('• $b', style: TextStyle(color: EverforestColors.red, fontSize: 12)),
+                ],
+                if (compat.warnings.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text('Warnings:', style: TextStyle(color: EverforestColors.yellow, fontWeight: FontWeight.bold, fontSize: 12)),
+                  for (final w in compat.warnings)
+                    Text('• $w', style: TextStyle(color: EverforestColors.fg, fontSize: 12)),
+                ],
+                if (compat.recoveryInstructions.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text('Recovery:', style: TextStyle(color: EverforestColors.aqua, fontWeight: FontWeight.bold, fontSize: 12)),
+                  Text(compat.recoveryInstructions, style: TextStyle(color: EverforestColors.grey, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text('Cancel', style: TextStyle(color: EverforestColors.grey)),
+            ),
+            if (compat.allowed)
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: compat.direction == 'downgrade' ? EverforestColors.orange : EverforestColors.green,
+                  foregroundColor: EverforestColors.bg0,
+                ),
+                child: Text(compat.direction == 'downgrade' ? 'Download Downgrade' : 'Download Release'),
+              ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed == true && mounted) {
+      await _ota.downloadReleaseInBackground(target);
     }
   }
 
@@ -189,6 +260,71 @@ class _SystemUpdatesWidgetState extends State<SystemUpdatesWidget> {
               ],
             ),
           ),
+          if (_ota.availableRollbackVersion != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: EverforestColors.bg0,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: EverforestColors.yellow.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.restore_rounded, color: EverforestColors.yellow, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Rollback backup available: ${_ota.availableRollbackVersion}',
+                      style: TextStyle(color: EverforestColors.fg, fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      final res = await _ota.rollbackWindowsToPrevious();
+                      if (!res.success && mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(res.message)),
+                        );
+                      }
+                    },
+                    child: Text('Rollback', style: TextStyle(color: EverforestColors.yellow, fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_availableReleases.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 44,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _availableReleases.length > 10 ? 10 : _availableReleases.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, idx) {
+                  final rel = _availableReleases[idx];
+                  final isNewer = _ota.isNewer(rel);
+                  final isCurrent = rel.tagName == _ota.currentVersionTag;
+                  final accent = isCurrent
+                      ? EverforestColors.grey
+                      : (isNewer ? EverforestColors.green : EverforestColors.orange);
+                  return OutlinedButton(
+                    onPressed: isCurrent ? null : () => _selectAndPrepareRelease(rel),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: accent.withValues(alpha: 0.6)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    child: Text(
+                      isCurrent ? '${rel.tagName} (installed)' : '${rel.tagName} (${isNewer ? "upgrade" : "downgrade"})',
+                      style: TextStyle(color: accent, fontSize: 11),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
           const SizedBox(height: 20),
           // Latest Release Details Section
           Row(

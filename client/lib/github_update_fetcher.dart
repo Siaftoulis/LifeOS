@@ -1,17 +1,11 @@
-import 'dart:convert';
-import 'dart:io';
+import 'core/update/ota_update_service.dart';
 
+/// Legacy wrapper preserved for backwards compatibility.
+/// Delegates to [OtaUpdateService], which uses the correct repository
+/// (`Siaftoulis/LifeOS`) and strict SemVer 2.0.0 parsing.
 class GitHubUpdateFetcher {
-  static Future<int> fetchLatestVersionTag() async {
-    try {
-      final req = await HttpClient().getUrl(Uri.parse('https://api.github.com/repos/PanagiotisSiaf/LifeOS/releases/latest'));
-      final res = await req.close();
-      if (res.statusCode == 200) {
-        final body = await res.transform(utf8.decoder).join();
-        final tag = jsonDecode(body)['tag_name'] as String? ?? '';
-        return int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? -1;
-      }
-    } catch (_) {}
-    return -1;
+  static Future<String?> fetchLatestVersionTag() async {
+    final latest = await OtaUpdateService.instance.fetchLatestRelease();
+    return latest?.tagName;
   }
 }
