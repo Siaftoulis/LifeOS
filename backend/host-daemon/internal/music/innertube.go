@@ -434,6 +434,11 @@ func extractThumbnailFromObj(thumbObj map[string]any, id string) string {
 	if len(thumbs) > 0 {
 		last := thumbs[len(thumbs)-1].(map[string]any)
 		if u, ok := last["url"].(string); ok && u != "" {
+			// Channel/artist avatars (yt3.googleusercontent.com) are not song covers;
+			// fall back to the video thumbnail so the cover matches the track.
+			if strings.Contains(u, "yt3.googleusercontent.com") && id != "" {
+				return "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
+			}
 			return upgradeThumbnailQuality(u)
 		}
 	}
