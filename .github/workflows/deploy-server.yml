@@ -32,6 +32,33 @@ jobs:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
           args: --accept-routes
 
+      - name: Diagnose Tailscale SSH
+        if: steps.check-secret.outputs.has_secret == 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p diag
+          {
+            echo "== client version =="
+            tailscale version
+            echo "== this runner node =="
+            tailscale status --json | jq -c '{Tags: .Self.Tags, User: .Self.User, Online: .Self.Online, DNSName: .Self.DNSName}'
+            echo "== ssh attempt: root@pds-laptop-old =="
+            timeout 45 tailscale ssh root@pds-laptop-old "echo remote-ok; systemctl is-active lifeos-host-daemon" 2>&1
+            echo "ssh_exit=$?"
+            echo "== ssh attempt: root@100.115.141.4 =="
+            timeout 45 tailscale ssh root@100.115.141.4 "echo remote-ok" 2>&1
+            echo "ssh_ip_exit=$?"
+          } > diag/ssh-diag.txt 2>&1
+          cat diag/ssh-diag.txt
+
+      - name: Upload SSH Diagnostics
+        if: always() && steps.check-secret.outputs.has_secret == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssh-diag
+          path: diag/ssh-diag.txt
+          retention-days: 1
+
       - name: Setup Go
         if: steps.check-secret.outputs.has_secret == 'true'
         uses: actions/setup-go@v5
