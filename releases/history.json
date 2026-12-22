@@ -374,6 +374,22 @@
           "size": 30187441
         }
       }
+    },
+    {
+      "version": "2.0.3",
+      "tag": "v2.0.3",
+      "commit_sha": "9c239b3be66b7d8c37682cc0743d0aa45459ebb4",
+      "release_date": "2026-12-22",
+      "channel": "stable",
+      "build_number": 92,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Drop a stale, short or non-audio file from data/music_cache and resolve a live stream instead (64-byte audio sniff).",
+      "artifacts": {}
     }
   ]
 }
