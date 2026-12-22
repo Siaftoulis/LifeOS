@@ -1,7 +1,7 @@
 {
     "product":  "LifeOS",
-    "version":  "2.0.2",
-    "build_number":  91,
+    "version":  "2.0.3",
+    "build_number":  92,
     "channel":  "stable",
     "api_version":  1,
     "min_compatible_version":  "2.0.0",

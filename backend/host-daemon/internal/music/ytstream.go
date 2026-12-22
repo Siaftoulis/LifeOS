@@ -152,10 +152,17 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 	_ = os.MkdirAll(cacheDir, 0755)
 	cacheFilePath := filepath.Join(cacheDir, fmt.Sprintf("%s.mp4", id))
 
-	// 1. If saved to local disk (e.g. offline downloaded), serve directly with byte range seeking
-	if stat, err := os.Stat(cacheFilePath); err == nil && stat.Size() > 50000 {
+	// 1. Serve the on-disk copy only while it is a whole, fresh audio file.
+	// A stale, short or corrupt file would keep the client waiting for audio
+	// that never arrives, so drop it here and resolve a live stream instead.
+	stat, usable := cachedStreamFileUsable(cacheFilePath)
+	if usable {
 		serveCachedFile(w, r, cacheFilePath, stat)
 		return
+	}
+	if stat != nil {
+		_ = os.Remove(cacheFilePath)
+		log.Printf("music ytstream %s dropping stale cached file (%d bytes); re-resolving", id, stat.Size())
 	}
 
 	// 2. Resolve direct signed audio stream URL via in-memory cache/bridge (Zero CLI subprocesses)
