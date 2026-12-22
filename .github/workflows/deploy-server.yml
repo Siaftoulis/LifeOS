@@ -42,6 +42,13 @@ jobs:
             tailscale version
             echo "== this runner node =="
             tailscale status --json | jq -c '{Tags: .Self.Tags, User: .Self.User, Online: .Self.Online, DNSName: .Self.DNSName}'
+            echo "== prefs =="
+            tailscale debug prefs 2>&1 | jq -c '{WantRunning: .WantRunning, LoggedOut: .LoggedOut, ExitNodeIP: .ExitNodeIP, RouteAll: .RouteAll}' 2>&1 | tail -3
+            echo "== join again, verbosely =="
+            sudo tailscale up --authkey="${{ secrets.TAILSCALE_AUTHKEY }}" --accept-routes --timeout=90s 2>&1 | tail -20
+            echo "join_exit=$?"
+            echo "== tailscale ip =="
+            tailscale ip -4 2>&1
             echo "== ssh attempt: root@pds-laptop-old =="
             timeout 45 tailscale ssh root@pds-laptop-old "echo remote-ok; systemctl is-active lifeos-host-daemon" 2>&1
             echo "ssh_exit=$?"
