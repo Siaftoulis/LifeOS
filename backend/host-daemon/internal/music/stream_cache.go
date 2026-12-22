@@ -331,10 +331,55 @@ func codecFromMimeType(mimeType string, itag int) string {
 	}
 }
 
+// bridgeBackoffActive reports a negative-cached bridge launch without paying the
+// health-probe timeout on every resolve.
+func bridgeBackoffActive() (bool, error) {
+	bridgeLaunchMu.Lock()
+	defer bridgeLaunchMu.Unlock()
+	if !bridgeNextAttempt.IsZero() && bridgeNowFn().Before(bridgeNextAttempt) && bridgeLastErr != nil {
+		return true, bridgeLastErr
+	}
+	return false, nil
+}
+
+var bridgeStartingAsync bool
+
+// startNewPipeBridgeAsync launches the bridge in the background so a music
+// resolve never waits ~5s for a cold JVM start; yt-dlp answers in the meantime.
+func startNewPipeBridgeAsync() {
+	bridgeLaunchMu.Lock()
+	if bridgeStartingAsync {
+		bridgeLaunchMu.Unlock()
+		return
+	}
+	if !bridgeNextAttempt.IsZero() && bridgeNowFn().Before(bridgeNextAttempt) && bridgeLastErr != nil {
+		bridgeLaunchMu.Unlock()
+		return
+	}
+	bridgeStartingAsync = true
+	bridgeLaunchMu.Unlock()
+
+	go func() {
+		err := ensureNewPipeBridge()
+		bridgeLaunchMu.Lock()
+		bridgeStartingAsync = false
+		bridgeLaunchMu.Unlock()
+		if err != nil {
+			log.Printf("music: newpipe-bridge background start failed: %v", err)
+		}
+	}()
+}
+
 // resolveViaNewPipeBridge queries the local JVM newpipe-bridge on port 18785.
+// When the bridge is cold or in backoff it returns at once instead of blocking
+// playback, and tier 2 (yt-dlp) serves the stream.
 func resolveViaNewPipeBridge(ctx context.Context, videoID string) (StreamCacheItem, error) {
-	if err := ensureNewPipeBridge(); err != nil {
-		return StreamCacheItem{}, fmt.Errorf("bridge unavailable: %w", err)
+	if backedOff, backoffErr := bridgeBackoffActive(); backedOff {
+		return StreamCacheItem{}, fmt.Errorf("bridge backoff active: %w", backoffErr)
+	}
+	if !isBridgeAlive() {
+		startNewPipeBridgeAsync()
+		return StreamCacheItem{}, fmt.Errorf("bridge not running yet")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bridgeURL+"/streams?id="+videoID, nil)

@@ -46,6 +46,12 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Warm the on-disk stream cache in the background so a later play of this
+	// track is served locally with no resolve and no proxy wait.
+	if r.URL.Query().Get("prefetch") == "1" {
+		PrefetchStreamAudio(id)
+	}
+
 	title := strings.TrimSpace(r.URL.Query().Get("title"))
 	artist := strings.TrimSpace(r.URL.Query().Get("artist"))
 

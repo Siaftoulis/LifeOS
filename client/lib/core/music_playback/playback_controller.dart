@@ -132,6 +132,11 @@ class PlaybackController extends ChangeNotifier {
   static const int maxConsecutiveAutoSkips = 2;
   static const Duration loadTimeout = Duration(seconds: 15);
 
+  /// Remote streams must outlive the daemon's own 25s resolve budget.
+  /// A shorter client limit cancels the request, then retries and starts
+  /// playback late. This budget keeps the first request alive.
+  static const Duration remoteLoadTimeout = Duration(seconds: 30);
+
   void clearPlaybackError() {
     if (_playbackError != null) {
       _playbackError = null;
@@ -157,6 +162,7 @@ class PlaybackController extends ChangeNotifier {
 
   bool _userWantsPlay = false;
   bool _isLoadingTrack = false;
+  bool _loadInFlight = false;
   Timer? _watchdogTimer;
 
   StreamSubscription<dynamic>? _processingSub;
@@ -230,7 +236,8 @@ class PlaybackController extends ChangeNotifier {
     try {
       if (ApiClient.hasInstance) {
         ApiClient.instance
-            .getDaemonSlow('/api/v1/music/resolve?id=${Uri.encodeComponent(trackId)}')
+            .getDaemonSlow(
+                '/api/v1/music/resolve?id=${Uri.encodeComponent(trackId)}&prefetch=1')
             .catchError((_) => null);
       }
     } catch (_) {}
@@ -427,6 +434,15 @@ class PlaybackController extends ChangeNotifier {
 
     final playUrl = _resolvePlaybackUrl(item);
 
+    // Warm the next tracks on the daemon while this one loads, so their first
+    // play comes from disk instead of a cold resolve.
+    for (int step = 1; step <= 2; step++) {
+      final nextIdx = i + step;
+      if (nextIdx < _state.queue.length) {
+        precacheTrack(_state.queue[nextIdx].id);
+      }
+    }
+
     // Persist last played track for cold start resume (e.g. from Android widget)
     SharedPreferences.getInstance().then((p) {
       p.setString('music_last_track_id', item.id);
@@ -468,12 +484,16 @@ class PlaybackController extends ChangeNotifier {
     _startWatchdog(token, i, item);
 
     Object? lastError;
-    final maxAttempts = _isRemoteStreamUrl(playUrl) ? 2 : 1;
+    final isRemote = _isRemoteStreamUrl(playUrl);
+    final loadBudget = isRemote ? remoteLoadTimeout : loadTimeout;
+    final maxAttempts = isRemote ? 2 : 1;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
+      _loadInFlight = true;
       try {
         await playbackEngine
-            .setUrl(playUrl, autoPlay: _userWantsPlay, timeout: loadTimeout)
-            .timeout(loadTimeout);
+            .setUrl(playUrl, autoPlay: _userWantsPlay, timeout: loadBudget)
+            .timeout(loadBudget);
+        _loadInFlight = false;
         if (token != _playToken) return;
 
         lastError = null;
@@ -483,6 +503,7 @@ class PlaybackController extends ChangeNotifier {
         }
         break;
       } catch (e) {
+        _loadInFlight = false;
         lastError = e;
         debugPrint('Music playback setUrl attempt ${attempt + 1}/$maxAttempts failed: $e');
         if (token != _playToken || !_userWantsPlay) return;
@@ -493,6 +514,7 @@ class PlaybackController extends ChangeNotifier {
       }
     }
 
+    _loadInFlight = false;
     if (lastError != null && token == _playToken) {
       await _handlePlaybackFailure(token, i, item, lastError);
     }
@@ -506,6 +528,7 @@ class PlaybackController extends ChangeNotifier {
   ) async {
     if (token != _playToken) return;
     _watchdogTimer?.cancel();
+    _loadInFlight = false;
     _isLoadingTrack = false;
     _isCrossfadingTrack = false;
     _optimisticPlaying = null;
@@ -515,6 +538,9 @@ class PlaybackController extends ChangeNotifier {
     } catch (_) {}
 
     if (token != _playToken) return;
+    // Invalidate this attempt: a slow load that finishes late must not start
+    // audio after we already reported the failure.
+    _playToken++;
 
     final reason = _shortErrorReason(error);
     _consecutiveFailures++;
@@ -1088,6 +1114,7 @@ class PlaybackController extends ChangeNotifier {
     _isLoadingTrack = false;
     _isCrossfadingTrack = false;
     _optimisticPlaying = null;
+    _loadInFlight = false;
     _playbackError = null;
     _consecutiveFailures = 0;
     _watchdogTimer?.cancel();
@@ -1100,6 +1127,11 @@ class PlaybackController extends ChangeNotifier {
 
   void _startWatchdog(int token, int trackIndex, PlaybackItem item) {
     _watchdogTimer?.cancel();
+    // A cold daemon resolve (yt-dlp) can take several seconds before the first
+    // audio byte arrives, so remote streams get a longer silence budget.
+    final isRemote = _isRemoteStreamUrl(_resolvePlaybackUrl(item));
+    final idleGraceTicks = isRemote ? 120 : 24; // 30s / 6s
+    final hardLimitTicks = isRemote ? 200 : 60; // 50s / 15s
     int ticks = 0;
     _watchdogTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) {
       ticks++;
@@ -1125,8 +1157,10 @@ class PlaybackController extends ChangeNotifier {
           timer.cancel();
           return;
         }
-        // Fail fast if player dropped to idle with zero progress after ~6s
-        if (ticks >= 24 &&
+        // Fail fast if player dropped to idle with zero progress, but never
+        // while a source load is still running.
+        if (!_loadInFlight &&
+            ticks >= idleGraceTicks &&
             p.processingState == ProcessingState.idle &&
             !p.playing &&
             p.position == Duration.zero) {
@@ -1140,8 +1174,8 @@ class PlaybackController extends ChangeNotifier {
           return;
         }
       }
-      // Hard upper bound (~15s) with no audio progress -> fail fast and auto-skip
-      if (ticks >= 60) {
+      // Hard upper bound with no audio progress -> fail fast and auto-skip
+      if (ticks >= hardLimitTicks) {
         timer.cancel();
         unawaited(_handlePlaybackFailure(
           token,
