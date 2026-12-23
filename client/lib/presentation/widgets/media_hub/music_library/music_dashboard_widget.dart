@@ -161,7 +161,11 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   List<MusicTrack> _results = [];
   List<SongModel> _phoneSongs = [];
   bool _isSearching = false;
+  String? _searchError;
   Timer? _debounceTimer;
+  // Answers arrive out of order when the user types fast. Only the newest
+  // query is allowed to write the results.
+  int _searchSeq = 0;
 
   String _currentTitle = '';
   String _currentArtist = '';
@@ -392,9 +396,11 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   void _onSearchChanged(String val) {
     _debounceTimer?.cancel();
     if (val.trim().isEmpty) {
+      _searchSeq++;
       setState(() {
         _results = [];
         _isSearching = false;
+        _searchError = null;
       });
       return;
     }
@@ -405,21 +411,26 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
 
   Future<void> _search(String q) async {
     if (q.isEmpty) return;
+    final seq = ++_searchSeq;
     setState(() {
       _isSearching = true;
+      _searchError = null;
     });
     try {
       final res = await ApiClient.instance.getDaemonSlow(
         '/api/v1/music/search?q=${Uri.encodeComponent(q)}',
       );
+      if (seq != _searchSeq) return; // a newer query already answered
       if (res is List && mounted) {
         final tracks = res
             .whereType<Map>()
             .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
             .toList();
+        MusicRepository.instance.rememberTracks(tracks);
         setState(() {
           _results = tracks;
           _isSearching = false;
+          _searchError = null;
         });
         if (tracks.isNotEmpty) {
           final top = tracks.first;
@@ -427,18 +438,28 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             PlaybackController.instance.precacheTrack(top.id);
           }
         }
-      } else if (mounted) {
+      } else if (mounted && seq == _searchSeq) {
         setState(() {
           _results = [];
           _isSearching = false;
+          _searchError = 'No results found';
         });
       }
     } catch (e) {
       debugPrint('Music search error: $e');
-      if (mounted) {
+      if (mounted && seq == _searchSeq) {
         setState(() {
+          _results = [];
           _isSearching = false;
+          _searchError = 'Search failed. Check your connection and try again.';
         });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Search failed: $e'),
+            backgroundColor: context.skin.red,
+            duration: const Duration(seconds: 4),
+          ),
+        );
       }
     }
   }
@@ -1223,7 +1244,9 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                         controller: _searchCtrl,
                         remoteResults: _results,
                         isSearching: _isSearching,
+                        searchError: _searchError,
                         onQueryChanged: _onSearchChanged,
+                        onRetrySearch: () => _search(_searchCtrl.text.trim()),
                         onClear: () {
                           _searchCtrl.clear();
                           _onSearchChanged('');

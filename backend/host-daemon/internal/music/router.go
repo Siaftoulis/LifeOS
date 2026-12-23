@@ -57,12 +57,17 @@ func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/music/smart/recommendations", HandleRecommendations)
 	mux.HandleFunc("GET /api/v1/music/recommendations", HandleRecommendations)
 
+	// Library metadata repair (re-runs the title/artist match on old rows)
+	mux.HandleFunc("GET /api/v1/music/maintenance/repair-metadata", HandleRepairMetadata)
+	mux.HandleFunc("POST /api/v1/music/maintenance/repair-metadata", HandleRepairMetadata)
+
 	// Lossless & Engine Settings
 	mux.HandleFunc("GET /api/v1/music/config", HandleGetConfig)
 	mux.HandleFunc("POST /api/v1/music/config", HandleSaveConfig)
 	mux.HandleFunc("POST /api/v1/music/config/test-slskd", HandleTestSlskd)
 
 	StartQueueWorker()
+	StartMetadataRepairWorker()
 }
 
 type Track struct {

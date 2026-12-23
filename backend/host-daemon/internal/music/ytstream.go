@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -60,9 +61,13 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		).Scan(&enrichedAlbum, &enrichedGenre, &enrichedYear, &enrichedCover)
 	}
 
+	// ?warm=1 only prepares the stream URL (used before playback starts), so
+	// the player does not wait for the Deezer/iTunes lookup.
+	skipEnrich := r.URL.Query().Get("warm") == "1"
+
 	// 2. Query Deezer/iTunes concurrent enrichment if tags are missing or cover is low-res
 	isLowResCover := enrichedCover == "" || strings.Contains(enrichedCover, "ytimg.com") || strings.Contains(enrichedCover, "hqdefault") || strings.Contains(enrichedCover, "mqdefault")
-	if (isLowResCover || enrichedGenre == "" || enrichedAlbum == "") && (title != "" || artist != "") {
+	if !skipEnrich && (isLowResCover || enrichedGenre == "" || enrichedAlbum == "") && (title != "" || artist != "") {
 		enrichCtx, cancel := context.WithTimeout(r.Context(), 3500*time.Millisecond)
 		meta := EnrichMetadata(enrichCtx, title, artist)
 		cancel()
@@ -181,6 +186,8 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
+	// 4. Serve live. proxyLiveAudio also keeps a copy of the same bytes on
+	// disk, so the next play of this track comes from disk with no lookup.
 	proxyLiveAudio(w, r, id, stream)
 }
 
@@ -377,6 +384,22 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 	contentType := resolveAudioContentType(firstChunk, current, resp.Header.Get("Content-Type"))
 	w.Header().Set("Content-Type", contentType)
 
+	// Keep one copy on disk from these same bytes. The track is fetched from
+	// YouTube once; later plays come from the copy.
+	var tee *streamTee
+	streamComplete := false
+	if r.Method != http.MethodHead && isStartOfStreamRequest(r) &&
+		startsAtByteZero(resp.StatusCode, resp.Header.Get("Content-Range")) {
+		tee = startStreamTee(videoID)
+	}
+	defer func() {
+		if streamComplete {
+			tee.commit(resp.ContentLength)
+			return
+		}
+		tee.abort()
+	}()
+
 	w.WriteHeader(resp.StatusCode)
 	if r.Method != http.MethodHead {
 		flusher, hasFlusher := w.(http.Flusher)
@@ -385,26 +408,30 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 			if _, wErr := w.Write(firstChunk); wErr != nil {
 				return
 			}
+			tee.write(firstChunk)
 			if hasFlusher {
 				flusher.Flush()
 				flushedFirst = true
 			}
 		}
 		if firstReadErr != nil {
+			streamComplete = firstReadErr == io.EOF
 			return
 		}
 		for {
 			n, rErr := resp.Body.Read(buf)
 			if n > 0 {
 				if _, wErr := w.Write(buf[:n]); wErr != nil {
-					break
+					return
 				}
+				tee.write(buf[:n])
 				if !flushedFirst && hasFlusher {
 					flusher.Flush()
 					flushedFirst = true
 				}
 			}
 			if rErr != nil {
+				streamComplete = rErr == io.EOF
 				break
 			}
 		}

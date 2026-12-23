@@ -81,8 +81,43 @@ func extractStderrSummary(raw string) string {
 	return strings.Join(excerpt, "; ")
 }
 
+// maxConcurrentYtDlp caps how many yt-dlp processes run at the same time.
+// Each run starts Python plus a JavaScript runtime and costs hundreds of MB.
+// Without a cap, one track change can start 4-5 runs at once and stall the
+// whole host, which also starves the HTTP handlers (search included).
+const maxConcurrentYtDlp = 2
+
+var ytDlpSlots = make(chan struct{}, maxConcurrentYtDlp)
+
+// acquireYtDlpSlot waits for a free slot or gives up when ctx is done.
+func acquireYtDlpSlot(ctx context.Context) error {
+	select {
+	case ytDlpSlots <- struct{}{}:
+		return nil
+	default:
+	}
+	select {
+	case ytDlpSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func releaseYtDlpSlot() {
+	select {
+	case <-ytDlpSlots:
+	default:
+	}
+}
+
 // ExecYtDlp executes yt-dlp with the given context and arguments, capturing stdout and stderr.
 func ExecYtDlp(ctx context.Context, op string, target string, args []string) ([]byte, error) {
+	if err := acquireYtDlpSlot(ctx); err != nil {
+		return nil, &YtDlpError{Operation: op, Target: target, Err: err}
+	}
+	defer releaseYtDlpSlot()
+
 	bin := resolveYtDlpPath()
 	cmd := commandRunner(ctx, bin, args...)
 

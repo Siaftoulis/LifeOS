@@ -230,10 +230,58 @@ class PlaybackController extends ChangeNotifier {
     try {
       if (ApiClient.hasInstance) {
         ApiClient.instance
-            .getDaemonSlow('/api/v1/music/resolve?id=${Uri.encodeComponent(trackId)}')
+            .getDaemonSlow(
+                '/api/v1/music/resolve?warm=1&id=${Uri.encodeComponent(trackId)}')
             .catchError((_) => null);
       }
     } catch (_) {}
+  }
+
+  /// Track ids the daemon already has a fresh stream URL for.
+  final Set<String> _warmedTrackIds = {};
+  final Map<String, Future<void>> _warmInFlight = {};
+
+  /// True for items that play from this device, not from the daemon.
+  bool _isDeviceLocalItem(PlaybackItem item) {
+    final url = item.url.trim();
+    if (url.startsWith('file://') || url.startsWith('content://')) return true;
+    if (url.length > 2 && url[1] == ':') return true;
+    if (!kIsWeb && url.startsWith('/') && !url.startsWith('/api/')) return true;
+    if (item.id.startsWith('local_') || item.id.startsWith('phone_')) return true;
+    final offline = MusicRepository.instance.offlineFilePath(item.id);
+    return offline != null && offline.isNotEmpty && !kIsWeb;
+  }
+
+  /// Asks the daemon to prepare the stream URL before the player opens it.
+  ///
+  /// A cold YouTube resolve takes 5-20 seconds and the daemon sends no audio
+  /// headers until it finishes, so the player gave up on the first try and
+  /// worked on the second (by then the resolve was cached). Waiting here makes
+  /// the first try work and keeps the player away from the slow part.
+  Future<void> _warmStreamForPlayback(PlaybackItem item) async {
+    if (kIsWeb || !ApiClient.hasInstance) return;
+    if (item.id.isEmpty || _isDeviceLocalItem(item)) return;
+    if (_warmedTrackIds.contains(item.id)) return;
+    final running = _warmInFlight[item.id];
+    if (running != null) {
+      await running;
+      return;
+    }
+    final future = () async {
+      try {
+        await ApiClient.instance
+            .getDaemonSlow(
+                '/api/v1/music/resolve?warm=1&id=${Uri.encodeComponent(item.id)}')
+            .timeout(const Duration(seconds: 30));
+        _warmedTrackIds.add(item.id);
+      } catch (e) {
+        debugPrint('Music stream warm-up note: $e');
+      } finally {
+        _warmInFlight.remove(item.id);
+      }
+    }();
+    _warmInFlight[item.id] = future;
+    await future;
   }
 
   /// Pre-caches upcoming items in the queue ahead of the current track.
@@ -464,7 +512,12 @@ class PlaybackController extends ChangeNotifier {
       }
     }
 
-    // Start the watchdog immediately to detect silent stalls and hung loads
+    // Prepare the daemon stream before the player asks for audio (see
+    // _warmStreamForPlayback). This is what makes the first play work.
+    await _warmStreamForPlayback(item);
+    if (token != _playToken) return;
+
+    // Start the watchdog to detect silent stalls and hung loads
     _startWatchdog(token, i, item);
 
     Object? lastError;
@@ -518,6 +571,8 @@ class PlaybackController extends ChangeNotifier {
 
     final reason = _shortErrorReason(error);
     _consecutiveFailures++;
+    // The cached stream URL may be stale: resolve it again on the next try.
+    _warmedTrackIds.remove(item.id);
 
     if (_userWantsPlay && _consecutiveFailures <= maxConsecutiveAutoSkips) {
       final nextIdx = computeNextIndex();
@@ -1125,8 +1180,8 @@ class PlaybackController extends ChangeNotifier {
           timer.cancel();
           return;
         }
-        // Fail fast if player dropped to idle with zero progress after ~6s
-        if (ticks >= 24 &&
+        // Fail fast if player dropped to idle with zero progress after ~12s
+        if (ticks >= 48 &&
             p.processingState == ProcessingState.idle &&
             !p.playing &&
             p.position == Duration.zero) {
@@ -1140,8 +1195,8 @@ class PlaybackController extends ChangeNotifier {
           return;
         }
       }
-      // Hard upper bound (~15s) with no audio progress -> fail fast and auto-skip
-      if (ticks >= 60) {
+      // Hard upper bound (~25s) with no audio progress -> fail fast and auto-skip
+      if (ticks >= 100) {
         timer.cancel();
         unawaited(_handlePlaybackFailure(
           token,

@@ -16,10 +16,12 @@ class PowerampSearchView extends StatefulWidget {
   final void Function(MusicTrack track) onPlayTrack;
   final List<MusicTrack>? remoteResults;
   final bool isSearching;
+  final String? searchError;
   final List<MusicTrack>? recommendedTracks;
   final List<MusicTrack>? dailyMixTracks;
   final void Function(MusicTrack track)? onDownloadTrack;
   final void Function(MusicTrack track)? onAddToPlaylist;
+  final VoidCallback? onRetrySearch;
 
   const PowerampSearchView({
     super.key,
@@ -30,10 +32,12 @@ class PowerampSearchView extends StatefulWidget {
     this.onPlayTrackList,
     this.remoteResults,
     this.isSearching = false,
+    this.searchError,
     this.recommendedTracks,
     this.dailyMixTracks,
     this.onDownloadTrack,
     this.onAddToPlaylist,
+    this.onRetrySearch,
   });
 
   final void Function(List<MusicTrack> tracks, int index)? onPlayTrackList;
@@ -287,6 +291,36 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                               'Searching YouTube Music Online...',
                               style: TextStyle(color: skin.textMuted, fontSize: 13),
                             ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ] else if (widget.searchError != null && (_selectedFilterIndex == 0 || _selectedFilterIndex == 1)) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.error_outline_rounded, color: skin.red, size: 36),
+                            const SizedBox(height: 8),
+                            Text(
+                              widget.searchError!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: skin.textMuted, fontSize: 13),
+                            ),
+                            if (widget.onRetrySearch != null) ...[
+                              const SizedBox(height: 12),
+                              ElevatedButton.icon(
+                                onPressed: widget.onRetrySearch,
+                                icon: const Icon(Icons.refresh_rounded, size: 16),
+                                label: const Text('Retry'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: skin.bg1,
+                                  foregroundColor: skin.fg,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),

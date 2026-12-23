@@ -241,6 +241,7 @@ func main() {
 		"/api/v1/music/ytstream/",
 		"/api/v1/music/resolve",
 		"/api/v1/music/lyrics",
+		"/api/v1/music/search",
 		"/api/v1/prayers/daily",
 		"/api/v1/prayers/categories",
 		"/api/v1/prayers/service",

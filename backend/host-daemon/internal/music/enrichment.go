@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // EnrichedMetadata holds canonical track tags and high-res cover art.
@@ -24,11 +25,27 @@ type EnrichedMetadata struct {
 	Genre       string `json:"genre"`
 	ISRC        string `json:"isrc"`
 	CoverArtURL string `json:"cover_art_url"`
+
+	// deezerMatched and itunesMatched say whether a database answer passed
+	// the title/artist check. A repair scan uses them to keep confirmed
+	// values only, without asking the databases a second time.
+	deezerMatched bool
+	itunesMatched bool
 }
 
 var enrichmentHTTPClient = &http.Client{
 	Timeout: 5 * time.Second,
 }
+
+// Metadata match limits. A public database answer is used only when its title
+// and artist are close to what the user asked for; otherwise the original
+// YouTube values stay and the wrong album, year or cover never reaches a track.
+const (
+	enrichCandidateLimit  = 5
+	enrichMinTitleScore   = 0.8
+	enrichMinArtistScore  = 0.5
+	matchStopWordMaxChars = 2
+)
 
 // CleanTitle removes video artifacts like "(Official Video)", "[4K]", "ft. X", etc.
 func CleanTitle(raw string) (cleaned string, extraArtist string) {
@@ -61,24 +78,133 @@ func CleanTitle(raw string) (cleaned string, extraArtist string) {
 	return strings.TrimSpace(s), strings.TrimSpace(extraArtist)
 }
 
+// splitArtistFromTitle moves an "Artist - Title" prefix out of the title and
+// removes it when the artist is already known, so the same name is not shown
+// twice and the public databases can be searched with the real title.
+func splitArtistFromTitle(title, artist string) (string, string) {
+	title = strings.TrimSpace(title)
+	artist = strings.TrimSpace(artist)
+	if title == "" {
+		return title, artist
+	}
+	if artist != "" {
+		if strings.HasPrefix(strings.ToLower(title), strings.ToLower(artist)+" - ") {
+			return strings.TrimSpace(title[len(artist)+3:]), artist
+		}
+		return title, artist
+	}
+	idx := strings.Index(title, " - ")
+	if idx <= 0 {
+		return title, artist
+	}
+	left := strings.TrimSpace(title[:idx])
+	right := strings.TrimSpace(title[idx+3:])
+	if left == "" || right == "" || len(title) > 160 {
+		return title, artist
+	}
+	return right, left
+}
+
+// matchWords turns a name into comparable words: lower case, letters and
+// digits only, short filler words dropped.
+func matchWords(s string) map[string]bool {
+	words := make(map[string]bool)
+	var b strings.Builder
+	flush := func() {
+		w := b.String()
+		b.Reset()
+		if len([]rune(w)) <= matchStopWordMaxChars {
+			return
+		}
+		switch w {
+		case "the", "and", "feat", "with", "official", "video", "audio", "lyrics":
+			return
+		}
+		words[w] = true
+	}
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			continue
+		}
+		flush()
+	}
+	flush()
+	return words
+}
+
+func sharedWords(want, got map[string]bool) int {
+	if len(want) > len(got) {
+		want, got = got, want
+	}
+	count := 0
+	for w := range want {
+		if got[w] {
+			count++
+		}
+	}
+	return count
+}
+
+// nameScore compares two names. 1.0 means one name contains the other, so
+// "Daft Punk - Get Lucky" matches "Get Lucky".
+func nameScore(want, got string) float64 {
+	wantWords := matchWords(want)
+	gotWords := matchWords(got)
+	if len(wantWords) == 0 || len(gotWords) == 0 {
+		return 0
+	}
+	smallest := len(wantWords)
+	if len(gotWords) < smallest {
+		smallest = len(gotWords)
+	}
+	shared := sharedWords(wantWords, gotWords)
+	if shared == 0 {
+		return 0
+	}
+	if shared == len(gotWords) || shared == len(wantWords) {
+		return 1
+	}
+	return float64(shared) / float64(smallest)
+}
+
+// metadataMatches reports whether a database answer is about the same song.
+// A song with a one-word title also needs a matching artist.
+func metadataMatches(wantTitle, wantArtist, gotTitle, gotArtist string) bool {
+	if nameScore(wantTitle, gotTitle) < enrichMinTitleScore {
+		return false
+	}
+	wantArtist = strings.TrimSpace(wantArtist)
+	if wantArtist == "" {
+		return true
+	}
+	gotArtist = strings.TrimSpace(gotArtist)
+	if gotArtist == "" {
+		return false
+	}
+	return nameScore(wantArtist, gotArtist) >= enrichMinArtistScore
+}
+
 // EnrichMetadata queries public Deezer and iTunes endpoints concurrently to acquire
 // canonical metadata, official album title, genre, year, ISRC, and ultra-high-res album art (>= 1400x1400).
+// An answer is kept only when it matches the requested song, so a wrong hit cannot
+// rename a track or attach a foreign cover.
 func EnrichMetadata(ctx context.Context, title, artist string) EnrichedMetadata {
 	cleanTitle, extraArtist := CleanTitle(title)
-	effectiveArtist := artist
-	if effectiveArtist == "" && extraArtist != "" {
-		effectiveArtist = extraArtist
+	if strings.TrimSpace(artist) == "" && extraArtist != "" {
+		artist = extraArtist
 	}
+	wantTitle, wantArtist := splitArtistFromTitle(cleanTitle, artist)
 
-	// Default metadata from inputs
+	// Default metadata from inputs. Year stays 0 when unknown instead of
+	// showing the current year on an old song.
 	meta := EnrichedMetadata{
-		Title:       cleanTitle,
-		Artist:      effectiveArtist,
-		AlbumArtist: effectiveArtist,
-		Year:        time.Now().Year(),
+		Title:       wantTitle,
+		Artist:      wantArtist,
+		AlbumArtist: wantArtist,
 	}
 
-	query := strings.TrimSpace(effectiveArtist + " " + cleanTitle)
+	query := strings.TrimSpace(wantArtist + " " + wantTitle)
 	if query == "" {
 		return meta
 	}
@@ -90,26 +216,28 @@ func EnrichMetadata(ctx context.Context, title, artist string) EnrichedMetadata 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		dMeta, err := queryDeezer(ctx, query)
-		if err == nil {
-			mu.Lock()
-			if dMeta.Title != "" {
-				meta.Title = dMeta.Title
-			}
-			if dMeta.Artist != "" {
-				meta.Artist = dMeta.Artist
-				meta.AlbumArtist = dMeta.Artist
-			}
-			if dMeta.Album != "" {
-				meta.Album = dMeta.Album
-			}
-			if dMeta.ISRC != "" {
-				meta.ISRC = dMeta.ISRC
-			}
-			if dMeta.CoverArtURL != "" && meta.CoverArtURL == "" {
-				meta.CoverArtURL = dMeta.CoverArtURL
-			}
-			mu.Unlock()
+		dMeta, err := queryDeezer(ctx, query, wantTitle, wantArtist)
+		if err != nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		meta.deezerMatched = true
+		if dMeta.Title != "" {
+			meta.Title = dMeta.Title
+		}
+		if dMeta.Artist != "" {
+			meta.Artist = dMeta.Artist
+			meta.AlbumArtist = dMeta.Artist
+		}
+		if dMeta.Album != "" {
+			meta.Album = dMeta.Album
+		}
+		if dMeta.ISRC != "" {
+			meta.ISRC = dMeta.ISRC
+		}
+		if dMeta.CoverArtURL != "" && meta.CoverArtURL == "" {
+			meta.CoverArtURL = dMeta.CoverArtURL
 		}
 	}()
 
@@ -117,26 +245,28 @@ func EnrichMetadata(ctx context.Context, title, artist string) EnrichedMetadata 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		itMeta, err := queryiTunes(ctx, query)
-		if err == nil {
-			mu.Lock()
-			if itMeta.Genre != "" {
-				meta.Genre = itMeta.Genre
-			}
-			if itMeta.Year > 0 {
-				meta.Year = itMeta.Year
-			}
-			if itMeta.TrackNumber > 0 {
-				meta.TrackNumber = itMeta.TrackNumber
-			}
-			if itMeta.CoverArtURL != "" {
-				// iTunes allows scaling up to 1400x1400
-				meta.CoverArtURL = itMeta.CoverArtURL
-			}
-			if meta.Album == "" && itMeta.Album != "" {
-				meta.Album = itMeta.Album
-			}
-			mu.Unlock()
+		itMeta, err := queryiTunes(ctx, query, wantTitle, wantArtist)
+		if err != nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		meta.itunesMatched = true
+		if itMeta.Genre != "" {
+			meta.Genre = itMeta.Genre
+		}
+		if itMeta.Year > 0 {
+			meta.Year = itMeta.Year
+		}
+		if itMeta.TrackNumber > 0 {
+			meta.TrackNumber = itMeta.TrackNumber
+		}
+		if itMeta.CoverArtURL != "" {
+			// iTunes allows scaling up to 1400x1400
+			meta.CoverArtURL = itMeta.CoverArtURL
+		}
+		if meta.Album == "" && itMeta.Album != "" {
+			meta.Album = itMeta.Album
 		}
 	}()
 
@@ -144,8 +274,8 @@ func EnrichMetadata(ctx context.Context, title, artist string) EnrichedMetadata 
 	return meta
 }
 
-func queryDeezer(ctx context.Context, query string) (EnrichedMetadata, error) {
-	reqURL := "https://api.deezer.com/search?q=" + url.QueryEscape(query)
+func queryDeezer(ctx context.Context, query, wantTitle, wantArtist string) (EnrichedMetadata, error) {
+	reqURL := fmt.Sprintf("https://api.deezer.com/search?limit=%d&q=%s", enrichCandidateLimit, url.QueryEscape(query))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return EnrichedMetadata{}, err
@@ -184,18 +314,23 @@ func queryDeezer(ctx context.Context, query string) (EnrichedMetadata, error) {
 		return EnrichedMetadata{}, fmt.Errorf("no deezer results")
 	}
 
-	top := res.Data[0]
-	return EnrichedMetadata{
-		Title:       top.Title,
-		Artist:      top.Artist.Name,
-		Album:       top.Album.Title,
-		ISRC:        top.ISRC,
-		CoverArtURL: top.Album.CoverXL,
-	}, nil
+	for _, top := range res.Data {
+		if !metadataMatches(wantTitle, wantArtist, top.Title, top.Artist.Name) {
+			continue
+		}
+		return EnrichedMetadata{
+			Title:       top.Title,
+			Artist:      top.Artist.Name,
+			Album:       top.Album.Title,
+			ISRC:        top.ISRC,
+			CoverArtURL: top.Album.CoverXL,
+		}, nil
+	}
+	return EnrichedMetadata{}, fmt.Errorf("no deezer result matched %q by %q", wantTitle, wantArtist)
 }
 
-func queryiTunes(ctx context.Context, query string) (EnrichedMetadata, error) {
-	reqURL := "https://itunes.apple.com/search?term=" + url.QueryEscape(query) + "&entity=song&limit=1"
+func queryiTunes(ctx context.Context, query, wantTitle, wantArtist string) (EnrichedMetadata, error) {
+	reqURL := fmt.Sprintf("https://itunes.apple.com/search?term=%s&entity=song&limit=%d", url.QueryEscape(query), enrichCandidateLimit)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return EnrichedMetadata{}, err
@@ -232,21 +367,25 @@ func queryiTunes(ctx context.Context, query string) (EnrichedMetadata, error) {
 		return EnrichedMetadata{}, fmt.Errorf("no itunes results")
 	}
 
-	top := res.Results[0]
-	// Scale to ultra high-res 1400x1400
-	hiResArt := strings.ReplaceAll(top.ArtworkUrl100, "100x100bb.jpg", "1400x1400bb.jpg")
-	year := 0
-	if len(top.ReleaseDate) >= 4 {
-		year, _ = strconv.Atoi(top.ReleaseDate[:4])
+	for _, top := range res.Results {
+		if !metadataMatches(wantTitle, wantArtist, top.TrackName, top.ArtistName) {
+			continue
+		}
+		// Scale to ultra high-res 1400x1400
+		hiResArt := strings.ReplaceAll(top.ArtworkUrl100, "100x100bb.jpg", "1400x1400bb.jpg")
+		year := 0
+		if len(top.ReleaseDate) >= 4 {
+			year, _ = strconv.Atoi(top.ReleaseDate[:4])
+		}
+		return EnrichedMetadata{
+			Title:       top.TrackName,
+			Artist:      top.ArtistName,
+			Album:       top.CollectionName,
+			Genre:       top.PrimaryGenre,
+			Year:        year,
+			TrackNumber: top.TrackNumber,
+			CoverArtURL: hiResArt,
+		}, nil
 	}
-
-	return EnrichedMetadata{
-		Title:       top.TrackName,
-		Artist:      top.ArtistName,
-		Album:       top.CollectionName,
-		Genre:       top.PrimaryGenre,
-		Year:        year,
-		TrackNumber: top.TrackNumber,
-		CoverArtURL: hiResArt,
-	}, nil
+	return EnrichedMetadata{}, fmt.Errorf("no itunes result matched %q by %q", wantTitle, wantArtist)
 }

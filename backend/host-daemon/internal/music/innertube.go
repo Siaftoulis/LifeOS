@@ -208,6 +208,7 @@ func parseCardShelf(card map[string]any) SearchResult {
 		track.Thumbnail = extractThumbnailFromObj(thumbObj, track.ID)
 	}
 
+	track.Title, track.Artist = normalizeSearchDisplay(track.Title, track.Artist)
 	return track
 }
 
@@ -319,6 +320,7 @@ func parseResponsiveListItem(renderer map[string]any) SearchResult {
 		track.Thumbnail = "https://i.ytimg.com/vi/" + track.ID + "/hqdefault.jpg"
 	}
 
+	track.Title, track.Artist = normalizeSearchDisplay(track.Title, track.Artist)
 	return track
 }
 
@@ -393,10 +395,42 @@ func looksLikeAlbum(s string) bool {
 	return false
 }
 
+// normalizeSearchDisplay removes video tags from a search title and drops an
+// artist prefix that repeats the artist column, so the list shows "Get Lucky"
+// and not "Daft Punk - Get Lucky (Official Video)".
+func normalizeSearchDisplay(title, artist string) (string, string) {
+	cleaned, feat := CleanTitle(title)
+	artist = cleanArtistToken(artist)
+	if artist == "" && feat != "" {
+		artist = cleanArtistToken(feat)
+	}
+	cleaned, splitArtist := splitArtistFromTitle(cleaned, artist)
+	if artist == "" && splitArtist != "" {
+		artist = splitArtist
+	}
+	return cleaned, artist
+}
+
+// cleanArtistToken drops channel artifacts ("- Topic", "VEVO") so a track
+// shows the artist name and not a YouTube channel name.
+func cleanArtistToken(t string) string {
+	t = strings.TrimSpace(t)
+	lower := strings.ToLower(t)
+	for _, suffix := range []string{" - topic", " - vevo", "vevo", " official artist channel"} {
+		if strings.HasSuffix(lower, suffix) {
+			t = strings.TrimSpace(t[:len(t)-len(suffix)])
+			lower = strings.ToLower(t)
+			break
+		}
+	}
+	t = strings.Trim(t, "•, ")
+	return strings.TrimSpace(t)
+}
+
 func joinArtistTokens(tokens []string) string {
 	var clean []string
 	for _, t := range tokens {
-		t = strings.TrimSpace(t)
+		t = cleanArtistToken(t)
 		if t == "" || t == "•" {
 			continue
 		}
