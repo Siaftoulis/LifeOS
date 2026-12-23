@@ -390,6 +390,22 @@
       "breaking": false,
       "summary": "Drop a stale, short or non-audio file from data/music_cache and resolve a live stream instead (64-byte audio sniff).",
       "artifacts": {}
+    },
+    {
+      "version": "2.0.4",
+      "tag": "v2.0.4",
+      "commit_sha": "f65e1c64b680966fe976cb88a9704492d84ad176",
+      "release_date": "2026-12-23",
+      "channel": "stable",
+      "build_number": 93,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Repair stored track metadata: re-run the title/artist match on old rows, replace unconfirmed Deezer/iTunes covers with the video's own thumbnail, and fill the stream cache from the live proxy bytes.",
+      "artifacts": {}
     }
   ]
 }
