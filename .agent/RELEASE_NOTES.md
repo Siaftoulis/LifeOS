@@ -1,3 +1,22 @@
+## LifeOS v2.1.0 (Build #94)
+
+### Features
+* **YouTube Music Artist & Album Browsing**: Enriched InnerTube search (`innertube.go`, `search.go`) with `artist_id`, `album_id`, `result_type`, and `subtitle`, and added dedicated endpoints (`innertube_browse.go`, `router.go`): `GET /api/v1/music/search/rich`, `GET /api/v1/music/artist` (with library fallback), and `GET /api/v1/music/album`.
+* **Persistent Artist & Album Pages**: Added `ArtistDetailPage` (hero artwork banner, subscribers, expandable bio, Play/Shuffle/Radio, Top Songs, Albums, Singles & EPs, Related Artists, and matching library tracks) and `AlbumDetailPage` (cover hero, clickable artist link, Play Album/Shuffle, numbered tracklist) inside `MusicDashboardWidget` so the mini player and bottom navigation stay continuously visible.
+* **Tappable Navigation Everywhere**: Artist and album links now open their dedicated pages from `TrackTile`, `ArtistsSliver`, `PowerampSearchView` (Top Result card plus Artists and Albums carousels), `MusicMiniPlayer`, `PowerampNowPlayingSheet` (desktop and mobile), and `PowerampTrackContextSheet` (Go to Artist / Go to Album).
+* **Spotify-Style Automix DJ Transitions**: Added `PlaybackTransitionMode` (`gapless`, `smooth`, and `automix`). `Automix DJ` blends tracks with a raised-cosine S-curve, smart outro overlap, and a non-destructive stepped DJ bass-swap on desktop `libmpv` decks (`NativeAudioDspEngine.composeFilterChain`) keyed per deck via `LifeOSJustAudioMediaKit`, keeping the user's custom 10-band EQ, preamp, tone, and reverb active on both decks without modifying saved settings.
+* **Quick DJ Blend on Manual Skip**: Wired `djTransitions` so skipping forward performs a 1.4s blend when the next track is already buffered on the standby deck, falling back to an instant switch otherwise.
+* **Automix Controls in Equalizer Tab**: Replaced the single crossfade switch with a 3-mode selector (`Gapless`, `Smooth`, `Automix DJ`), blend duration slider, and `Quick DJ Blend on Skip` toggle right alongside the EQ.
+* **Poweramp-Style Motion**: Added `PowerampStaggeredEntrance`, `PowerampPressScale`, directional `AnimatedSwitcher` track-change transitions, and a live `AUTOMIX` progress indicator in `MusicMiniPlayer`.
+* **Sub-Second InnerTube Radio**: `recommendations.go` now queries YouTube Music `/next` (`RDAMVM<id>`) first before falling back to `yt-dlp`, cutting radio queue latency from seconds to ~500ms.
+* **Background Stream Prefetching & Early Preload**: Added bounded background disk prefetching (`StartBackgroundStreamPrefetch`, max 2 concurrent transfers, atomic `.tee-*.part` to `.mp4` commit) via `/api/v1/music/resolve?warm=1&prefetch=1`. Moved standby deck preloading much earlier (8s or 25% of duration) and re-preloaded automatically after queue edits.
+
+### Bug Fixes
+* **Accurate Cache Status in Resolve API**: Fixed the hardcoded `"is_cached": true` in `ytstream.go` to report real disk usability (`disk_cached` and `stream_resolved`).
+* **Live YouTube Music Artist Parsing & Noise Filtering**: Handled `WEB_REMIX` artist pages that serve `Videos` and `Live performances` carousels and `musicDescriptionShelfRenderer` bios instead of a dedicated `Songs` shelf, filtered out full-album compilations and podcast episodes from rich search songs, and corrected unescaped base64 album filter `params`.
+
+---
+
 ## LifeOS v2.0.4 (Build #93)
 
 ### Features
