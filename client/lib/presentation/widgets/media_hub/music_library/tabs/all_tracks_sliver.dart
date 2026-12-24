@@ -6,6 +6,7 @@ import '../../../../../theme/app_skin_manager.dart';
 import '../components/heart_button.dart';
 import '../components/poweramp_track_context_sheet.dart';
 import '../components/music_cover_art.dart';
+import '../components/poweramp_motion.dart';
 import '../music_formatters.dart';
 import '../track_metadata_modal.dart';
 
@@ -79,26 +80,59 @@ class TrackTile extends StatelessWidget {
     final isWide = MediaQuery.of(context).size.width >= 720;
     final skin = context.skin;
 
-    return MouseRegion(
-      onEnter: (_) => PlaybackController.instance.precacheTrack(track.id),
-      child: ListTile(
-        leading: GestureDetector(
-          onTap: () => _showMetadata(context),
-        child: TrackThumbnail(url: track.thumbnail, size: 48),
-      ),
-      title: Text(
-        track.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-            color: skin.fg, fontWeight: FontWeight.w600),
-      ),
-      subtitle: Text(
-        '${track.artist}${track.album.isNotEmpty ? ' · ${track.album}' : ''}${track.duration > 0 ? ' · ${formatTrackDuration(track.duration)}' : ''}${isOfflineLocal ? ' · 📱 On device' : ''}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: skin.textMuted, fontSize: 13),
-      ),
+    return PowerampStaggeredEntrance(
+      index: index,
+      child: MouseRegion(
+        onEnter: (_) => PlaybackController.instance.precacheTrack(track.id),
+        child: ListTile(
+          leading: GestureDetector(
+            onTap: () => _showMetadata(context),
+            child: TrackThumbnail(url: track.thumbnail, size: 48),
+          ),
+          title: Text(
+            track.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                color: skin.fg, fontWeight: FontWeight.w600),
+          ),
+          subtitle: Row(
+            children: [
+              Flexible(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => MusicNavigation.openArtist(
+                    context,
+                    artistId: track.artistId,
+                    artistName: track.artist,
+                    thumbnailHint: track.thumbnail.isNotEmpty
+                        ? track.thumbnail
+                        : track.thumbnailUrl,
+                  ),
+                  child: Text(
+                    track.artist.isNotEmpty ? track.artist : 'Unknown Artist',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: skin.textMuted,
+                      fontSize: 13,
+                      decoration: TextDecoration.underline,
+                      decorationColor: skin.textMuted.withValues(alpha: 0.3),
+                    ),
+                  ),
+                ),
+              ),
+              if (track.album.isNotEmpty || track.duration > 0 || isOfflineLocal)
+                Flexible(
+                  child: Text(
+                    '${track.album.isNotEmpty ? ' · ${track.album}' : ''}${track.duration > 0 ? ' · ${formatTrackDuration(track.duration)}' : ''}${isOfflineLocal ? ' · 📱' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: skin.textMuted, fontSize: 13),
+                  ),
+                ),
+            ],
+          ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -221,15 +255,16 @@ class TrackTile extends StatelessWidget {
         }
         onPlay(currentList, index);
       },
-      onLongPress: () {
-        PowerampTrackContextSheet.show(
-          context,
-          track: track,
-          onDelete: () => onDeleteTrack(track),
-        );
-      },
+        onLongPress: () {
+          PowerampTrackContextSheet.show(
+            context,
+            track: track,
+            onDelete: () => onDeleteTrack(track),
+          );
+        },
+      ),
     ),
-  );
+    );
   }
 }
 

@@ -237,6 +237,27 @@ class AudioDspService {
     _applyToNative();
   }
 
+  /// Applies a transient per-deck DJ filter (layered with the user's EQ chain)
+  /// during Automix crossfades without changing any saved EQ settings.
+  void setDeckTransitionFilter(String? deckId, String filter) {
+    if (kIsWeb || deckId == null || deckId.isEmpty) return;
+    if (defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS) {
+      NativeAudioDspEngine.setPlayerTransitionFilter(deckId, filter);
+    }
+  }
+
+  /// Removes all transient DJ transition filters so every deck returns to pure user EQ.
+  void clearTransitionFilters() {
+    if (kIsWeb) return;
+    if (defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS) {
+      NativeAudioDspEngine.clearAllTransitionFilters();
+    }
+  }
+
   Future<void> _persist() async {
     try {
       final prefs = await SharedPreferences.getInstance();

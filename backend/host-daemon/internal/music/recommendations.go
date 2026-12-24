@@ -18,7 +18,9 @@ type RecommendedTrack struct {
 	ID               string  `json:"id"`
 	Title            string  `json:"title"`
 	Artist           string  `json:"artist"`
+	ArtistID         string  `json:"artist_id,omitempty"`
 	Album            string  `json:"album,omitempty"`
+	AlbumID          string  `json:"album_id,omitempty"`
 	Genre            string  `json:"genre,omitempty"`
 	Year             int     `json:"year,omitempty"`
 	Duration         float64 `json:"duration"`
@@ -82,7 +84,26 @@ func FetchYouTubeMusicRadioVibe(ctx context.Context, seedID, seedArtist, seedGen
 	}
 	recMu.RUnlock()
 
-	// 2. Query YouTube Music Algorithmic Radio via yt-dlp (pull 30 candidate tracks)
+	// 1b. Fast sub-second YouTube Music InnerTube /next radio (avoids yt-dlp subprocess latency)
+	if len(seedID) == 11 {
+		fastCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		fastTracks, fastErr := FetchInnerTubeRadio(fastCtx, seedID, limit+10)
+		cancel()
+		if fastErr == nil && len(fastTracks) >= 3 {
+			if len(fastTracks) > limit {
+				fastTracks = fastTracks[:limit]
+			}
+			recMu.Lock()
+			recCache[cacheKey] = recCacheEntry{
+				tracks:    fastTracks,
+				expiresAt: time.Now().Add(recCacheTTL),
+			}
+			recMu.Unlock()
+			return fastTracks, nil
+		}
+	}
+
+	// 2. Fallback: Query YouTube Music Algorithmic Radio via yt-dlp (pull 30 candidate tracks)
 	var targetURL string
 	if len(seedID) == 11 {
 		targetURL = fmt.Sprintf("https://music.youtube.com/watch?v=%s&list=RDAMVM%s", seedID, seedID)

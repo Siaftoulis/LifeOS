@@ -4,17 +4,22 @@ import '../../../../core/music_playback/playback_controller.dart';
 import '../../../../theme/app_skin_manager.dart';
 import 'components/download_quality_dialog.dart';
 import 'components/music_cover_art.dart';
+import 'components/poweramp_motion.dart';
 import 'components/poweramp_track_context_sheet.dart';
 import 'music_formatters.dart';
 import 'tabs/feed_home_sliver.dart';
 
-/// 1:1 Poweramp Search & Grouped Categories Screen matching Screenshots 2 & 3.
+/// 1:1 Poweramp Search & Grouped Categories Screen matching Screenshots 2 & 3,
+/// enhanced with YouTube Music Top Hit, Artists, and Albums navigation.
 class PowerampSearchView extends StatefulWidget {
   final TextEditingController controller;
   final ValueChanged<String> onQueryChanged;
   final VoidCallback onClear;
   final void Function(MusicTrack track) onPlayTrack;
   final List<MusicTrack>? remoteResults;
+  final List<ArtistSummary>? richArtists;
+  final List<AlbumSummary>? richAlbums;
+  final MusicTrack? richTopHit;
   final bool isSearching;
   final String? searchError;
   final List<MusicTrack>? recommendedTracks;
@@ -31,6 +36,9 @@ class PowerampSearchView extends StatefulWidget {
     required this.onPlayTrack,
     this.onPlayTrackList,
     this.remoteResults,
+    this.richArtists,
+    this.richAlbums,
+    this.richTopHit,
     this.isSearching = false,
     this.searchError,
     this.recommendedTracks,
@@ -267,12 +275,155 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
                   children: [
+                  // 0a. YouTube Music Top Hit card (artist / album / song)
+                  if ((_selectedFilterIndex == 0 || _selectedFilterIndex == 1) &&
+                      widget.richTopHit != null) ...[
+                    _buildSectionHeader('Top Result', skin),
+                    _buildTopHitCard(widget.richTopHit!, skin),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // 0b. YouTube Music Artists carousel
+                  if ((_selectedFilterIndex == 0 || _selectedFilterIndex == 3) &&
+                      widget.richArtists != null &&
+                      widget.richArtists!.isNotEmpty) ...[
+                    _buildSectionHeader('Artists', skin),
+                    SizedBox(
+                      height: 132,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: widget.richArtists!.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 14),
+                        itemBuilder: (context, i) {
+                          final a = widget.richArtists![i];
+                          return PowerampStaggeredEntrance(
+                            index: i,
+                            child: PowerampPressScale(
+                              onTap: () => MusicNavigation.openArtist(
+                                context,
+                                artistId: a.id,
+                                artistName: a.name,
+                                thumbnailHint: a.thumbnail,
+                              ),
+                              child: SizedBox(
+                                width: 86,
+                                child: Column(
+                                  children: [
+                                    ClipOval(
+                                      child: a.thumbnail.isNotEmpty
+                                          ? MusicCoverArt(
+                                              url: a.thumbnail,
+                                              size: 80,
+                                              borderRadius: 40,
+                                            )
+                                          : Container(
+                                              width: 80,
+                                              height: 80,
+                                              color: skin.bg2,
+                                              child: Icon(Icons.person_rounded,
+                                                  color: skin.aqua, size: 32),
+                                            ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      a.name,
+                                      maxLines: 2,
+                                      textAlign: TextAlign.center,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: skin.fg,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // 0c. YouTube Music Albums carousel
+                  if ((_selectedFilterIndex == 0 || _selectedFilterIndex == 2) &&
+                      widget.richAlbums != null &&
+                      widget.richAlbums!.isNotEmpty) ...[
+                    _buildSectionHeader('Albums & Releases', skin),
+                    SizedBox(
+                      height: 170,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: widget.richAlbums!.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 12),
+                        itemBuilder: (context, i) {
+                          final alb = widget.richAlbums![i];
+                          return PowerampStaggeredEntrance(
+                            index: i,
+                            child: PowerampPressScale(
+                              onTap: () => MusicNavigation.openAlbum(
+                                context,
+                                albumId: alb.id,
+                                albumTitle: alb.title,
+                                artistName: alb.artist,
+                                artistId: alb.artistId,
+                                thumbnailHint: alb.thumbnail,
+                              ),
+                              child: SizedBox(
+                                width: 118,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: MusicCoverArt(
+                                        url: alb.thumbnail,
+                                        size: 118,
+                                        borderRadius: 10,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      alb.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: skin.fg,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      [if (alb.artist.isNotEmpty) alb.artist, if (alb.year.isNotEmpty) alb.year].join(' · '),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          color: skin.textMuted, fontSize: 11),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
                   // 0. YouTube Music Online Section (shown when All or YouTube Music is selected)
                   if ((_selectedFilterIndex == 0 || _selectedFilterIndex == 1) &&
                       widget.remoteResults != null &&
                       widget.remoteResults!.isNotEmpty) ...[
-                    _buildSectionHeader('YouTube Music Online', skin),
-                    ...widget.remoteResults!.map((t) => _buildRemoteTrackTile(t, skin)),
+                    _buildSectionHeader('Songs', skin),
+                    ...widget.remoteResults!.asMap().entries.map(
+                          (entry) => PowerampStaggeredEntrance(
+                            index: entry.key,
+                            child: _buildRemoteTrackTile(entry.value, skin),
+                          ),
+                        ),
                     const SizedBox(height: 12),
                   ] else if (widget.isSearching && (_selectedFilterIndex == 0 || _selectedFilterIndex == 1)) ...[
                     Padding(
@@ -593,11 +744,25 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
             ),
             const SizedBox(width: 6),
             Expanded(
-              child: Text(
-                '${t.artist.isNotEmpty ? t.artist : "YouTube Music"}${t.duration > 0 ? " · ${formatTrackDuration(t.duration)}" : ""}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: skin.textMuted, fontSize: 11.5),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => MusicNavigation.openArtist(
+                  context,
+                  artistId: t.artistId,
+                  artistName: t.artist,
+                  thumbnailHint: t.thumbnail,
+                ),
+                child: Text(
+                  '${t.artist.isNotEmpty ? t.artist : "YouTube Music"}${t.duration > 0 ? " · ${formatTrackDuration(t.duration)}" : ""}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: skin.textMuted,
+                    fontSize: 11.5,
+                    decoration: TextDecoration.underline,
+                    decorationColor: skin.textMuted.withValues(alpha: 0.25),
+                  ),
+                ),
               ),
             ),
           ],
@@ -627,6 +792,116 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
         onLongPress: () {
           PowerampTrackContextSheet.show(context, track: t);
         },
+      ),
+    );
+  }
+
+  Widget _buildTopHitCard(MusicTrack hit, AppSkin skin) {
+    final isArtist = hit.resultType == 'artist';
+    final isAlbum = hit.resultType == 'album';
+    return PowerampPressScale(
+      onTap: () {
+        if (isArtist) {
+          MusicNavigation.openArtist(
+            context,
+            artistId: hit.artistId.isNotEmpty ? hit.artistId : hit.id,
+            artistName: hit.title,
+            thumbnailHint: hit.thumbnail,
+          );
+        } else if (isAlbum) {
+          MusicNavigation.openAlbum(
+            context,
+            albumId: hit.albumId.isNotEmpty ? hit.albumId : hit.id,
+            albumTitle: hit.title,
+            artistName: hit.artist,
+            artistId: hit.artistId,
+            thumbnailHint: hit.thumbnail,
+          );
+        } else {
+          widget.onPlayTrack(hit);
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              skin.accent.withValues(alpha: 0.16),
+              skin.bg1,
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: skin.accent.withValues(alpha: 0.25)),
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(isArtist ? 34 : 10),
+              child: MusicCoverArt(
+                url: hit.thumbnail,
+                size: 68,
+                borderRadius: isArtist ? 34 : 10,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: skin.accent.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      isArtist
+                          ? 'ARTIST'
+                          : isAlbum
+                              ? 'ALBUM'
+                              : 'TOP SONG',
+                      style: TextStyle(
+                        color: skin.accent,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    hit.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: skin.fg,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    hit.subtitle.isNotEmpty
+                        ? hit.subtitle
+                        : (hit.artist.isNotEmpty ? hit.artist : 'YouTube Music'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: skin.textMuted, fontSize: 12.5),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              isArtist || isAlbum
+                  ? Icons.chevron_right_rounded
+                  : Icons.play_circle_fill_rounded,
+              color: skin.accent,
+              size: isArtist || isAlbum ? 28 : 40,
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -65,7 +65,7 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
     );
 
     // Register with DSP engine for real-time EQ/Tone filter injection
-    NativeAudioDspEngine.registerPlayer(_player);
+    NativeAudioDspEngine.registerPlayer(_player, id: id);
 
     _streamSubscriptions = [
       _player.stream.duration.listen((duration) {
@@ -351,7 +351,7 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
   }
 
   Future<void> release() async {
-    NativeAudioDspEngine.unregisterPlayer(_player);
+    NativeAudioDspEngine.unregisterPlayer(_player, id: id);
     _mediaOpened = false;
     await _player.dispose();
     for (final sub in _streamSubscriptions) {

@@ -13,6 +13,7 @@ import 'lifeos_media_kit_player.dart';
 class LifeOSJustAudioMediaKit extends JustAudioPlatform {
   static final _logger = Logger('LifeOSJustAudioMediaKit');
   final _players = HashMap<String, LifeOSMediaKitPlayer>();
+  static String? lastCreatedPlayerId;
 
   static void ensureInitialized({
     bool linux = true,
@@ -44,6 +45,7 @@ class LifeOSJustAudioMediaKit extends JustAudioPlatform {
     _logger.fine('Instantiating LifeOSMediaKitPlayer ${request.id}');
     final player = LifeOSMediaKitPlayer(request.id);
     _players[request.id] = player;
+    lastCreatedPlayerId = request.id;
     await player.ready();
     return player;
   }

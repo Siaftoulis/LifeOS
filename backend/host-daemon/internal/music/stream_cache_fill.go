@@ -1,7 +1,10 @@
 package music
 
 import (
+	"context"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -245,4 +248,90 @@ func evictStreamCache(maxBytes int64) {
 			total -= f.size
 		}
 	}
+}
+
+var prefetchSem = make(chan struct{}, 2)
+
+// StartBackgroundStreamPrefetch warms the on-disk stream cache in the background
+// (at most 2 concurrent transfers) so upcoming queue tracks start with near-zero delay.
+func StartBackgroundStreamPrefetch(videoID string, stream StreamCacheItem) {
+	if !cacheFillEnabled() || videoID == "" || stream.URL == "" {
+		return
+	}
+	if len(videoID) > 30 || strings.ContainsAny(videoID, "/\\?%*:|\"<> ") {
+		return
+	}
+	finalPath := filepath.Join(getCacheDir(), videoID+".mp4")
+	if _, ok := cachedStreamFileUsable(finalPath); ok {
+		return
+	}
+
+	select {
+	case prefetchSem <- struct{}{}:
+	default:
+		// Both prefetch slots are already busy; skip without queuing unbounded work.
+		return
+	}
+
+	go func() {
+		defer func() { <-prefetchSem }()
+		tee := startStreamTee(videoID)
+		if tee == nil {
+			return
+		}
+		complete := false
+		var expected int64
+		defer func() {
+			if complete {
+				tee.commit(expected)
+			} else {
+				tee.abort()
+			}
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream.URL, nil)
+		if err != nil {
+			return
+		}
+		ua := stream.UserAgent
+		if ua == "" {
+			ua = defaultStreamUserAgent
+		}
+		req.Header.Set("User-Agent", ua)
+
+		resp, err := upstreamHTTPClient.Do(req)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			if isUpstreamRetryableStatus(resp.StatusCode) {
+				GlobalStreamCache.Delete(videoID)
+			}
+			return
+		}
+		if !startsAtByteZero(resp.StatusCode, resp.Header.Get("Content-Range")) {
+			return
+		}
+		expected = resp.ContentLength
+
+		buf := make([]byte, 32*1024)
+		for {
+			n, rErr := resp.Body.Read(buf)
+			if n > 0 {
+				tee.write(buf[:n])
+				if tee.failed {
+					return
+				}
+			}
+			if rErr != nil {
+				complete = rErr == io.EOF
+				return
+			}
+		}
+	}()
 }

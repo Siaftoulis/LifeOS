@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../../../../core/domain_repositories.dart';
 import '../../../../../theme/app_skin_manager.dart';
+import '../components/music_cover_art.dart';
+import '../components/poweramp_motion.dart';
 import 'all_tracks_sliver.dart';
 
 class ArtistsSliver extends StatelessWidget {
@@ -105,33 +107,50 @@ class ArtistsSliver extends StatelessWidget {
         (context, i) {
           final artist = artists[i];
           final tracks = artistGroups[artist]!;
-          return ListTile(
-            leading: CircleAvatar(
-              backgroundColor: skin.bg2,
-              child: Icon(Icons.person_rounded, color: skin.aqua),
+          final thumb = tracks.firstWhere(
+            (t) => t.thumbnail.isNotEmpty || t.thumbnailUrl.isNotEmpty,
+            orElse: () => tracks.first,
+          );
+          final thumbUrl = thumb.thumbnail.isNotEmpty ? thumb.thumbnail : thumb.thumbnailUrl;
+          return PowerampStaggeredEntrance(
+            index: i,
+            child: ListTile(
+              leading: ClipOval(
+                child: thumbUrl.isNotEmpty
+                    ? MusicCoverArt(url: thumbUrl, size: 46, borderRadius: 23)
+                    : CircleAvatar(
+                        radius: 23,
+                        backgroundColor: skin.bg2,
+                        child: Icon(Icons.person_rounded, color: skin.aqua),
+                      ),
+              ),
+              title: Text(
+                artist,
+                style: TextStyle(
+                    color: skin.fg,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15.5),
+              ),
+              subtitle: Text(
+                '${tracks.length} song${tracks.length > 1 ? 's' : ''} · Tap for artist page',
+                style: TextStyle(color: skin.textMuted, fontSize: 12.5),
+              ),
+              trailing: canPlay
+                  ? IconButton(
+                      icon: Icon(Icons.play_circle_fill_rounded,
+                          color: skin.accent, size: 34),
+                      tooltip: 'Play $artist',
+                      onPressed: () => onPlayTrackList(tracks, 0),
+                    )
+                  : Icon(Icons.phonelink_lock_rounded,
+                      color: skin.textMuted, size: 20),
+              onTap: () => MusicNavigation.openArtist(
+                context,
+                artistId: thumb.artistId,
+                artistName: artist,
+                thumbnailHint: thumbUrl,
+              ),
             ),
-            title: Text(
-              artist,
-              style: TextStyle(
-                  color: skin.fg,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 16),
-            ),
-            subtitle: Text(
-              '${tracks.length} song${tracks.length > 1 ? 's' : ''}',
-              style:
-                  TextStyle(color: skin.textMuted, fontSize: 13),
-            ),
-            trailing: canPlay
-                ? IconButton(
-                    icon: Icon(Icons.play_circle_fill_rounded,
-                        color: skin.accent, size: 34),
-                    tooltip: 'Play $artist',
-                    onPressed: () => onPlayTrackList(tracks, 0),
-                  )
-                : Icon(Icons.phonelink_lock_rounded,
-                    color: skin.textMuted, size: 20),
-            onTap: () => onSelectArtist(artist),
           );
         },
         childCount: artists.length,

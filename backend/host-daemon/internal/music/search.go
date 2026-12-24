@@ -13,13 +13,17 @@ import (
 const maxSongSeconds = 720
 
 type SearchResult struct {
-	ID        string  `json:"id"`
-	Title     string  `json:"title"`
-	Artist    string  `json:"artist"`
-	Album     string  `json:"album,omitempty"`
-	Duration  float64 `json:"duration"`
-	Thumbnail string  `json:"thumbnail"`
-	Views     string  `json:"views,omitempty"`
+	ID         string  `json:"id"`
+	Title      string  `json:"title"`
+	Artist     string  `json:"artist"`
+	ArtistID   string  `json:"artist_id,omitempty"`
+	Album      string  `json:"album,omitempty"`
+	AlbumID    string  `json:"album_id,omitempty"`
+	ResultType string  `json:"result_type,omitempty"` // song, video, artist, album, playlist
+	Subtitle   string  `json:"subtitle,omitempty"`
+	Duration   float64 `json:"duration"`
+	Thumbnail  string  `json:"thumbnail"`
+	Views      string  `json:"views,omitempty"`
 }
 
 type flatEntry struct {

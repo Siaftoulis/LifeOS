@@ -31,14 +31,20 @@ class PlaybackController extends ChangeNotifier {
   int _lookaheadWindow = 3;
   int get lookaheadWindow => _lookaheadWindow;
 
-  // DJ Crossfade and Gapless Transition settings
+  // DJ Crossfade, Automix, and Gapless Transition settings
   bool _crossfadeEnabled = true;
   bool get crossfadeEnabled => _crossfadeEnabled;
-  int _crossfadeDuration = 4; // seconds (0 = 0ms gapless, 2..12 = DJ mix)
+  PlaybackTransitionMode _transitionMode = PlaybackTransitionMode.automix;
+  PlaybackTransitionMode get transitionMode => _transitionMode;
+  int _crossfadeDuration = 5; // seconds (0 = 0ms gapless, 1..12 = crossfade / Automix)
   int get crossfadeDuration => _crossfadeDuration;
-  bool _djTransitions = true; // smooth DJ blend on manual skip
+  bool _djTransitions = true; // snappy DJ blend on manual skip when standby ready
   bool get djTransitions => _djTransitions;
   bool get isCrossfading => playbackEngine.isCrossfading;
+  double _crossfadeProgress = 0.0;
+  double get crossfadeProgress => _crossfadeProgress;
+  int _lastSkipDirection = 1; // 1 = next/forward, -1 = previous/back
+  int get lastSkipDirection => _lastSkipDirection;
 
   Future<void> _loadPreferences() async {
     try {
@@ -46,8 +52,16 @@ class PlaybackController extends ChangeNotifier {
       _infiniteRadio = prefs.getBool('music_infinite_radio') ?? true;
       _lookaheadWindow = prefs.getInt('music_lookahead_window') ?? 3;
       _crossfadeEnabled = prefs.getBool('music_crossfade_enabled') ?? true;
-      _crossfadeDuration = prefs.getInt('music_crossfade_duration') ?? 4;
+      _crossfadeDuration = prefs.getInt('music_crossfade_duration') ?? 5;
       _djTransitions = prefs.getBool('music_dj_transitions') ?? true;
+      final savedMode = prefs.getString('music_transition_mode');
+      if (savedMode == 'gapless') {
+        _transitionMode = PlaybackTransitionMode.gapless;
+      } else if (savedMode == 'smooth') {
+        _transitionMode = PlaybackTransitionMode.smooth;
+      } else {
+        _transitionMode = PlaybackTransitionMode.automix;
+      }
 
       // Restore last played track for cold start resume (e.g. from Android widget)
       final lastId = prefs.getString('music_last_track_id');
@@ -58,8 +72,10 @@ class PlaybackController extends ChangeNotifier {
           url: prefs.getString('music_last_track_url') ?? '',
           title: lastTitle,
           artist: prefs.getString('music_last_track_artist') ?? '',
+          artistId: prefs.getString('music_last_track_artist_id') ?? '',
           thumbnail: prefs.getString('music_last_track_thumbnail') ?? '',
           album: prefs.getString('music_last_track_album') ?? '',
+          albumId: prefs.getString('music_last_track_album_id') ?? '',
           genre: prefs.getString('music_last_track_genre') ?? '',
           filePath: prefs.getString('music_last_track_filepath') ?? '',
         );
@@ -92,10 +108,30 @@ class PlaybackController extends ChangeNotifier {
 
   void setCrossfadeEnabled(bool enabled) {
     _crossfadeEnabled = enabled;
+    if (!enabled) {
+      _transitionMode = PlaybackTransitionMode.gapless;
+    } else if (_transitionMode == PlaybackTransitionMode.gapless) {
+      _transitionMode = PlaybackTransitionMode.automix;
+    }
     notifyListeners();
-    SharedPreferences.getInstance()
-        .then((p) => p.setBool('music_crossfade_enabled', enabled))
-        .catchError((_) => false);
+    SharedPreferences.getInstance().then((p) {
+      p.setBool('music_crossfade_enabled', enabled);
+      p.setString('music_transition_mode', _transitionMode.name);
+    }).catchError((_) => null);
+  }
+
+  void setTransitionMode(PlaybackTransitionMode mode) {
+    _transitionMode = mode;
+    _crossfadeEnabled = mode != PlaybackTransitionMode.gapless;
+    if (mode != PlaybackTransitionMode.gapless && _crossfadeDuration <= 0) {
+      _crossfadeDuration = mode == PlaybackTransitionMode.automix ? 5 : 4;
+    }
+    notifyListeners();
+    SharedPreferences.getInstance().then((p) {
+      p.setString('music_transition_mode', mode.name);
+      p.setBool('music_crossfade_enabled', _crossfadeEnabled);
+      p.setInt('music_crossfade_duration', _crossfadeDuration);
+    }).catchError((_) => null);
   }
 
   void toggleCrossfade() {
@@ -207,7 +243,7 @@ class PlaybackController extends ChangeNotifier {
     return url;
   }
 
-  /// Eagerly pre-caches a single track on the server host daemon.
+  /// Eagerly pre-caches a single track on the server host daemon (URL + background disk prefetch).
   void precacheTrack(String trackId) {
     if (trackId.isEmpty || _precachedTrackIds.contains(trackId)) return;
     // Don't attempt to remote-precache local device items
@@ -231,14 +267,20 @@ class PlaybackController extends ChangeNotifier {
       if (ApiClient.hasInstance) {
         ApiClient.instance
             .getDaemonSlow(
-                '/api/v1/music/resolve?warm=1&id=${Uri.encodeComponent(trackId)}')
-            .catchError((_) => null);
+                '/api/v1/music/resolve?warm=1&prefetch=1&id=${Uri.encodeComponent(trackId)}')
+            .then((res) {
+          if (res is Map && res['disk_cached'] == true) {
+            _diskCachedTrackIds.add(trackId);
+          }
+          _warmedTrackIds.add(trackId);
+        }).catchError((_) => null);
       }
     } catch (_) {}
   }
 
-  /// Track ids the daemon already has a fresh stream URL for.
+  /// Track ids the daemon already has a fresh stream URL or disk cache copy for.
   final Set<String> _warmedTrackIds = {};
+  final Set<String> _diskCachedTrackIds = {};
   final Map<String, Future<void>> _warmInFlight = {};
 
   /// True for items that play from this device, not from the daemon.
@@ -253,15 +295,10 @@ class PlaybackController extends ChangeNotifier {
   }
 
   /// Asks the daemon to prepare the stream URL before the player opens it.
-  ///
-  /// A cold YouTube resolve takes 5-20 seconds and the daemon sends no audio
-  /// headers until it finishes, so the player gave up on the first try and
-  /// worked on the second (by then the resolve was cached). Waiting here makes
-  /// the first try work and keeps the player away from the slow part.
   Future<void> _warmStreamForPlayback(PlaybackItem item) async {
     if (kIsWeb || !ApiClient.hasInstance) return;
     if (item.id.isEmpty || _isDeviceLocalItem(item)) return;
-    if (_warmedTrackIds.contains(item.id)) return;
+    if (_diskCachedTrackIds.contains(item.id) || _warmedTrackIds.contains(item.id)) return;
     final running = _warmInFlight[item.id];
     if (running != null) {
       await running;
@@ -269,11 +306,14 @@ class PlaybackController extends ChangeNotifier {
     }
     final future = () async {
       try {
-        await ApiClient.instance
+        final res = await ApiClient.instance
             .getDaemonSlow(
                 '/api/v1/music/resolve?warm=1&id=${Uri.encodeComponent(item.id)}')
             .timeout(const Duration(seconds: 30));
         _warmedTrackIds.add(item.id);
+        if (res is Map && res['disk_cached'] == true) {
+          _diskCachedTrackIds.add(item.id);
+        }
       } catch (e) {
         debugPrint('Music stream warm-up note: $e');
       } finally {
@@ -295,6 +335,18 @@ class PlaybackController extends ChangeNotifier {
       if (targetIdx < q.length) {
         precacheTrack(q[targetIdx].id);
       }
+    }
+  }
+
+  void _triggerEarlyStandbyPreload() {
+    if (kIsWeb || _standbyPreloadAttempted) return;
+    final nextIdx = computeNextIndex();
+    if (nextIdx != null && nextIdx < _state.queue.length) {
+      _standbyPreloadAttempted = true;
+      final nextItem = _state.queue[nextIdx];
+      precacheTrack(nextItem.id);
+      final nextUrl = _resolvePlaybackUrl(nextItem);
+      unawaited(playbackEngine.preloadStandby(nextUrl));
     }
   }
 
@@ -323,9 +375,18 @@ class PlaybackController extends ChangeNotifier {
     });
     _positionSub = p.positionStream.listen((pos) {
       final dur = p.duration;
-      // Mid-song lookahead: when reaching half duration (or >= 20s for streams without duration)
-      if (!_hasPrecachedMidpoint && pos.inSeconds >= 20) {
-        if (dur == null || pos.inSeconds >= dur.inSeconds ~/ 2) {
+      // Early lookahead: warm upcoming tracks and standby deck quickly (at 8s or 25% duration)
+      if (!kIsWeb && !_standbyPreloadAttempted) {
+        final earlyByTime = pos.inSeconds >= 8;
+        final earlyByPct = dur != null && dur.inMilliseconds > 8000 && pos.inMilliseconds >= (dur.inMilliseconds * 0.25);
+        if (earlyByTime || earlyByPct) {
+          _triggerEarlyStandbyPreload();
+        }
+      }
+
+      // Mid-song lookahead: expand infinite radio before queue runs dry
+      if (!_hasPrecachedMidpoint && pos.inSeconds >= 12) {
+        if (dur == null || pos.inMilliseconds >= dur.inMilliseconds * 0.4) {
           _hasPrecachedMidpoint = true;
           precacheUpcoming();
           if (_infiniteRadio && _state.currentIndex >= _state.queue.length - (_lookaheadWindow + 1)) {
@@ -333,48 +394,44 @@ class PlaybackController extends ChangeNotifier {
           }
         }
       }
-      // 80% duration pre-fetch on host daemon
+
+      // Retry standby preload at 75% if earlier attempt hadn't landed
       if (!_hasPrecachedEightyPercent && dur != null && dur.inSeconds > 15) {
-        if (pos.inSeconds >= (dur.inSeconds * 0.8).toInt()) {
+        if (pos.inMilliseconds >= (dur.inMilliseconds * 0.75)) {
           _hasPrecachedEightyPercent = true;
           final nextIdx = computeNextIndex();
           if (nextIdx != null && nextIdx < _state.queue.length) {
-            precacheTrack(_state.queue[nextIdx].id);
-          }
-        }
-      }
-
-      // Standby player lookahead preload (~12-15s ahead of song end, or at 45s for streams without duration)
-      if (!kIsWeb && !_standbyPreloadAttempted) {
-        final shouldPreload = (dur != null && dur.inSeconds > 20 && pos.inSeconds >= (dur.inSeconds - _crossfadeDuration - 12).clamp(5, dur.inSeconds)) ||
-            (dur == null && pos.inSeconds >= 45);
-        if (shouldPreload) {
-          final nextIdx = computeNextIndex();
-          if (nextIdx != null && nextIdx < _state.queue.length) {
-            _standbyPreloadAttempted = true;
             final nextItem = _state.queue[nextIdx];
+            precacheTrack(nextItem.id);
             final nextUrl = _resolvePlaybackUrl(nextItem);
-            unawaited(playbackEngine.preloadStandby(nextUrl));
+            if (!kIsWeb && !playbackEngine.isStandbyReadyFor(nextUrl)) {
+              unawaited(playbackEngine.preloadStandby(nextUrl));
+            }
           }
         }
       }
 
-      // Pro DJ Crossfade auto-trigger at (Duration - CrossfadeDuration)
+      // Millisecond-precision Automix / Smooth crossfade auto-trigger
       if (!kIsWeb &&
           !_isCrossfadingTrack &&
           _crossfadeEnabled &&
+          _transitionMode != PlaybackTransitionMode.gapless &&
           _crossfadeDuration > 0 &&
           _state.repeat != PlaybackRepeat.one &&
           dur != null &&
-          dur.inSeconds > (_crossfadeDuration + 3)) {
-        final crossfadeTriggerSec = dur.inSeconds - _crossfadeDuration;
-        if (pos.inSeconds >= crossfadeTriggerSec) {
+          dur.inMilliseconds > ((_crossfadeDuration + 3) * 1000)) {
+        // Automix trims a bit of trailing silence by overlapping 0.8s earlier on standard songs
+        final extraTrimMs = (_transitionMode == PlaybackTransitionMode.automix && dur.inSeconds > 45) ? 800 : 0;
+        final blendMs = (_crossfadeDuration * 1000);
+        final remainingMs = dur.inMilliseconds - pos.inMilliseconds;
+        if (remainingMs <= (blendMs + extraTrimMs) && remainingMs > 200) {
           final nextIdx = computeNextIndex();
           if (nextIdx != null && nextIdx < _state.queue.length) {
             final nextUrl = _resolvePlaybackUrl(_state.queue[nextIdx]);
             if (playbackEngine.isStandbyReadyFor(nextUrl)) {
               _isCrossfadingTrack = true;
-              unawaited(_performCrossfadeTransition(nextIdx, Duration(seconds: _crossfadeDuration)));
+              _lastSkipDirection = 1;
+              unawaited(_performCrossfadeTransition(nextIdx, Duration(milliseconds: blendMs)));
             }
           }
         }
@@ -392,8 +449,15 @@ class PlaybackController extends ChangeNotifier {
     playbackEngine.onCrossfadeChanged = (active) {
       if (!active) {
         _isCrossfadingTrack = false;
+        _crossfadeProgress = 0.0;
       }
       notifyListeners();
+    };
+    playbackEngine.onCrossfadeProgress = (progress) {
+      if ((progress - _crossfadeProgress).abs() >= 0.03 || progress == 0.0 || progress >= 1.0) {
+        _crossfadeProgress = progress;
+        notifyListeners();
+      }
     };
     await playbackEngine.init();
     _bindPlayerStreams();
@@ -654,6 +718,9 @@ class PlaybackController extends ChangeNotifier {
       try {
         started = await playbackEngine.startCrossfade(
           duration: duration,
+          mode: duration.inMilliseconds <= 0
+              ? PlaybackTransitionMode.gapless
+              : _transitionMode,
           expectedUrl: nextUrl,
           onSwapped: () {
             if (transitionToken != _playToken) return;
@@ -738,8 +805,10 @@ class PlaybackController extends ChangeNotifier {
             url: streamUrl,
             title: r.title,
             artist: r.artist,
+            artistId: r.artistId,
             thumbnail: r.thumbnail.isNotEmpty ? r.thumbnail : r.thumbnailUrl,
             album: r.album,
+            albumId: r.albumId,
             genre: r.genre,
             year: r.year ?? 0,
             filePath: r.filePath,
@@ -981,8 +1050,8 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> next({bool userInitiated = true}) async {
     if (!isAvailable || _state.queue.isEmpty) return;
-    _isCrossfadingTrack = false;
-    playbackEngine.cancelCrossfade();
+    _lastSkipDirection = 1;
+    final wasPlaying = isPlaying;
     if (userInitiated) {
       _consecutiveFailures = 0;
       _playbackError = null;
@@ -991,6 +1060,8 @@ class PlaybackController extends ChangeNotifier {
     final target = computeNextIndex();
 
     if (target == null) {
+      _isCrossfadingTrack = false;
+      playbackEngine.cancelCrossfade();
       if (_infiniteRadio) {
         unawaited(_fetchAndAppendRadio().then((_) {
           if (_state.currentIndex < _state.queue.length - 1) {
@@ -1003,12 +1074,30 @@ class PlaybackController extends ChangeNotifier {
       return;
     }
 
-    // Manual skip is always instant with zero delay
+    // Crisp 1.4s DJ blend on manual skip when enabled and standby deck is already primed.
+    if (!kIsWeb &&
+        userInitiated &&
+        wasPlaying &&
+        _djTransitions &&
+        _transitionMode != PlaybackTransitionMode.gapless &&
+        target < _state.queue.length) {
+      final nextUrl = _resolvePlaybackUrl(_state.queue[target]);
+      if (playbackEngine.isStandbyReadyFor(nextUrl)) {
+        _isCrossfadingTrack = true;
+        await _performCrossfadeTransition(target, const Duration(milliseconds: 1400));
+        return;
+      }
+    }
+
+    _isCrossfadingTrack = false;
+    playbackEngine.cancelCrossfade();
+    // Instant switch when standby isn't primed or DJ skip blend is disabled
     await playAt(target);
   }
 
   Future<void> previous() async {
     if (!isAvailable || _state.queue.isEmpty) return;
+    _lastSkipDirection = -1;
     _isCrossfadingTrack = false;
     _consecutiveFailures = 0;
     _playbackError = null;
@@ -1035,6 +1124,7 @@ class PlaybackController extends ChangeNotifier {
   Future<void> _onTrackCompleted() async {
     if (!_userWantsPlay) return;
     if (_isCrossfadingTrack) return;
+    _lastSkipDirection = 1;
     _recordCurrentTrackTelemetry(skipped: false);
 
     final p = player;
@@ -1064,18 +1154,21 @@ class PlaybackController extends ChangeNotifier {
 
   void setRepeat(PlaybackRepeat mode) {
     _state = _state.copyWith(repeat: mode);
+    _standbyPreloadAttempted = false;
     notifyListeners();
     playbackEngine.setRepeatOne(mode == PlaybackRepeat.one);
   }
 
   void toggleShuffle() {
     _state = _state.copyWith(shuffle: !_state.shuffle);
+    _standbyPreloadAttempted = false;
     notifyListeners();
   }
 
   void setShuffle(bool enabled) {
     if (_state.shuffle == enabled) return;
     _state = _state.copyWith(shuffle: enabled);
+    _standbyPreloadAttempted = false;
     notifyListeners();
   }
 
@@ -1095,6 +1188,7 @@ class PlaybackController extends ChangeNotifier {
     } else {
       _state = _state.copyWith(queue: q);
     }
+    _standbyPreloadAttempted = false;
     notifyListeners();
   }
 
@@ -1107,12 +1201,18 @@ class PlaybackController extends ChangeNotifier {
       q.add(item);
     }
     _state = _state.copyWith(queue: q);
+    _standbyPreloadAttempted = false;
+    precacheTrack(item.id);
+    if (!kIsWeb && isPlaying) {
+      _triggerEarlyStandbyPreload();
+    }
     notifyListeners();
   }
 
   void addToQueue(PlaybackItem item) {
     final q = List<PlaybackItem>.of(_state.queue)..add(item);
     _state = _state.copyWith(queue: q);
+    precacheTrack(item.id);
     notifyListeners();
   }
 
@@ -1131,6 +1231,7 @@ class PlaybackController extends ChangeNotifier {
       newIdx = idx + 1;
     }
     _state = _state.copyWith(queue: q, currentIndex: newIdx);
+    _standbyPreloadAttempted = false;
     notifyListeners();
   }
 
