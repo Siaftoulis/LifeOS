@@ -422,6 +422,22 @@
       "breaking": false,
       "summary": "YouTube Music artist/album browsing and fast /next radio, persistent Artist/Album detail pages, Poweramp staggered motion, background stream prefetching, and Spotify-style Automix DJ transitions preserving custom 10-band EQ.",
       "artifacts": {}
+    },
+    {
+      "version": "2.1.1",
+      "tag": "v2.1.1",
+      "commit_sha": "b331f03735da88a2f63a346abfd3680232b35918",
+      "release_date": "2026-12-24",
+      "channel": "stable",
+      "build_number": 95,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Fix slow local and first-track playback hangs/auto-skips in LifeOSMediaKitPlayer, restrict eager play to remote streams, serve daemon music_tracks.file_path directly before YouTube resolve, defer competing precache calls while loading, and remove O(N^2) queue construction in offline and phone track lists.",
+      "artifacts": {}
     }
   ]
 }
