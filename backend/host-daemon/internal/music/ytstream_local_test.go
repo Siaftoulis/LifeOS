@@ -170,3 +170,66 @@ func TestHandleResolveFallsBackWhenLocalFileMissing(t *testing.T) {
 		t.Fatalf("expected local_library not true for missing file: %+v", body)
 	}
 }
+
+func TestHandleResolveCacheOnly(t *testing.T) {
+	cleanupDB, _ := setupLocalLibraryTestDB(t)
+	defer cleanupDB()
+
+	origResolve := resolveAudioStreamFn
+	defer func() { resolveAudioStreamFn = origResolve }()
+
+	var resolveCalls int32
+	resolveAudioStreamFn = func(ctx context.Context, videoID string) (StreamCacheItem, error) {
+		atomic.AddInt32(&resolveCalls, 1)
+		return StreamCacheItem{URL: "https://example.invalid/live", ExpiresAt: time.Now().Add(time.Hour)}, nil
+	}
+
+	// 1. Cold miss: must return disk_cached=false immediately with 0 resolve calls.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/music/resolve?cache_only=1&id=coldVid1234", nil)
+	rec := httptest.NewRecorder()
+	HandleResolveStreamURL(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	var miss map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &miss); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if miss["disk_cached"] != false || miss["local_library"] != false || miss["stream_resolved"] != false {
+		t.Fatalf("unexpected miss payload: %+v", miss)
+	}
+	if atomic.LoadInt32(&resolveCalls) != 0 {
+		t.Fatalf("cache_only miss must not invoke resolver, got %d calls", resolveCalls)
+	}
+
+	// 2. Warm disk cache hit: must return disk_cached=true and proxy URL with 0 resolve calls.
+	cacheDir := getCacheDir()
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		t.Fatalf("mkdir cacheDir failed: %v", err)
+	}
+	payload := make([]byte, streamCacheMinFileBytes+2048)
+	copy(payload[4:8], []byte("ftyp"))
+	if err := os.WriteFile(filepath.Join(cacheDir, "warmVid1234.mp4"), payload, 0644); err != nil {
+		t.Fatalf("write cache file failed: %v", err)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/music/resolve?cache_only=1&id=warmVid1234", nil)
+	rec2 := httptest.NewRecorder()
+	HandleResolveStreamURL(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec2.Code)
+	}
+	var hit map[string]any
+	if err := json.Unmarshal(rec2.Body.Bytes(), &hit); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if hit["disk_cached"] != true || hit["is_cached"] != true || hit["stream_resolved"] != true {
+		t.Fatalf("unexpected hit payload: %+v", hit)
+	}
+	if hit["url"] != "/api/v1/music/ytstream/stream?id=warmVid1234&proxy=true" {
+		t.Fatalf("unexpected hit url: %v", hit["url"])
+	}
+	if atomic.LoadInt32(&resolveCalls) != 0 {
+		t.Fatalf("cache_only hit must not invoke resolver, got %d calls", resolveCalls)
+	}
+}

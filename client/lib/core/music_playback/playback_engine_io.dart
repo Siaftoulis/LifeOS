@@ -110,11 +110,15 @@ class PlaybackEngine {
     onPlayerChanged?.call(_playerA!);
   }
 
-  Future<void> _loadSource(AudioPlayer p, String url) async {
+  Future<void> _loadSource(
+    AudioPlayer p,
+    String url, {
+    Map<String, String>? headers,
+  }) async {
     if (url.startsWith('content://')) {
       await p.setAudioSource(AudioSource.uri(Uri.parse(url)));
     } else if (url.startsWith('http://') || url.startsWith('https://')) {
-      await p.setUrl(url);
+      await p.setUrl(url, headers: headers);
     } else if (url.startsWith('file://')) {
       final filePath = Uri.parse(url).toFilePath();
       await p.setFilePath(filePath);
@@ -126,7 +130,7 @@ class PlaybackEngine {
       final resolved = (url.startsWith('/') && ApiClient.hasInstance)
           ? '${ApiClient.instance.daemonUrl}$url'
           : url;
-      await p.setUrl(resolved);
+      await p.setUrl(resolved, headers: headers);
     }
   }
 
@@ -137,6 +141,7 @@ class PlaybackEngine {
     String url, {
     bool autoPlay = false,
     Duration timeout = const Duration(seconds: 15),
+    Map<String, String>? headers,
   }) async {
     if (_playerA == null) await init();
     _cancelCrossfade(silenceStandby: true);
@@ -154,7 +159,7 @@ class PlaybackEngine {
     }
 
     try {
-      await _loadSource(p, url).timeout(timeout);
+      await _loadSource(p, url, headers: headers).timeout(timeout);
     } catch (e) {
       debugPrint('PlaybackEngine setUrl error: $e');
       unawaited(p.stop().catchError((_) {}));
@@ -174,6 +179,7 @@ class PlaybackEngine {
   Future<void> preloadStandby(
     String url, {
     Duration timeout = const Duration(seconds: 15),
+    Map<String, String>? headers,
   }) async {
     if (_playerA == null) await init();
     final sb = standbyPlayer;
@@ -183,7 +189,7 @@ class PlaybackEngine {
     _preloadedUrl = null;
     try {
       await sb.setVolume(0.0);
-      await _loadSource(sb, url).timeout(timeout);
+      await _loadSource(sb, url, headers: headers).timeout(timeout);
       if (gen == _preloadGen &&
           sb == standbyPlayer &&
           sb.audioSource != null &&

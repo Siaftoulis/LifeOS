@@ -139,6 +139,31 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Fast disk-cache check for hybrid clients: returns in ~1ms without invoking
+	// newpipe-bridge or yt-dlp so new songs can stream directly from the device.
+	cacheFilePath := filepath.Join(getCacheDir(), fmt.Sprintf("%s.mp4", id))
+	_, diskCached := cachedStreamFileUsable(cacheFilePath)
+	if r.URL.Query().Get("cache_only") == "1" {
+		if diskCached {
+			json.NewEncoder(w).Encode(map[string]any{
+				"url":             fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id),
+				"is_cached":       true,
+				"disk_cached":     true,
+				"local_library":   false,
+				"stream_resolved": true,
+			})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"url":             "",
+			"is_cached":       false,
+			"disk_cached":     false,
+			"local_library":   false,
+			"stream_resolved": false,
+		})
+		return
+	}
+
 	stream, err := resolveAudioStreamFn(r.Context(), id)
 	if err != nil {
 		log.Printf("music ytstream resolve %s error: %v", id, err)
@@ -187,8 +212,6 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cacheFilePath := filepath.Join(getCacheDir(), fmt.Sprintf("%s.mp4", id))
-	_, diskCached := cachedStreamFileUsable(cacheFilePath)
 	if !diskCached && r.URL.Query().Get("prefetch") == "1" {
 		StartBackgroundStreamPrefetch(id, stream)
 	}

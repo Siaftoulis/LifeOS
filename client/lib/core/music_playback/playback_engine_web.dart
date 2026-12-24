@@ -46,6 +46,7 @@ class PlaybackEngine {
     String url, {
     bool autoPlay = false,
     Duration timeout = const Duration(seconds: 15),
+    Map<String, String>? headers,
   }) async {
     if (_player == null) await init();
     final p = _player;
@@ -78,6 +79,7 @@ class PlaybackEngine {
   Future<void> preloadStandby(
     String url, {
     Duration timeout = const Duration(seconds: 15),
+    Map<String, String>? headers,
   }) async {
     // No-op on web to prevent dual HTML5 audio element lockups
   }

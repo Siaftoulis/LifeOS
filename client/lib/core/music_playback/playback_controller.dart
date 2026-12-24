@@ -5,6 +5,7 @@ import 'package:just_audio/just_audio.dart' show AudioPlayer, ProcessingState;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../api_client.dart';
 import '../domain_repositories.dart';
+import 'direct_youtube_stream_resolver.dart';
 import 'playback_engine.dart';
 import 'playback_models.dart';
 
@@ -284,15 +285,74 @@ class PlaybackController extends ChangeNotifier {
 
   final Set<String> _deferredPrecacheIds = {};
   final Set<String> _deferredPrefetchIds = {};
+  final Set<String> _directPendingServerCacheIds = {};
 
   void _flushDeferredPrecache() {
-    if (_isLoadingTrack || _deferredPrecacheIds.isEmpty) return;
+    if (_isLoadingTrack) return;
+    if (_directPendingServerCacheIds.isNotEmpty) {
+      final directIds = _directPendingServerCacheIds.toList();
+      _directPendingServerCacheIds.clear();
+      for (final id in directIds) {
+        // Tell the server to cache this new song in the background now that
+        // direct playback on the device has already started.
+        precacheTrack(id, prefetch: true);
+      }
+      // Also begin caching the next song in the queue right away.
+      precacheUpcoming();
+    }
+    if (_deferredPrecacheIds.isEmpty) return;
     final ids = _deferredPrecacheIds.take(3).toList();
     for (final id in ids) {
       final shouldPrefetch = _deferredPrefetchIds.remove(id);
       _deferredPrecacheIds.remove(id);
       precacheTrack(id, prefetch: shouldPrefetch);
     }
+  }
+
+  /// Fast (~10ms on LAN/Tailscale) server-side disk-cache check that never
+  /// invokes yt-dlp or newpipe-bridge. Returns the server stream URL if the
+  /// track is already stored locally or cached on disk, or `null` otherwise.
+  Future<({String url, String streamType})?> _checkServerDiskCache(String trackId) async {
+    if (kIsWeb || !ApiClient.hasInstance || trackId.isEmpty) return null;
+    if (_isDaemonLibraryLocal(trackId)) {
+      return (
+        url: '${ApiClient.instance.daemonUrl}/api/v1/music/stream/?id=${Uri.encodeComponent(trackId)}',
+        streamType: 'VAULT',
+      );
+    }
+    if (_diskCachedTrackIds.contains(trackId)) {
+      return (
+        url: '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(trackId)}&proxy=true',
+        streamType: 'CACHE',
+      );
+    }
+    try {
+      final res = await ApiClient.instance
+          .getDaemonSlow(
+              '/api/v1/music/resolve?cache_only=1&id=${Uri.encodeComponent(trackId)}')
+          .timeout(const Duration(milliseconds: 1200));
+      if (res is Map) {
+        final isLocal = res['local_library'] == true;
+        final isDiskCached = res['disk_cached'] == true;
+        if (isLocal || isDiskCached) {
+          _diskCachedTrackIds.add(trackId);
+          _warmedTrackIds.add(trackId);
+          final rawUrl = res['url']?.toString() ?? '';
+          final resolved = rawUrl.startsWith('/')
+              ? '${ApiClient.instance.daemonUrl}$rawUrl'
+              : (rawUrl.isNotEmpty
+                  ? rawUrl
+                  : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(trackId)}&proxy=true');
+          return (
+            url: resolved,
+            streamType: isLocal ? 'VAULT' : 'CACHE',
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('Server cache_only check note: $e');
+    }
+    return null;
   }
 
   /// Eagerly pre-caches a single track on the server host daemon.
@@ -427,9 +487,29 @@ class PlaybackController extends ChangeNotifier {
       _standbyPreloadAttempted = true;
       final nextItem = _state.queue[nextIdx];
       precacheTrack(nextItem.id, prefetch: true);
-      final nextUrl = _resolvePlaybackUrl(nextItem);
-      unawaited(playbackEngine.preloadStandby(nextUrl));
+      unawaited(_preloadStandbyHybrid(nextItem));
     }
+  }
+
+  Future<void> _preloadStandbyHybrid(PlaybackItem nextItem) async {
+    final fallbackUrl = _resolvePlaybackUrl(nextItem);
+    if (_isDeviceLocalItem(nextItem) || _isDaemonLibraryLocal(nextItem.id)) {
+      await playbackEngine.preloadStandby(fallbackUrl);
+      return;
+    }
+    final serverHit = await _checkServerDiskCache(nextItem.id);
+    if (serverHit != null) {
+      await playbackEngine.preloadStandby(serverHit.url);
+      return;
+    }
+    if (DirectYouTubeStreamResolver.isYouTubeVideoId(nextItem.id)) {
+      final direct = await DirectYouTubeStreamResolver.instance.resolve(nextItem.id);
+      if (direct != null) {
+        await playbackEngine.preloadStandby(direct.url, headers: direct.headers);
+        return;
+      }
+    }
+    await playbackEngine.preloadStandby(fallbackUrl);
   }
 
   void _bindPlayerStreams() {
@@ -489,9 +569,8 @@ class PlaybackController extends ChangeNotifier {
           if (nextIdx != null && nextIdx < _state.queue.length) {
             final nextItem = _state.queue[nextIdx];
             precacheTrack(nextItem.id, prefetch: true);
-            final nextUrl = _resolvePlaybackUrl(nextItem);
-            if (!kIsWeb && !playbackEngine.isStandbyReadyFor(nextUrl)) {
-              unawaited(playbackEngine.preloadStandby(nextUrl));
+            if (!kIsWeb && _readyStandbyUrlFor(nextItem) == null) {
+              unawaited(_preloadStandbyHybrid(nextItem));
             }
           }
         }
@@ -513,8 +592,7 @@ class PlaybackController extends ChangeNotifier {
         if (remainingMs <= (blendMs + extraTrimMs) && remainingMs > 200) {
           final nextIdx = computeNextIndex();
           if (nextIdx != null && nextIdx < _state.queue.length) {
-            final nextUrl = _resolvePlaybackUrl(_state.queue[nextIdx]);
-            if (playbackEngine.isStandbyReadyFor(nextUrl)) {
+            if (_readyStandbyUrlFor(_state.queue[nextIdx]) != null) {
               _isCrossfadingTrack = true;
               _lastSkipDirection = 1;
               unawaited(_performCrossfadeTransition(nextIdx, Duration(milliseconds: blendMs)));
@@ -660,35 +738,84 @@ class PlaybackController extends ChangeNotifier {
     notifyListeners();
 
     // Promote standby player immediately ONLY if confirmed ready (0ms transition!)
-    if (playbackEngine.isStandbyReadyFor(playUrl)) {
-      final swapped = await playbackEngine.switchToStandbyIfPreloaded(playUrl);
+    final standbyUrl = _readyStandbyUrlFor(item);
+    if (standbyUrl != null) {
+      final swapped = await playbackEngine.switchToStandbyIfPreloaded(standbyUrl);
       if (swapped && token == _playToken) {
+        final directCached = DirectYouTubeStreamResolver.instance.getCached(item.id);
+        final usedDirect = directCached != null && standbyUrl == directCached.url;
+        if (usedDirect) {
+          _activeStreamType = 'DIRECT';
+          _activeBitrate = directCached.bitrate;
+          _directPendingServerCacheIds.add(item.id);
+        }
         _isLoadingTrack = false;
         _optimisticPlaying = null;
         _playbackError = null;
         _consecutiveFailures = 0;
         _flushDeferredPrecache();
         notifyListeners();
-        _precacheNext(i);
-        _enrichTrackMetadata(item, i);
+        if (!usedDirect) {
+          _precacheNext(i);
+          _enrichTrackMetadata(item, i);
+        }
         return;
       }
     }
 
-    // Prepare the daemon stream before the player asks for audio (see
-    // _warmStreamForPlayback). This is what makes the first play work.
-    await _warmStreamForPlayback(item);
-    if (token != _playToken) return;
+    String targetUrl = playUrl;
+    Map<String, String>? targetHeaders;
+    bool usingDirectStream = false;
+
+    final isLocalOrOffline = _isDeviceLocalItem(item);
+    final isDaemonLocal = _isDaemonLibraryLocal(item.id);
+    if (!kIsWeb && !isLocalOrOffline && !isDaemonLocal) {
+      // 1. Check in <10ms if the server already has this track on disk (vault or cache).
+      final serverHit = await _checkServerDiskCache(item.id);
+      if (token != _playToken) return;
+      if (serverHit != null) {
+        targetUrl = serverHit.url;
+        _activeStreamType = serverHit.streamType;
+        _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
+        notifyListeners();
+      } else if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
+        // 2. Song is new to the server: stream directly from YouTube on this device
+        //    using the device's own IP (~0.5-1.2s), and cache to server once playing.
+        final direct = await DirectYouTubeStreamResolver.instance.resolve(item.id);
+        if (token != _playToken) return;
+        if (direct != null) {
+          targetUrl = direct.url;
+          targetHeaders = direct.headers;
+          usingDirectStream = true;
+          _activeStreamType = 'DIRECT';
+          _activeBitrate = direct.bitrate;
+          _directPendingServerCacheIds.add(item.id);
+          notifyListeners();
+        } else {
+          // 3. Direct extraction unavailable (e.g. bot check / cipher): fall back to server proxy.
+          await _warmStreamForPlayback(item);
+          if (token != _playToken) return;
+        }
+      } else {
+        await _warmStreamForPlayback(item);
+        if (token != _playToken) return;
+      }
+    }
 
     // Start the watchdog to detect silent stalls and hung loads
     _startWatchdog(token, i, item);
 
     Object? lastError;
-    final maxAttempts = _isRemoteStreamUrl(playUrl) ? 2 : 1;
+    final maxAttempts = _isRemoteStreamUrl(targetUrl) ? 2 : 1;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         await playbackEngine
-            .setUrl(playUrl, autoPlay: _userWantsPlay, timeout: loadTimeout)
+            .setUrl(
+              targetUrl,
+              autoPlay: _userWantsPlay,
+              timeout: loadTimeout,
+              headers: targetHeaders,
+            )
             .timeout(loadTimeout);
         if (token != _playToken) return;
 
@@ -706,7 +833,7 @@ class PlaybackController extends ChangeNotifier {
           _pendingResumeTrackId = null;
           _pendingResumePositionMs = 0;
         }
-        if (_userWantsPlay) {
+        if (_userWantsPlay && !usingDirectStream) {
           _precacheNext(i);
           _enrichTrackMetadata(item, i);
         }
@@ -716,8 +843,21 @@ class PlaybackController extends ChangeNotifier {
         debugPrint('Music playback setUrl attempt ${attempt + 1}/$maxAttempts failed: $e');
         if (token != _playToken || !_userWantsPlay) return;
         if (attempt + 1 < maxAttempts) {
-          await Future.delayed(const Duration(milliseconds: 400));
-          if (token != _playToken || !_userWantsPlay) return;
+          if (usingDirectStream) {
+            // Direct stream failed (e.g. 403/network): evict and fall back cleanly to server proxy.
+            DirectYouTubeStreamResolver.instance.evict(item.id);
+            _directPendingServerCacheIds.remove(item.id);
+            usingDirectStream = false;
+            targetHeaders = null;
+            targetUrl = playUrl;
+            _activeStreamType = 'OPUS';
+            notifyListeners();
+            await _warmStreamForPlayback(item);
+            if (token != _playToken || !_userWantsPlay) return;
+          } else {
+            await Future.delayed(const Duration(milliseconds: 400));
+            if (token != _playToken || !_userWantsPlay) return;
+          }
         }
       }
     }
@@ -725,6 +865,18 @@ class PlaybackController extends ChangeNotifier {
     if (lastError != null && token == _playToken) {
       await _handlePlaybackFailure(token, i, item, lastError);
     }
+  }
+
+  /// Returns whichever URL (server proxy/vault or cached direct YouTube stream)
+  /// is currently confirmed ready on the standby deck, or `null`.
+  String? _readyStandbyUrlFor(PlaybackItem item) {
+    final proxyUrl = _resolvePlaybackUrl(item);
+    if (playbackEngine.isStandbyReadyFor(proxyUrl)) return proxyUrl;
+    final directUrl = DirectYouTubeStreamResolver.instance.getCached(item.id)?.url;
+    if (directUrl != null && playbackEngine.isStandbyReadyFor(directUrl)) {
+      return directUrl;
+    }
+    return null;
   }
 
   Future<void> _handlePlaybackFailure(
@@ -749,6 +901,8 @@ class PlaybackController extends ChangeNotifier {
     _consecutiveFailures++;
     // The cached stream URL may be stale: resolve it again on the next try.
     _warmedTrackIds.remove(item.id);
+    _directPendingServerCacheIds.remove(item.id);
+    DirectYouTubeStreamResolver.instance.evict(item.id);
 
     if (_userWantsPlay && _consecutiveFailures <= maxConsecutiveAutoSkips) {
       final nextIdx = computeNextIndex();
@@ -826,8 +980,10 @@ class PlaybackController extends ChangeNotifier {
     final nextItem = _state.queue[nextIdx];
     _recordCurrentTrackTelemetry(skipped: false);
 
-    final nextUrl = _resolvePlaybackUrl(nextItem);
-    if (playbackEngine.isStandbyReadyFor(nextUrl)) {
+    final nextUrl = _readyStandbyUrlFor(nextItem);
+    if (nextUrl != null) {
+      final directCached = DirectYouTubeStreamResolver.instance.getCached(nextItem.id);
+      final usedDirect = directCached != null && nextUrl == directCached.url;
       bool started = false;
       try {
         started = await playbackEngine.startCrossfade(
@@ -846,8 +1002,15 @@ class PlaybackController extends ChangeNotifier {
             _isCrossfadingTrack = false;
             _playbackError = null;
             _consecutiveFailures = 0;
+            if (usedDirect) {
+              _activeStreamType = 'DIRECT';
+              _activeBitrate = directCached.bitrate;
+              precacheTrack(nextItem.id, prefetch: true);
+            }
             _precacheNext(nextIdx);
-            _enrichTrackMetadata(nextItem, nextIdx);
+            if (!usedDirect) {
+              _enrichTrackMetadata(nextItem, nextIdx);
+            }
             notifyListeners();
           },
         );
@@ -1203,8 +1366,7 @@ class PlaybackController extends ChangeNotifier {
         _djTransitions &&
         _transitionMode != PlaybackTransitionMode.gapless &&
         target < _state.queue.length) {
-      final nextUrl = _resolvePlaybackUrl(_state.queue[target]);
-      if (playbackEngine.isStandbyReadyFor(nextUrl)) {
+      if (_readyStandbyUrlFor(_state.queue[target]) != null) {
         _isCrossfadingTrack = true;
         await _performCrossfadeTransition(target, const Duration(milliseconds: 1400));
         return;
@@ -1262,8 +1424,7 @@ class PlaybackController extends ChangeNotifier {
 
     final target = computeNextIndex();
     if (target != null && target < _state.queue.length) {
-      final nextUrl = _resolvePlaybackUrl(_state.queue[target]);
-      if (playbackEngine.isStandbyReadyFor(nextUrl)) {
+      if (_readyStandbyUrlFor(_state.queue[target]) != null) {
         // Standby player is confirmed ready: 0ms gapless transition!
         await _performCrossfadeTransition(target, Duration.zero);
         return;

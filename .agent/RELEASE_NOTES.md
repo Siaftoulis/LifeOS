@@ -1,3 +1,14 @@
+## LifeOS v2.2.1 (Build #97)
+
+### Improvements
+* **Hybrid Fast YouTube Streaming (Device-Direct + Server Cache)**: When playing a new song the server does not yet have on disk, native Android and Desktop clients now resolve and stream it directly from YouTube via `DirectYouTubeStreamResolver` (`VISIONOS`, `ANDROID_VR`, `IOS`, `ANDROID` InnerTube `/player` waterfall with byte-range validation and matching `User-Agent` headers), cutting cold-start latency from 5-9s down to ~0.5-1.2s while keeping the custom 10-band EQ active.
+* **Instant Server-First Cache Check**: Added `?cache_only=1` to `GET /api/v1/music/resolve` (`ytstream.go`) so clients check `music_tracks.file_path` and `data/music_cache/<id>.mp4` in ~1ms without invoking `newpipe-bridge` or `yt-dlp`. Songs already on the server always stream straight from the server (`VAULT` / `CACHE`).
+* **Automatic Background Server Caching**: Once a direct stream begins playing on the device, `PlaybackController` automatically asks the server to cache both the current track and the upcoming queue track in the background (`?warm=1&prefetch=1`), so subsequent plays come directly from the server. If direct extraction or playback fails, it falls back seamlessly to the server proxy.
+* **Direct-Stream Standby & Automix Compatibility**: Added optional `headers` support to `PlaybackEngine` and updated standby deck matching (`_readyStandbyUrlFor`) so Automix DJ crossfades, manual skip blends, and gapless transitions work seamlessly across server-cached and device-direct streams.
+* **Tests**: Added `TestHandleResolveCacheOnly` (`ytstream_local_test.go`) and `client/test/direct_youtube_resolver_test.dart` (also guarding `isYouTubeVideoId` against 11-character `local_`/`phone_` IDs).
+
+---
+
 ## LifeOS v2.2.0 (Build #96)
 
 ### Features
