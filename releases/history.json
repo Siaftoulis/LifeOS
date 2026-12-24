@@ -438,6 +438,22 @@
       "breaking": false,
       "summary": "Fix slow local and first-track playback hangs/auto-skips in LifeOSMediaKitPlayer, restrict eager play to remote streams, serve daemon music_tracks.file_path directly before YouTube resolve, defer competing precache calls while loading, and remove O(N^2) queue construction in offline and phone track lists.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.0",
+      "tag": "v2.2.0",
+      "commit_sha": "ba7f6562a810bb9ec4b5cb107ac02535ecf75716",
+      "release_date": "2026-12-24",
+      "channel": "stable",
+      "build_number": 96,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Full YouTube Music artist profiles (monthly audience, total views, videos, live performances, playlists, featured on, quick-jump chips, expandable Top Songs, About card), playlist browse support, Android foreground MediaPlaybackService, stale intent clearing, and playback position resume.",
+      "artifacts": {}
     }
   ]
 }
