@@ -295,6 +295,65 @@ func TestParseArtistAndAlbumBrowseResponses(t *testing.T) {
 	if album.TrackCount != 1 || album.Tracks[0].Album != "Debut LP" || album.Tracks[0].AlbumID != "MPREb_debut" {
 		t.Fatalf("unexpected album tracks: %+v", album.Tracks)
 	}
+
+	// Verify Videos carousel + musicDescriptionShelfRenderer fallback (matches live WEB_REMIX responses)
+	fallbackArtistRoot := map[string]any{
+		"header": map[string]any{
+			"musicImmersiveHeaderRenderer": map[string]any{
+				"title": map[string]any{"runs": []any{map[string]any{"text": "Fallback Artist"}}},
+			},
+		},
+		"contents": map[string]any{
+			"singleColumnBrowseResultsRenderer": map[string]any{
+				"tabs": []any{
+					map[string]any{
+						"tabRenderer": map[string]any{
+							"content": map[string]any{
+								"sectionListRenderer": map[string]any{
+									"contents": []any{
+										map[string]any{
+											"musicCarouselShelfRenderer": map[string]any{
+												"header": map[string]any{
+													"musicCarouselShelfBasicHeaderRenderer": map[string]any{
+														"title": map[string]any{"runs": []any{map[string]any{"text": "Videos"}}},
+													},
+												},
+												"contents": []any{
+													map[string]any{
+														"musicTwoRowItemRenderer": map[string]any{
+															"title": map[string]any{"runs": []any{map[string]any{"text": "Live Hit"}}},
+															"navigationEndpoint": map[string]any{
+																"watchEndpoint": map[string]any{"videoId": "vid98765432"},
+															},
+														},
+													},
+												},
+											},
+										},
+										map[string]any{
+											"musicDescriptionShelfRenderer": map[string]any{
+												"description": map[string]any{"runs": []any{map[string]any{"text": "Shelf bio text"}}},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	fb := parseArtistBrowseResponse("UC_fb", fallbackArtistRoot)
+	if fb.Description != "Shelf bio text" {
+		t.Fatalf("expected shelf bio text, got %q", fb.Description)
+	}
+	if len(fb.TopSongs) != 1 || fb.TopSongs[0].ID != "vid98765432" {
+		t.Fatalf("expected Videos carousel fallback song, got %+v", fb.TopSongs)
+	}
+	if !isCompilationJunk("Daft Punk Greatest Hits Full Album 2022", "daft punk") {
+		t.Fatalf("expected full album compilation to be filtered")
+	}
 }
 
 func TestStartBackgroundStreamPrefetch(t *testing.T) {

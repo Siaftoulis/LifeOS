@@ -115,7 +115,7 @@ func innerTubePost(ctx context.Context, endpoint string, body map[string]any) (m
 		"context": map[string]any{
 			"client": map[string]any{
 				"clientName":    "WEB_REMIX",
-				"clientVersion": "1.20250101.01.00",
+				"clientVersion": "1.20260201.01.00",
 				"hl":            "en",
 				"gl":            "US",
 			},
@@ -177,10 +177,57 @@ func SearchInnerTubeRich(ctx context.Context, query string) (RichSearchResponse,
 	if err != nil {
 		return out, err
 	}
-	return parseInnerTubeRichSearch(root), nil
+	return parseInnerTubeRichSearch(root, query), nil
 }
 
-func parseInnerTubeRichSearch(root map[string]any) RichSearchResponse {
+func isCompilationJunk(title, query string) bool {
+	lt := strings.ToLower(title)
+	lq := strings.ToLower(query)
+	for _, kw := range []string{"full album", "greatest hits", "best songs", "playlist", "1 hour", "2 hours", "nonstop", "podcast", "rumour", "episode"} {
+		if strings.Contains(lt, kw) && !strings.Contains(lq, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// searchAlbumsForArtist fetches albums using YouTube Music's Albums search filter
+// when the artist browse payload omits the Albums carousel (common in some regions).
+func searchAlbumsForArtist(ctx context.Context, artistName string) []AlbumItem {
+	artistName = strings.TrimSpace(artistName)
+	if artistName == "" {
+		return nil
+	}
+	root, err := innerTubePost(ctx, "search", map[string]any{
+		"query":  artistName,
+		"params": "EgWKAQIYAWoKEAMQBBAJEAoQBQ==",
+	})
+	if err != nil {
+		return nil
+	}
+	rich := parseInnerTubeRichSearch(root, artistName)
+	// Filter to albums that plausibly match the artist (or keep all if sparse).
+	lowerArtist := strings.ToLower(artistName)
+	var matched []AlbumItem
+	for _, a := range rich.Albums {
+		if a.ID == "" {
+			continue
+		}
+		if a.Artist == "" || strings.Contains(strings.ToLower(a.Artist), lowerArtist) || strings.Contains(lowerArtist, strings.ToLower(a.Artist)) {
+			matched = append(matched, a)
+		}
+	}
+	if len(matched) > 12 {
+		matched = matched[:12]
+	}
+	return matched
+}
+
+func parseInnerTubeRichSearch(root map[string]any, queries ...string) RichSearchResponse {
+	query := ""
+	if len(queries) > 0 {
+		query = queries[0]
+	}
 	out := RichSearchResponse{
 		Tracks:  []SearchResult{},
 		Artists: []ArtistItem{},
@@ -225,9 +272,27 @@ func parseInnerTubeRichSearch(root map[string]any) RichSearchResponse {
 						})
 					}
 				default:
-					if isPlayableSearchResult(hit) && !seenTracks[hit.ID] {
+					if isPlayableSearchResult(hit) && !isCompilationJunk(hit.Title, query) && !seenTracks[hit.ID] {
 						seenTracks[hit.ID] = true
 						out.Tracks = append(out.Tracks, hit)
+					}
+				}
+			}
+			// Some YouTube Music layouts nest related songs directly inside musicCardShelfRenderer.contents.
+			if nested, ok := card["contents"].([]any); ok {
+				for _, itm := range nested {
+					itmMap, ok := itm.(map[string]any)
+					if !ok {
+						continue
+					}
+					renderer, ok := itmMap["musicResponsiveListItemRenderer"].(map[string]any)
+					if !ok {
+						continue
+					}
+					item := parseResponsiveListItem(renderer)
+					if isPlayableSearchResult(item) && !isCompilationJunk(item.Title, query) && !seenTracks[item.ID] {
+						seenTracks[item.ID] = true
+						out.Tracks = append(out.Tracks, item)
 					}
 				}
 			}
@@ -279,7 +344,7 @@ func parseInnerTubeRichSearch(root map[string]any) RichSearchResponse {
 					})
 				}
 			default:
-				if isPlayableSearchResult(item) && !seenTracks[item.ID] {
+				if isPlayableSearchResult(item) && !isCompilationJunk(item.Title, query) && !seenTracks[item.ID] {
 					seenTracks[item.ID] = true
 					out.Tracks = append(out.Tracks, item)
 				}
@@ -337,6 +402,11 @@ func FetchArtistDetail(ctx context.Context, browseID string) (ArtistDetail, erro
 		return ArtistDetail{}, err
 	}
 	detail := parseArtistBrowseResponse(browseID, root)
+	if len(detail.Albums) == 0 && detail.Name != "" {
+		albCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		detail.Albums = searchAlbumsForArtist(albCtx, detail.Name)
+		cancel()
+	}
 	if detail.Name != "" {
 		setCachedBrowse(cacheKey, detail)
 	}
@@ -498,10 +568,21 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 		}
 	}
 
+	seenTopSongs := make(map[string]bool)
+	var carouselVideos []SearchResult
+
 	secContents := extractBrowseSections(root)
 	for _, sec := range secContents {
 		secMap, ok := sec.(map[string]any)
 		if !ok {
+			continue
+		}
+
+		// Artist biography section (common on WEB_REMIX responses)
+		if descShelf, ok := secMap["musicDescriptionShelfRenderer"].(map[string]any); ok {
+			if detail.Description == "" {
+				detail.Description = extractRunsText(descShelf["description"])
+			}
 			continue
 		}
 
@@ -518,9 +599,10 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 					continue
 				}
 				track := parseResponsiveListItem(renderer)
-				if track.ID == "" || track.Title == "" {
+				if track.ID == "" || track.Title == "" || seenTopSongs[track.ID] {
 					continue
 				}
+				seenTopSongs[track.ID] = true
 				if track.Artist == "" && detail.Name != "" {
 					track.Artist = detail.Name
 				}
@@ -532,7 +614,7 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 			}
 		}
 
-		// Carousel shelves: Albums, Singles & EPs, Fans might also like
+		// Carousel shelves: Albums, Singles & EPs, Videos, Live performances, Fans might also like
 		if carousel, ok := secMap["musicCarouselShelfRenderer"].(map[string]any); ok {
 			title := strings.ToLower(extractCarouselTitle(carousel))
 			items, _ := carousel["contents"].([]any)
@@ -577,8 +659,41 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 						Thumbnail:   entry.Thumbnail,
 						Subscribers: entry.Subtitle,
 					})
+				case entry.ResultType == "song" || strings.Contains(title, "video") || strings.Contains(title, "live"):
+					if entry.Artist == "" {
+						entry.Artist = detail.Name
+					}
+					if entry.ArtistID == "" {
+						entry.ArtistID = browseID
+					}
+					if entry.Thumbnail == "" {
+						entry.Thumbnail = "https://i.ytimg.com/vi/" + entry.ID + "/hqdefault.jpg"
+					}
+					entry.ResultType = "song"
+					carouselVideos = append(carouselVideos, entry)
+				case entry.ResultType == "album":
+					detail.Albums = append(detail.Albums, AlbumItem{
+						ID:        entry.ID,
+						Title:     entry.Title,
+						Artist:    detail.Name,
+						ArtistID:  browseID,
+						Year:      extractYearToken(entry.Subtitle),
+						Type:      extractReleaseType(entry.Subtitle),
+						Thumbnail: entry.Thumbnail,
+					})
 				}
 			}
+		}
+	}
+
+	// Populate TopSongs from Videos/Live carousels when the dedicated Songs shelf is absent.
+	if len(detail.TopSongs) == 0 && len(carouselVideos) > 0 {
+		for _, v := range carouselVideos {
+			if seenTopSongs[v.ID] {
+				continue
+			}
+			seenTopSongs[v.ID] = true
+			detail.TopSongs = append(detail.TopSongs, v)
 		}
 	}
 
