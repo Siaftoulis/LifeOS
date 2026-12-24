@@ -43,18 +43,36 @@ type AlbumItem struct {
 	Thumbnail  string `json:"thumbnail"`
 }
 
+// PlaylistItem represents a summarized YouTube Music playlist card.
+type PlaylistItem struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Subtitle  string `json:"subtitle,omitempty"`
+	Author    string `json:"author,omitempty"`
+	Views     string `json:"views,omitempty"`
+	Thumbnail string `json:"thumbnail"`
+}
+
 // ArtistDetail is the full YouTube Music Artist page payload.
 type ArtistDetail struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	Thumbnail      string         `json:"thumbnail"`
-	Description    string         `json:"description,omitempty"`
-	Subscribers    string         `json:"subscribers,omitempty"`
-	TopSongs       []SearchResult `json:"top_songs"`
-	Albums         []AlbumItem    `json:"albums"`
-	Singles        []AlbumItem    `json:"singles"`
-	RelatedArtists []ArtistItem   `json:"related_artists"`
-	Source         string         `json:"source"` // "innertube" or "library"
+	ID               string         `json:"id"`
+	Name             string         `json:"name"`
+	Thumbnail        string         `json:"thumbnail"`
+	Description      string         `json:"description,omitempty"`
+	Subscribers      string         `json:"subscribers,omitempty"`
+	MonthlyAudience  string         `json:"monthly_audience,omitempty"`
+	TotalViews       string         `json:"total_views,omitempty"`
+	RadioPlaylistID  string         `json:"radio_playlist_id,omitempty"`
+	ChannelID        string         `json:"channel_id,omitempty"`
+	TopSongs         []SearchResult `json:"top_songs"`
+	Albums           []AlbumItem    `json:"albums"`
+	Singles          []AlbumItem    `json:"singles"`
+	Videos           []SearchResult `json:"videos"`
+	LivePerformances []SearchResult `json:"live_performances"`
+	Playlists        []PlaylistItem `json:"playlists"`
+	FeaturedOn       []PlaylistItem `json:"featured_on"`
+	RelatedArtists   []ArtistItem   `json:"related_artists"`
+	Source           string         `json:"source"` // "innertube" or "library"
 }
 
 // AlbumDetail is the full YouTube Music Album/Single page payload.
@@ -474,13 +492,17 @@ func ResolveArtistByName(ctx context.Context, name string) (ArtistDetail, error)
 
 func buildLibraryArtistFallback(ctx context.Context, name string) ArtistDetail {
 	detail := ArtistDetail{
-		ID:             "",
-		Name:           name,
-		TopSongs:       []SearchResult{},
-		Albums:         []AlbumItem{},
-		Singles:        []AlbumItem{},
-		RelatedArtists: []ArtistItem{},
-		Source:         "library",
+		ID:               "",
+		Name:             name,
+		TopSongs:         []SearchResult{},
+		Albums:           []AlbumItem{},
+		Singles:          []AlbumItem{},
+		Videos:           []SearchResult{},
+		LivePerformances: []SearchResult{},
+		Playlists:        []PlaylistItem{},
+		FeaturedOn:       []PlaylistItem{},
+		RelatedArtists:   []ArtistItem{},
+		Source:           "library",
 	}
 	if DB == nil {
 		return detail
@@ -521,14 +543,65 @@ func buildLibraryArtistFallback(ctx context.Context, name string) ArtistDetail {
 	return detail
 }
 
+func extractButtonPlaylistID(btn map[string]any) string {
+	if btn == nil {
+		return ""
+	}
+	br, ok := btn["buttonRenderer"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	nav, ok := br["navigationEndpoint"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	watch, ok := nav["watchEndpoint"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	pid, _ := watch["playlistId"].(string)
+	return strings.TrimSpace(pid)
+}
+
+func parsePlaylistSummaryFromEntry(entry SearchResult) PlaylistItem {
+	var author, views string
+	parts := strings.Split(entry.Subtitle, "•")
+	for _, raw := range parts {
+		p := strings.TrimSpace(raw)
+		if p == "" || strings.EqualFold(p, "Playlist") {
+			continue
+		}
+		pl := strings.ToLower(p)
+		if strings.Contains(pl, "view") || strings.Contains(pl, "track") || strings.Contains(pl, "song") {
+			if views == "" {
+				views = p
+			}
+		} else if author == "" {
+			author = p
+		}
+	}
+	return PlaylistItem{
+		ID:        entry.ID,
+		Title:     entry.Title,
+		Subtitle:  entry.Subtitle,
+		Author:    author,
+		Views:     views,
+		Thumbnail: entry.Thumbnail,
+	}
+}
+
 func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetail {
 	detail := ArtistDetail{
-		ID:             browseID,
-		TopSongs:       []SearchResult{},
-		Albums:         []AlbumItem{},
-		Singles:        []AlbumItem{},
-		RelatedArtists: []ArtistItem{},
-		Source:         "innertube",
+		ID:               browseID,
+		TopSongs:         []SearchResult{},
+		Albums:           []AlbumItem{},
+		Singles:          []AlbumItem{},
+		Videos:           []SearchResult{},
+		LivePerformances: []SearchResult{},
+		Playlists:        []PlaylistItem{},
+		FeaturedOn:       []PlaylistItem{},
+		RelatedArtists:   []ArtistItem{},
+		Source:           "innertube",
 	}
 
 	if header, ok := root["header"].(map[string]any); ok {
@@ -542,6 +615,9 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 			}
 			if d := extractRunsText(h["description"]); d != "" {
 				detail.Description = d
+			}
+			if ma := extractRunsText(h["monthlyListenerCount"]); ma != "" {
+				detail.MonthlyAudience = ma
 			}
 			if thumbObj, ok := h["thumbnail"].(map[string]any); ok {
 				if u := extractRawThumbnail(thumbObj); u != "" {
@@ -557,10 +633,25 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 			}
 			if subBtn, ok := h["subscriptionButton"].(map[string]any); ok {
 				if sr, ok := subBtn["subscribeButtonRenderer"].(map[string]any); ok {
+					if ch, ok := sr["channelId"].(string); ok && ch != "" {
+						detail.ChannelID = ch
+					}
 					if txt := extractRunsText(sr["subscriberCountText"]); txt != "" {
 						detail.Subscribers = txt
 					} else if txt := extractRunsText(sr["longSubscriberCountText"]); txt != "" {
 						detail.Subscribers = txt
+					}
+				}
+			}
+			if rb, ok := h["startRadioButton"].(map[string]any); ok {
+				if pid := extractButtonPlaylistID(rb); pid != "" {
+					detail.RadioPlaylistID = pid
+				}
+			}
+			if detail.RadioPlaylistID == "" {
+				if pb, ok := h["playButton"].(map[string]any); ok {
+					if pid := extractButtonPlaylistID(pb); pid != "" {
+						detail.RadioPlaylistID = pid
 					}
 				}
 			}
@@ -569,7 +660,10 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 	}
 
 	seenTopSongs := make(map[string]bool)
-	var carouselVideos []SearchResult
+	seenVideos := make(map[string]bool)
+	seenLive := make(map[string]bool)
+	seenPlaylists := make(map[string]bool)
+	seenFeatured := make(map[string]bool)
 
 	secContents := extractBrowseSections(root)
 	for _, sec := range secContents {
@@ -578,10 +672,13 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 			continue
 		}
 
-		// Artist biography section (common on WEB_REMIX responses)
+		// Artist biography & total channel views section (common on WEB_REMIX responses)
 		if descShelf, ok := secMap["musicDescriptionShelfRenderer"].(map[string]any); ok {
 			if detail.Description == "" {
 				detail.Description = extractRunsText(descShelf["description"])
+			}
+			if detail.TotalViews == "" {
+				detail.TotalViews = extractRunsText(descShelf["subheader"])
 			}
 			continue
 		}
@@ -614,7 +711,7 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 			}
 		}
 
-		// Carousel shelves: Albums, Singles & EPs, Videos, Live performances, Fans might also like
+		// Carousel shelves: Albums, Singles & EPs, Videos, Live performances, Featured on, Playlists, Fans might also like
 		if carousel, ok := secMap["musicCarouselShelfRenderer"].(map[string]any); ok {
 			title := strings.ToLower(extractCarouselTitle(carousel))
 			items, _ := carousel["contents"].([]any)
@@ -652,6 +749,16 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 						Type:      "Album",
 						Thumbnail: entry.Thumbnail,
 					})
+				case strings.Contains(title, "featured on"):
+					if !seenFeatured[entry.ID] {
+						seenFeatured[entry.ID] = true
+						detail.FeaturedOn = append(detail.FeaturedOn, parsePlaylistSummaryFromEntry(entry))
+					}
+				case strings.Contains(title, "playlist") || entry.ResultType == "playlist":
+					if !seenPlaylists[entry.ID] {
+						seenPlaylists[entry.ID] = true
+						detail.Playlists = append(detail.Playlists, parsePlaylistSummaryFromEntry(entry))
+					}
 				case strings.Contains(title, "like") || strings.Contains(title, "related") || entry.ResultType == "artist":
 					detail.RelatedArtists = append(detail.RelatedArtists, ArtistItem{
 						ID:          entry.ID,
@@ -659,18 +766,36 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 						Thumbnail:   entry.Thumbnail,
 						Subscribers: entry.Subtitle,
 					})
-				case entry.ResultType == "song" || strings.Contains(title, "video") || strings.Contains(title, "live"):
-					if entry.Artist == "" {
-						entry.Artist = detail.Name
+				case strings.Contains(title, "live"):
+					if !seenLive[entry.ID] {
+						seenLive[entry.ID] = true
+						if entry.Artist == "" {
+							entry.Artist = detail.Name
+						}
+						if entry.ArtistID == "" {
+							entry.ArtistID = browseID
+						}
+						if entry.Thumbnail == "" {
+							entry.Thumbnail = "https://i.ytimg.com/vi/" + entry.ID + "/hqdefault.jpg"
+						}
+						entry.ResultType = "video"
+						detail.LivePerformances = append(detail.LivePerformances, entry)
 					}
-					if entry.ArtistID == "" {
-						entry.ArtistID = browseID
+				case strings.Contains(title, "video") || entry.ResultType == "song":
+					if !seenVideos[entry.ID] {
+						seenVideos[entry.ID] = true
+						if entry.Artist == "" {
+							entry.Artist = detail.Name
+						}
+						if entry.ArtistID == "" {
+							entry.ArtistID = browseID
+						}
+						if entry.Thumbnail == "" {
+							entry.Thumbnail = "https://i.ytimg.com/vi/" + entry.ID + "/hqdefault.jpg"
+						}
+						entry.ResultType = "video"
+						detail.Videos = append(detail.Videos, entry)
 					}
-					if entry.Thumbnail == "" {
-						entry.Thumbnail = "https://i.ytimg.com/vi/" + entry.ID + "/hqdefault.jpg"
-					}
-					entry.ResultType = "song"
-					carouselVideos = append(carouselVideos, entry)
 				case entry.ResultType == "album":
 					detail.Albums = append(detail.Albums, AlbumItem{
 						ID:        entry.ID,
@@ -686,14 +811,17 @@ func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetai
 		}
 	}
 
-	// Populate TopSongs from Videos/Live carousels when the dedicated Songs shelf is absent.
-	if len(detail.TopSongs) == 0 && len(carouselVideos) > 0 {
-		for _, v := range carouselVideos {
+	// Populate TopSongs from Videos/Live carousels when the dedicated Songs shelf is absent
+	// so Play/Shuffle/Top Songs always remain playable.
+	if len(detail.TopSongs) == 0 {
+		for _, v := range append(append([]SearchResult{}, detail.Videos...), detail.LivePerformances...) {
 			if seenTopSongs[v.ID] {
 				continue
 			}
 			seenTopSongs[v.ID] = true
-			detail.TopSongs = append(detail.TopSongs, v)
+			song := v
+			song.ResultType = "song"
+			detail.TopSongs = append(detail.TopSongs, song)
 		}
 	}
 
@@ -779,6 +907,11 @@ func parseAlbumBrowseResponse(browseID string, root map[string]any) AlbumDetail 
 				}
 			}
 		}
+		if detail.Description == "" {
+			if ss := extractRunsText(h["secondSubtitle"]); ss != "" {
+				detail.Description = ss
+			}
+		}
 		if sub, ok := h["subtitle"].(map[string]any); ok {
 			if runs, ok := sub["runs"].([]any); ok {
 				for _, r := range runs {
@@ -790,7 +923,7 @@ func parseAlbumBrowseResponse(browseID string, root map[string]any) AlbumDetail 
 					if txt == "" || txt == "•" {
 						continue
 					}
-					if detail.Type == "" && (strings.EqualFold(txt, "Album") || strings.EqualFold(txt, "Single") || strings.EqualFold(txt, "EP")) {
+					if detail.Type == "" && (strings.EqualFold(txt, "Album") || strings.EqualFold(txt, "Single") || strings.EqualFold(txt, "EP") || strings.EqualFold(txt, "Playlist")) {
 						detail.Type = txt
 					} else if detail.Year == "" && looksLikeAlbum(txt) {
 						detail.Year = txt
@@ -823,17 +956,25 @@ func parseAlbumBrowseResponse(browseID string, root map[string]any) AlbumDetail 
 		}
 	}
 
+	isPlaylist := strings.EqualFold(detail.Type, "Playlist") || strings.HasPrefix(browseID, "VL")
+	if isPlaylist && detail.Type == "" {
+		detail.Type = "Playlist"
+	}
+
 	secContents := extractBrowseSections(root)
 	for _, sec := range secContents {
 		secMap, ok := sec.(map[string]any)
 		if !ok {
 			continue
 		}
-		shelf, ok := secMap["musicShelfRenderer"].(map[string]any)
-		if !ok {
+		var items []any
+		if shelf, ok := secMap["musicShelfRenderer"].(map[string]any); ok {
+			items, _ = shelf["contents"].([]any)
+		} else if plShelf, ok := secMap["musicPlaylistShelfRenderer"].(map[string]any); ok {
+			items, _ = plShelf["contents"].([]any)
+		} else {
 			continue
 		}
-		items, _ := shelf["contents"].([]any)
 		for _, itm := range items {
 			itmMap, ok := itm.(map[string]any)
 			if !ok {
@@ -853,9 +994,11 @@ func parseAlbumBrowseResponse(browseID string, root map[string]any) AlbumDetail 
 			if track.ArtistID == "" {
 				track.ArtistID = detail.ArtistID
 			}
-			track.Album = detail.Title
-			track.AlbumID = browseID
-			if detail.Thumbnail != "" {
+			if !isPlaylist {
+				track.Album = detail.Title
+				track.AlbumID = browseID
+			}
+			if detail.Thumbnail != "" && (!isPlaylist || track.Thumbnail == "") {
 				track.Thumbnail = detail.Thumbnail
 			}
 			track.ResultType = "song"

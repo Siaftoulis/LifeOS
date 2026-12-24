@@ -136,6 +136,33 @@ class AlbumSummary {
   final String thumbnail;
 }
 
+class PlaylistSummary {
+  const PlaylistSummary({
+    required this.id,
+    required this.title,
+    this.subtitle = '',
+    this.author = '',
+    this.views = '',
+    this.thumbnail = '',
+  });
+
+  factory PlaylistSummary.fromJson(Map<String, dynamic> json) => PlaylistSummary(
+        id: json['id']?.toString() ?? '',
+        title: json['title']?.toString() ?? 'Playlist',
+        subtitle: json['subtitle']?.toString() ?? '',
+        author: json['author']?.toString() ?? '',
+        views: json['views']?.toString() ?? '',
+        thumbnail: json['thumbnail']?.toString() ?? '',
+      );
+
+  final String id;
+  final String title;
+  final String subtitle;
+  final String author;
+  final String views;
+  final String thumbnail;
+}
+
 class ArtistDetail {
   const ArtistDetail({
     required this.id,
@@ -143,9 +170,17 @@ class ArtistDetail {
     this.thumbnail = '',
     this.description = '',
     this.subscribers = '',
+    this.monthlyAudience = '',
+    this.totalViews = '',
+    this.radioPlaylistId = '',
+    this.channelId = '',
     this.topSongs = const [],
     this.albums = const [],
     this.singles = const [],
+    this.videos = const [],
+    this.livePerformances = const [],
+    this.playlists = const [],
+    this.featuredOn = const [],
     this.relatedArtists = const [],
     this.source = 'innertube',
   });
@@ -156,6 +191,10 @@ class ArtistDetail {
         thumbnail: json['thumbnail']?.toString() ?? '',
         description: json['description']?.toString() ?? '',
         subscribers: json['subscribers']?.toString() ?? '',
+        monthlyAudience: json['monthly_audience']?.toString() ?? '',
+        totalViews: json['total_views']?.toString() ?? '',
+        radioPlaylistId: json['radio_playlist_id']?.toString() ?? '',
+        channelId: json['channel_id']?.toString() ?? '',
         topSongs: (json['top_songs'] as List?)
                 ?.whereType<Map>()
                 .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
@@ -171,6 +210,26 @@ class ArtistDetail {
                 .map((m) => AlbumSummary.fromJson(Map<String, dynamic>.from(m)))
                 .toList() ??
             const [],
+        videos: (json['videos'] as List?)
+                ?.whereType<Map>()
+                .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        livePerformances: (json['live_performances'] as List?)
+                ?.whereType<Map>()
+                .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        playlists: (json['playlists'] as List?)
+                ?.whereType<Map>()
+                .map((m) => PlaylistSummary.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        featuredOn: (json['featured_on'] as List?)
+                ?.whereType<Map>()
+                .map((m) => PlaylistSummary.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
         relatedArtists: (json['related_artists'] as List?)
                 ?.whereType<Map>()
                 .map((m) => ArtistSummary.fromJson(Map<String, dynamic>.from(m)))
@@ -184,9 +243,17 @@ class ArtistDetail {
   final String thumbnail;
   final String description;
   final String subscribers;
+  final String monthlyAudience;
+  final String totalViews;
+  final String radioPlaylistId;
+  final String channelId;
   final List<MusicTrack> topSongs;
   final List<AlbumSummary> albums;
   final List<AlbumSummary> singles;
+  final List<MusicTrack> videos;
+  final List<MusicTrack> livePerformances;
+  final List<PlaylistSummary> playlists;
+  final List<PlaylistSummary> featuredOn;
   final List<ArtistSummary> relatedArtists;
   final String source;
 }

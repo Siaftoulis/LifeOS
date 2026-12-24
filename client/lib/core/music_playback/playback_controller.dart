@@ -46,6 +46,25 @@ class PlaybackController extends ChangeNotifier {
   int _lastSkipDirection = 1; // 1 = next/forward, -1 = previous/back
   int get lastSkipDirection => _lastSkipDirection;
 
+  String? _pendingResumeTrackId;
+  int _pendingResumePositionMs = 0;
+  int _lastPositionPersistMs = 0;
+
+  /// Persists the current track position so playback resumes where it left off
+  /// if the OS kills the process in the background.
+  void persistPlaybackPosition({bool force = true}) {
+    final item = currentItem;
+    final p = player;
+    if (item == null || p == null) return;
+    final posMs = p.position.inMilliseconds;
+    if (!force && (posMs - _lastPositionPersistMs).abs() < 5000) return;
+    _lastPositionPersistMs = posMs;
+    SharedPreferences.getInstance().then((prefs) {
+      prefs.setString('music_last_track_id', item.id);
+      prefs.setInt('music_last_track_position_ms', posMs > 0 ? posMs : 0);
+    }).catchError((_) => null);
+  }
+
   Future<void> _loadPreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -66,6 +85,7 @@ class PlaybackController extends ChangeNotifier {
       // Restore last played track for cold start resume (e.g. from Android widget)
       final lastId = prefs.getString('music_last_track_id');
       final lastTitle = prefs.getString('music_last_track_title');
+      final lastPosMs = prefs.getInt('music_last_track_position_ms') ?? 0;
       if (lastId != null && lastTitle != null && _state.queue.isEmpty) {
         final restoredItem = PlaybackItem(
           id: lastId,
@@ -80,6 +100,10 @@ class PlaybackController extends ChangeNotifier {
           filePath: prefs.getString('music_last_track_filepath') ?? '',
         );
         _state = _state.copyWith(queue: [restoredItem], currentIndex: 0);
+        if (lastPosMs > 3000) {
+          _pendingResumeTrackId = lastId;
+          _pendingResumePositionMs = lastPosMs;
+        }
       }
 
       notifyListeners();
@@ -434,6 +458,9 @@ class PlaybackController extends ChangeNotifier {
     });
     _positionSub = p.positionStream.listen((pos) {
       final dur = p.duration;
+      if (p.playing && pos.inMilliseconds > 1000) {
+        persistPlaybackPosition(force: false);
+      }
       // Early lookahead: warm upcoming tracks and standby deck quickly (at 8s or 25% duration)
       if (!kIsWeb && !_standbyPreloadAttempted) {
         final earlyByTime = pos.inSeconds >= 8;
@@ -598,16 +625,22 @@ class PlaybackController extends ChangeNotifier {
 
     final playUrl = _resolvePlaybackUrl(item);
 
-    // Persist last played track for cold start resume (e.g. from Android widget)
+    // Persist last played track for cold start resume (e.g. from Android widget or after OS kill)
+    final shouldResetSavedPos = _pendingResumeTrackId != item.id;
     SharedPreferences.getInstance().then((p) {
       p.setString('music_last_track_id', item.id);
       p.setString('music_last_track_url', item.url);
       p.setString('music_last_track_title', item.title);
       p.setString('music_last_track_artist', item.artist);
+      p.setString('music_last_track_artist_id', item.artistId);
       p.setString('music_last_track_thumbnail', item.thumbnail);
       p.setString('music_last_track_album', item.album);
+      p.setString('music_last_track_album_id', item.albumId);
       p.setString('music_last_track_genre', item.genre);
       p.setString('music_last_track_filepath', item.filePath);
+      if (shouldResetSavedPos) {
+        p.setInt('music_last_track_position_ms', 0);
+      }
     }).catchError((_) => null);
 
     if (item.id.startsWith('phone_') || item.id.startsWith('local_')) {
@@ -660,6 +693,19 @@ class PlaybackController extends ChangeNotifier {
         if (token != _playToken) return;
 
         lastError = null;
+        if (_pendingResumeTrackId == item.id && _pendingResumePositionMs > 3000) {
+          final resumeMs = _pendingResumePositionMs;
+          _pendingResumeTrackId = null;
+          _pendingResumePositionMs = 0;
+          try {
+            await playbackEngine.seek(Duration(milliseconds: resumeMs));
+          } catch (e) {
+            debugPrint('Music resume seek note: $e');
+          }
+        } else if (_pendingResumeTrackId != null) {
+          _pendingResumeTrackId = null;
+          _pendingResumePositionMs = 0;
+        }
         if (_userWantsPlay) {
           _precacheNext(i);
           _enrichTrackMetadata(item, i);
@@ -943,17 +989,24 @@ class PlaybackController extends ChangeNotifier {
         final prefs = await SharedPreferences.getInstance();
         final lastId = prefs.getString('music_last_track_id');
         final lastTitle = prefs.getString('music_last_track_title');
+        final lastPosMs = prefs.getInt('music_last_track_position_ms') ?? 0;
         if (lastId != null && lastTitle != null && lastId.isNotEmpty) {
           final restoredItem = PlaybackItem(
             id: lastId,
             url: prefs.getString('music_last_track_url') ?? '',
             title: lastTitle,
             artist: prefs.getString('music_last_track_artist') ?? '',
+            artistId: prefs.getString('music_last_track_artist_id') ?? '',
             thumbnail: prefs.getString('music_last_track_thumbnail') ?? '',
             album: prefs.getString('music_last_track_album') ?? '',
+            albumId: prefs.getString('music_last_track_album_id') ?? '',
             genre: prefs.getString('music_last_track_genre') ?? '',
             filePath: prefs.getString('music_last_track_filepath') ?? '',
           );
+          if (lastPosMs > 3000) {
+            _pendingResumeTrackId = lastId;
+            _pendingResumePositionMs = lastPosMs;
+          }
           setQueue([restoredItem], currentIndex: 0);
           await _playAt(0);
           return;
@@ -1031,6 +1084,7 @@ class PlaybackController extends ChangeNotifier {
       _isLoadingTrack = false;
       _isCrossfadingTrack = false;
       _watchdogTimer?.cancel();
+      persistPlaybackPosition();
       try {
         await playbackEngine.pause();
       } catch (e) {

@@ -1,3 +1,16 @@
+## LifeOS v2.2.0 (Build #96)
+
+### Features
+* **Full YouTube Music Artist Profiles**: Extended `ArtistDetail` (`innertube_browse.go`, `music_models.dart`) to parse and expose `monthly_audience`, `total_views`, `radio_playlist_id`, `channel_id`, `videos`, `live_performances`, `playlists`, and `featured_on` alongside Top Songs, Albums, Singles & EPs, Related Artists, and biography.
+* **Redesigned Artist Detail Page**: Upgraded `ArtistDetailPage` with a crisp hero banner showing monthly audience, subscribers, and total channel views, quick-jump section chips, expandable Top Songs (`Show all` / `Show less`), 16:9 widescreen Videos and Live Performances carousels, Playlists by Artist and Featured On carousels, Related Artists with listener counts, a dedicated About card with total views, and local library matches.
+* **YouTube Music Playlist Browse Support**: Extended `parseAlbumBrowseResponse` to parse `musicPlaylistShelfRenderer` and `secondSubtitle` metadata so playlist cards on artist pages open and play cleanly inside `AlbumDetailPage` while keeping individual track thumbnails.
+
+### Bug Fixes
+* **Android Background Playback Service**: Added `MediaPlaybackService` (`foregroundServiceType="mediaPlayback"`, `stopWithTask="false"`) registered in `AndroidManifest.xml` and wired into `MediaNotificationManager` so active music playback stays alive when exiting the app instead of being stopped by background memory pressure. Detaches cleanly on pause and stops when canceled.
+* **Resume Playback Position After Process Kill & Prevent Stale Intent Replay**: Persisted `music_last_track_position_ms`, `artist_id`, and `album_id` periodically (every 5s), on pause, and on `AppLifecycleState` exit (`app_lifecycle.dart`), seeking back to the saved position on cold-start restore instead of restarting from `0:00`. Cleared consumed `media_action`, `target_tab`, and `open_now_playing` extras in `MainActivity.handleLaunchIntent` so Activity recreation never replays old playback commands.
+
+---
+
 ## LifeOS v2.1.1 (Build #95)
 
 ### Bug Fixes

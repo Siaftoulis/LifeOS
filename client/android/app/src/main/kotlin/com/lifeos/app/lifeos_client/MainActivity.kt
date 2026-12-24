@@ -71,6 +71,7 @@ class MainActivity : FlutterActivity() {
         if (intent == null) return
         val mediaAction = intent.getStringExtra("media_action")
         if (mediaAction != null) {
+            intent.removeExtra("media_action")
             val channel = mediaMethodChannel
             if (channel != null) {
                 activityInstance?.runOnUiThread {
@@ -84,6 +85,8 @@ class MainActivity : FlutterActivity() {
         val targetTab = intent.getStringExtra("target_tab")
         val openNowPlaying = intent.getBooleanExtra("open_now_playing", false)
         if (targetTab != null || openNowPlaying) {
+            intent.removeExtra("target_tab")
+            intent.removeExtra("open_now_playing")
             val args = mapOf(
                 "target_tab" to (targetTab ?: "music_player"),
                 "open_now_playing" to openNowPlaying

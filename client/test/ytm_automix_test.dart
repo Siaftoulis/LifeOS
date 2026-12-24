@@ -57,6 +57,10 @@ void main() {
         'id': 'UC_1',
         'name': 'Test Artist',
         'subscribers': '1.2M',
+        'monthly_audience': '72.4M monthly audience',
+        'total_views': '6,128,496,727 views',
+        'radio_playlist_id': 'RDEM_1',
+        'channel_id': 'UC_ch1',
         'source': 'innertube',
         'top_songs': [
           {'id': 'vid1', 'title': 'Song 1', 'artist': 'Test Artist', 'artist_id': 'UC_1'},
@@ -67,13 +71,33 @@ void main() {
         'singles': [
           {'id': 'MPREb_2', 'title': 'Single 1', 'year': '2025', 'type': 'Single'},
         ],
+        'videos': [
+          {'id': 'v1', 'title': 'Music Video 1', 'artist': 'Test Artist', 'subtitle': 'Test Artist • 10M views'},
+        ],
+        'live_performances': [
+          {'id': 'l1', 'title': 'Live in Athens', 'artist': 'Test Artist'},
+        ],
+        'playlists': [
+          {'id': 'VLPL_1', 'title': 'Official Videos', 'author': 'Test Artist', 'views': '2M views'},
+        ],
+        'featured_on': [
+          {'id': 'VLPL_2', 'title': 'Top Hits', 'author': 'YouTube Music', 'views': '9M views'},
+        ],
         'related_artists': [
           {'id': 'UC_2', 'name': 'Peer Artist'},
         ],
       });
+      expect(artist.monthlyAudience, '72.4M monthly audience');
+      expect(artist.totalViews, '6,128,496,727 views');
+      expect(artist.radioPlaylistId, 'RDEM_1');
+      expect(artist.channelId, 'UC_ch1');
       expect(artist.topSongs.single.artistId, 'UC_1');
       expect(artist.albums.single.title, 'LP 1');
       expect(artist.singles.single.type, 'Single');
+      expect(artist.videos.single.id, 'v1');
+      expect(artist.livePerformances.single.id, 'l1');
+      expect(artist.playlists.single.id, 'VLPL_1');
+      expect(artist.featuredOn.single.id, 'VLPL_2');
       expect(artist.relatedArtists.single.id, 'UC_2');
 
       final album = AlbumDetail.fromJson({

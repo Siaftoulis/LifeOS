@@ -6,6 +6,7 @@ import 'theme/app_skin_manager.dart';
 import 'auth_service.dart';
 import 'core/p2p_transfer_service.dart';
 import 'core/music_playback/android_media_bridge.dart';
+import 'core/music_playback/playback_controller.dart';
 import 'presentation/widgets/media_hub/media_hub_dashboard.dart';
 import 'presentation/widgets/media_hub/music_library/music_dashboard_widget.dart';
 import 'global_keys.dart';
@@ -48,6 +49,10 @@ class _LifeOSMainAppState extends State<LifeOSMainApp> with WidgetsBindingObserv
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      PlaybackController.instance.persistPlaybackPosition();
     }
   }
 

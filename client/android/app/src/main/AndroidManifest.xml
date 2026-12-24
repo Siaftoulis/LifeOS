@@ -84,6 +84,13 @@
             android:name="io.flutter.embedding.android.EnableImpeller"
             android:value="true" />
 
+        <!-- Foreground Media Playback Service (keeps audio alive on app exit) -->
+        <service
+            android:name="com.lifeos.app.lifeos_client.MediaPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"
+            android:stopWithTask="false" />
+
         <!-- Media Action Receiver for Notifications & Widget controls -->
         <receiver
             android:name="com.lifeos.app.lifeos_client.MediaActionReceiver"

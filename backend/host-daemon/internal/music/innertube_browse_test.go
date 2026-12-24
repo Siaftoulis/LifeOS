@@ -356,6 +356,225 @@ func TestParseArtistAndAlbumBrowseResponses(t *testing.T) {
 	}
 }
 
+func TestParseFullArtistAndPlaylistBrowse(t *testing.T) {
+	artistRoot := map[string]any{
+		"header": map[string]any{
+			"musicImmersiveHeaderRenderer": map[string]any{
+				"title":                map[string]any{"runs": []any{map[string]any{"text": "Daft Punk"}}},
+				"monthlyListenerCount": map[string]any{"runs": []any{map[string]any{"text": "72.4M monthly audience"}}},
+				"subscriptionButton": map[string]any{
+					"subscribeButtonRenderer": map[string]any{
+						"channelId":           "UC_channel",
+						"subscriberCountText": map[string]any{"runs": []any{map[string]any{"text": "7.24M"}}},
+					},
+				},
+				"startRadioButton": map[string]any{
+					"buttonRenderer": map[string]any{
+						"navigationEndpoint": map[string]any{
+							"watchEndpoint": map[string]any{"playlistId": "RDEM_daft"},
+						},
+					},
+				},
+			},
+		},
+		"contents": map[string]any{
+			"singleColumnBrowseResultsRenderer": map[string]any{
+				"tabs": []any{
+					map[string]any{
+						"tabRenderer": map[string]any{
+							"content": map[string]any{
+								"sectionListRenderer": map[string]any{
+									"contents": []any{
+										map[string]any{
+											"musicCarouselShelfRenderer": map[string]any{
+												"header": map[string]any{
+													"musicCarouselShelfBasicHeaderRenderer": map[string]any{
+														"title": map[string]any{"runs": []any{map[string]any{"text": "Videos"}}},
+													},
+												},
+												"contents": []any{
+													map[string]any{
+														"musicTwoRowItemRenderer": map[string]any{
+															"title":    map[string]any{"runs": []any{map[string]any{"text": "One More Time"}}},
+															"subtitle": map[string]any{"runs": []any{map[string]any{"text": "Daft Punk • 629M views"}}},
+															"navigationEndpoint": map[string]any{
+																"watchEndpoint": map[string]any{"videoId": "FGBhQbmPwH8"},
+															},
+														},
+													},
+												},
+											},
+										},
+										map[string]any{
+											"musicCarouselShelfRenderer": map[string]any{
+												"header": map[string]any{
+													"musicCarouselShelfBasicHeaderRenderer": map[string]any{
+														"title": map[string]any{"runs": []any{map[string]any{"text": "Live performances"}}},
+													},
+												},
+												"contents": []any{
+													map[string]any{
+														"musicTwoRowItemRenderer": map[string]any{
+															"title":    map[string]any{"runs": []any{map[string]any{"text": "Alive 2007"}}},
+															"subtitle": map[string]any{"runs": []any{map[string]any{"text": "Daft Punk • 36M views"}}},
+															"navigationEndpoint": map[string]any{
+																"watchEndpoint": map[string]any{"videoId": "x5__Ogi4Tek"},
+															},
+														},
+													},
+												},
+											},
+										},
+										map[string]any{
+											"musicCarouselShelfRenderer": map[string]any{
+												"header": map[string]any{
+													"musicCarouselShelfBasicHeaderRenderer": map[string]any{
+														"title": map[string]any{"runs": []any{map[string]any{"text": "Playlists by Daft Punk"}}},
+													},
+												},
+												"contents": []any{
+													map[string]any{
+														"musicTwoRowItemRenderer": map[string]any{
+															"title":    map[string]any{"runs": []any{map[string]any{"text": "Discovery (Full)"}}},
+															"subtitle": map[string]any{"runs": []any{map[string]any{"text": "Playlist • Daft Punk • 21M views"}}},
+															"navigationEndpoint": map[string]any{
+																"browseEndpoint": map[string]any{
+																	"browseId": "VLPL_disc",
+																	"browseEndpointContextSupportedConfigs": map[string]any{
+																		"browseEndpointContextMusicConfig": map[string]any{
+																			"pageType": "MUSIC_PAGE_TYPE_PLAYLIST",
+																		},
+																	},
+																},
+															},
+														},
+													},
+												},
+											},
+										},
+										map[string]any{
+											"musicCarouselShelfRenderer": map[string]any{
+												"header": map[string]any{
+													"musicCarouselShelfBasicHeaderRenderer": map[string]any{
+														"title": map[string]any{"runs": []any{map[string]any{"text": "Featured on"}}},
+													},
+												},
+												"contents": []any{
+													map[string]any{
+														"musicTwoRowItemRenderer": map[string]any{
+															"title":    map[string]any{"runs": []any{map[string]any{"text": "Electronic Classics"}}},
+															"subtitle": map[string]any{"runs": []any{map[string]any{"text": "Playlist • YouTube Music • 4M views"}}},
+															"navigationEndpoint": map[string]any{
+																"browseEndpoint": map[string]any{
+																	"browseId": "VLPL_feat",
+																	"browseEndpointContextSupportedConfigs": map[string]any{
+																		"browseEndpointContextMusicConfig": map[string]any{
+																			"pageType": "MUSIC_PAGE_TYPE_PLAYLIST",
+																		},
+																	},
+																},
+															},
+														},
+													},
+												},
+											},
+										},
+										map[string]any{
+											"musicDescriptionShelfRenderer": map[string]any{
+												"subheader":   map[string]any{"runs": []any{map[string]any{"text": "6,128,496,727 views"}}},
+												"description": map[string]any{"runs": []any{map[string]any{"text": "French duo."}}},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	d := parseArtistBrowseResponse("UC_daft", artistRoot)
+	if d.MonthlyAudience != "72.4M monthly audience" || d.TotalViews != "6,128,496,727 views" {
+		t.Fatalf("unexpected stats: audience=%q views=%q", d.MonthlyAudience, d.TotalViews)
+	}
+	if d.RadioPlaylistID != "RDEM_daft" || d.ChannelID != "UC_channel" {
+		t.Fatalf("unexpected ids: radio=%q channel=%q", d.RadioPlaylistID, d.ChannelID)
+	}
+	if len(d.Videos) != 1 || d.Videos[0].ID != "FGBhQbmPwH8" {
+		t.Fatalf("unexpected videos: %+v", d.Videos)
+	}
+	if len(d.LivePerformances) != 1 || d.LivePerformances[0].ID != "x5__Ogi4Tek" {
+		t.Fatalf("unexpected live: %+v", d.LivePerformances)
+	}
+	if len(d.Playlists) != 1 || d.Playlists[0].ID != "VLPL_disc" || d.Playlists[0].Author != "Daft Punk" || d.Playlists[0].Views != "21M views" {
+		t.Fatalf("unexpected playlists: %+v", d.Playlists)
+	}
+	if len(d.FeaturedOn) != 1 || d.FeaturedOn[0].ID != "VLPL_feat" {
+		t.Fatalf("unexpected featured_on: %+v", d.FeaturedOn)
+	}
+	if len(d.TopSongs) != 2 {
+		t.Fatalf("expected TopSongs fallback to combine video+live (2), got %d", len(d.TopSongs))
+	}
+
+	// Verify playlist browse parsing via musicPlaylistShelfRenderer + secondSubtitle.
+	plRoot := map[string]any{
+		"contents": map[string]any{
+			"twoColumnBrowseResultsRenderer": map[string]any{
+				"tabs": []any{
+					map[string]any{
+						"tabRenderer": map[string]any{
+							"content": map[string]any{
+								"sectionListRenderer": map[string]any{
+									"contents": []any{
+										map[string]any{
+											"musicResponsiveHeaderRenderer": map[string]any{
+												"title":          map[string]any{"runs": []any{map[string]any{"text": "Discovery (Full)"}}},
+												"subtitle":       map[string]any{"runs": []any{map[string]any{"text": "Playlist"}, map[string]any{"text": " • "}, map[string]any{"text": "2026"}}},
+												"secondSubtitle": map[string]any{"runs": []any{map[string]any{"text": "21M views • 1 track"}}},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+				"secondaryContents": map[string]any{
+					"sectionListRenderer": map[string]any{
+						"contents": []any{
+							map[string]any{
+								"musicPlaylistShelfRenderer": map[string]any{
+									"contents": []any{
+										map[string]any{
+											"musicResponsiveListItemRenderer": map[string]any{
+												"playlistItemData": map[string]any{"videoId": "FGBhQbmPwH8"},
+												"flexColumns": []any{
+													map[string]any{
+														"musicResponsiveListItemFlexColumnRenderer": map[string]any{
+															"text": map[string]any{"runs": []any{map[string]any{"text": "One More Time"}}},
+														},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	pl := parseAlbumBrowseResponse("VLPL_disc", plRoot)
+	if pl.Type != "Playlist" || pl.Description != "21M views • 1 track" || pl.TrackCount != 1 {
+		t.Fatalf("unexpected playlist browse detail: %+v", pl)
+	}
+}
+
 func TestStartBackgroundStreamPrefetch(t *testing.T) {
 	tmp := t.TempDir()
 	t.Chdir(tmp)

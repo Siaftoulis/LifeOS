@@ -21,7 +21,7 @@ import kotlin.concurrent.thread
 
 object MediaNotificationManager {
     private const val CHANNEL_ID = "lifeos_playback_channel"
-    private const val NOTIFICATION_ID = 4040
+    internal const val NOTIFICATION_ID = 4040
     private var mediaSession: MediaSessionCompat? = null
     private var lastTitle: String = ""
     private var lastArtist: String = ""
@@ -250,11 +250,13 @@ object MediaNotificationManager {
 
             val notificationManager =
                 context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val builtNotification = builder.build()
             try {
-                notificationManager.notify(NOTIFICATION_ID, builder.build())
+                notificationManager.notify(NOTIFICATION_ID, builtNotification)
             } catch (e: Throwable) {
                 android.util.Log.w("MediaNotificationMgr", "Failed to post media notification: ${e.message}")
             }
+            MediaPlaybackService.startOrUpdate(context.applicationContext, builtNotification, isPlaying)
         }
 
         // Post immediately with cached bitmap if same thumbnail to avoid any flickering to placeholder/smallIcon
@@ -291,6 +293,7 @@ object MediaNotificationManager {
             it.setPlaybackState(state)
             it.isActive = false
         }
+        MediaPlaybackService.stop(context.applicationContext)
         val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.cancel(NOTIFICATION_ID)
