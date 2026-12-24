@@ -283,7 +283,7 @@ class MusicRepository extends DaemonRepository {
     }
   }
 
-  /// YouTube-Music-style search: `POST /api/v1/music/search` → daemon yt-dlp.
+  /// YouTube-Music-style search: `POST /api/v1/music/search` → daemon InnerTube.
   Future<List<MusicTrack>> search(String query) async {
     try {
       final res = await ApiClient.instance
@@ -300,6 +300,129 @@ class MusicRepository extends DaemonRepository {
       debugPrint('Music search error: $e');
     }
     return const [];
+  }
+
+  /// Rich YouTube Music search returning tracks, artists, albums, and top hit.
+  Future<RichSearchResult> searchRich(String query) async {
+    try {
+      final res = await ApiClient.instance.getDaemonSlow(
+          '/api/v1/music/search/rich?q=${Uri.encodeComponent(query)}');
+      if (res is Map) {
+        final parsed = RichSearchResult.fromJson(Map<String, dynamic>.from(res));
+        if (parsed.tracks.isNotEmpty) rememberTracks(parsed.tracks);
+        if (parsed.topHit != null) rememberTrack(parsed.topHit!);
+        return parsed;
+      }
+    } catch (e) {
+      debugPrint('Music rich search note (falling back): $e');
+    }
+    final fallbackTracks = await search(query);
+    return RichSearchResult(tracks: fallbackTracks);
+  }
+
+  /// Loads a YouTube Music Artist profile by browseId or artist name,
+  /// seamlessly falling back to local library tracks when offline.
+  Future<ArtistDetail> getArtistDetail({String? id, String? name}) async {
+    final cleanId = (id ?? '').trim();
+    final cleanName = (name ?? '').trim();
+    if (cleanId.isNotEmpty || cleanName.isNotEmpty) {
+      try {
+        final params = <String>[
+          if (cleanId.isNotEmpty) 'id=${Uri.encodeComponent(cleanId)}',
+          if (cleanName.isNotEmpty) 'name=${Uri.encodeComponent(cleanName)}',
+        ].join('&');
+        final res = await ApiClient.instance
+            .getDaemonSlow('/api/v1/music/artist?$params');
+        if (res is Map) {
+          final detail = ArtistDetail.fromJson(Map<String, dynamic>.from(res));
+          if (detail.topSongs.isNotEmpty) rememberTracks(detail.topSongs);
+          if (detail.name.isNotEmpty || detail.topSongs.isNotEmpty) {
+            return detail;
+          }
+        }
+      } catch (e) {
+        debugPrint('Artist detail fetch note (falling back to library): $e');
+      }
+    }
+
+    // Offline / local fallback
+    final needle = cleanName.toLowerCase();
+    final libMatches = tracks.value.where((t) {
+      if (needle.isEmpty) return false;
+      return t.artist.toLowerCase().contains(needle);
+    }).toList();
+    final seenAlbums = <String>{};
+    final localAlbums = <AlbumSummary>[];
+    for (final t in libMatches) {
+      final alb = t.album.trim();
+      if (alb.isNotEmpty && seenAlbums.add(alb.toLowerCase())) {
+        localAlbums.add(AlbumSummary(
+          id: t.albumId,
+          title: alb,
+          artist: t.artist,
+          artistId: t.artistId,
+          thumbnail: t.thumbnail.isNotEmpty ? t.thumbnail : t.thumbnailUrl,
+        ));
+      }
+    }
+    return ArtistDetail(
+      id: cleanId,
+      name: cleanName.isNotEmpty ? cleanName : 'Artist',
+      thumbnail: libMatches.isNotEmpty
+          ? (libMatches.first.thumbnail.isNotEmpty
+              ? libMatches.first.thumbnail
+              : libMatches.first.thumbnailUrl)
+          : '',
+      topSongs: libMatches,
+      albums: localAlbums,
+      source: 'library',
+    );
+  }
+
+  /// Loads a YouTube Music Album/Single page by browseId,
+  /// with optional local library fallback matching [fallbackTitle].
+  Future<AlbumDetail> getAlbumDetail(
+    String id, {
+    String? fallbackTitle,
+    String? fallbackArtist,
+  }) async {
+    final cleanId = id.trim();
+    if (cleanId.isNotEmpty) {
+      try {
+        final res = await ApiClient.instance
+            .getDaemonSlow('/api/v1/music/album?id=${Uri.encodeComponent(cleanId)}');
+        if (res is Map) {
+          final detail = AlbumDetail.fromJson(Map<String, dynamic>.from(res));
+          if (detail.tracks.isNotEmpty) rememberTracks(detail.tracks);
+          if (detail.title.isNotEmpty || detail.tracks.isNotEmpty) {
+            return detail;
+          }
+        }
+      } catch (e) {
+        debugPrint('Album detail fetch note (falling back to library): $e');
+      }
+    }
+
+    final titleNeedle = (fallbackTitle ?? '').trim().toLowerCase();
+    final libTracks = titleNeedle.isEmpty
+        ? const <MusicTrack>[]
+        : tracks.value
+            .where((t) => t.album.trim().toLowerCase() == titleNeedle)
+            .toList();
+    return AlbumDetail(
+      id: cleanId,
+      title: (fallbackTitle ?? '').trim().isNotEmpty ? fallbackTitle!.trim() : 'Album',
+      artist: (fallbackArtist ?? '').trim().isNotEmpty
+          ? fallbackArtist!.trim()
+          : (libTracks.isNotEmpty ? libTracks.first.artist : ''),
+      thumbnail: libTracks.isNotEmpty
+          ? (libTracks.first.thumbnail.isNotEmpty
+              ? libTracks.first.thumbnail
+              : libTracks.first.thumbnailUrl)
+          : '',
+      tracks: libTracks,
+      trackCount: libTracks.length,
+    );
   }
 
   /// Download a search result to the daemon's library (artist folders).

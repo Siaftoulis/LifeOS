@@ -118,7 +118,7 @@ func parseInnerTubeSearchResults(root map[string]any) []SearchResult {
 		// 1. Top card shelf (e.g. direct hit)
 		if card, ok := secMap["musicCardShelfRenderer"].(map[string]any); ok {
 			track := parseCardShelf(card)
-			if track.ID != "" && !seen[track.ID] {
+			if isPlayableSearchResult(track) && !seen[track.ID] {
 				seen[track.ID] = true
 				results = append(results, track)
 			}
@@ -146,7 +146,7 @@ func parseInnerTubeSearchResults(root map[string]any) []SearchResult {
 				continue
 			}
 			track := parseResponsiveListItem(renderer)
-			if track.ID != "" && track.Title != "" && !seen[track.ID] {
+			if isPlayableSearchResult(track) && !seen[track.ID] {
 				seen[track.ID] = true
 				results = append(results, track)
 			}
@@ -156,10 +156,17 @@ func parseInnerTubeSearchResults(root map[string]any) []SearchResult {
 	return results
 }
 
+func isPlayableSearchResult(r SearchResult) bool {
+	if r.ID == "" || r.Title == "" {
+		return false
+	}
+	return r.ResultType == "" || r.ResultType == "song" || r.ResultType == "video"
+}
+
 func parseCardShelf(card map[string]any) SearchResult {
 	var track SearchResult
 
-	// Title & VideoID from title runs
+	// Title & VideoID (or BrowseID for artist/album top hits) from title runs
 	if titleObj, ok := card["title"].(map[string]any); ok {
 		if runs, ok := titleObj["runs"].([]any); ok && len(runs) > 0 {
 			if r0, ok := runs[0].(map[string]any); ok {
@@ -167,6 +174,24 @@ func parseCardShelf(card map[string]any) SearchResult {
 				if nav, ok := r0["navigationEndpoint"].(map[string]any); ok {
 					if watch, ok := nav["watchEndpoint"].(map[string]any); ok {
 						track.ID, _ = watch["videoId"].(string)
+						track.ResultType = "song"
+					} else if browse, ok := nav["browseEndpoint"].(map[string]any); ok {
+						browseID, _ := browse["browseId"].(string)
+						pt := extractPageType(browse)
+						if strings.Contains(pt, "ARTIST") {
+							track.ID = browseID
+							track.ArtistID = browseID
+							track.Artist = track.Title
+							track.ResultType = "artist"
+						} else if strings.Contains(pt, "ALBUM") {
+							track.ID = browseID
+							track.AlbumID = browseID
+							track.Album = track.Title
+							track.ResultType = "album"
+						} else if strings.Contains(pt, "PLAYLIST") {
+							track.ID = browseID
+							track.ResultType = "playlist"
+						}
 					}
 				}
 			}
@@ -177,6 +202,7 @@ func parseCardShelf(card map[string]any) SearchResult {
 	if subObj, ok := card["subtitle"].(map[string]any); ok {
 		if runs, ok := subObj["runs"].([]any); ok {
 			var artistParts []string
+			var subTokens []string
 			for _, r := range runs {
 				rMap, ok := r.(map[string]any)
 				if !ok {
@@ -184,7 +210,30 @@ func parseCardShelf(card map[string]any) SearchResult {
 				}
 				txt, _ := rMap["text"].(string)
 				txtTrimmed := strings.TrimSpace(txt)
-				if txtTrimmed == "" || txtTrimmed == "•" || strings.EqualFold(txtTrimmed, "Song") || strings.EqualFold(txtTrimmed, "Video") {
+				if txtTrimmed == "" || txtTrimmed == "•" {
+					continue
+				}
+				subTokens = append(subTokens, txtTrimmed)
+				if strings.EqualFold(txtTrimmed, "Song") {
+					if track.ResultType == "" {
+						track.ResultType = "song"
+					}
+					continue
+				}
+				if strings.EqualFold(txtTrimmed, "Video") {
+					if track.ResultType == "" {
+						track.ResultType = "video"
+					}
+					continue
+				}
+				if strings.EqualFold(txtTrimmed, "Artist") {
+					track.ResultType = "artist"
+					continue
+				}
+				if strings.EqualFold(txtTrimmed, "Album") || strings.EqualFold(txtTrimmed, "EP") || strings.EqualFold(txtTrimmed, "Single") {
+					if track.ResultType == "" {
+						track.ResultType = "album"
+					}
 					continue
 				}
 				if strings.Contains(txtTrimmed, ":") && isDurationString(txtTrimmed) {
@@ -195,9 +244,29 @@ func parseCardShelf(card map[string]any) SearchResult {
 					track.Views = txtTrimmed
 					continue
 				}
+				if nav, ok := rMap["navigationEndpoint"].(map[string]any); ok {
+					if browse, ok := nav["browseEndpoint"].(map[string]any); ok {
+						browseID, _ := browse["browseId"].(string)
+						pageType := extractPageType(browse)
+						if strings.Contains(pageType, "ARTIST") || strings.Contains(pageType, "USER") {
+							if track.ArtistID == "" && browseID != "" {
+								track.ArtistID = browseID
+							}
+							artistParts = append(artistParts, txtTrimmed)
+							continue
+						} else if strings.Contains(pageType, "ALBUM") {
+							if track.AlbumID == "" && browseID != "" {
+								track.AlbumID = browseID
+							}
+							track.Album = txtTrimmed
+							continue
+						}
+					}
+				}
 				artistParts = append(artistParts, txtTrimmed)
 			}
-			if len(artistParts) > 0 {
+			track.Subtitle = strings.Join(subTokens, " • ")
+			if track.ResultType != "artist" && len(artistParts) > 0 {
 				track.Artist = joinArtistTokens(artistParts)
 			}
 		}
@@ -205,24 +274,54 @@ func parseCardShelf(card map[string]any) SearchResult {
 
 	// Thumbnail
 	if thumbObj, ok := card["thumbnail"].(map[string]any); ok {
-		track.Thumbnail = extractThumbnailFromObj(thumbObj, track.ID)
+		if track.ResultType == "artist" {
+			track.Thumbnail = extractRawThumbnail(thumbObj)
+		} else {
+			track.Thumbnail = extractThumbnailFromObj(thumbObj, track.ID)
+		}
 	}
 
-	track.Title, track.Artist = normalizeSearchDisplay(track.Title, track.Artist)
+	if track.ResultType == "song" || track.ResultType == "video" || track.ResultType == "" {
+		track.Title, track.Artist = normalizeSearchDisplay(track.Title, track.Artist)
+		if track.ResultType == "" && track.ID != "" {
+			track.ResultType = "song"
+		}
+	}
 	return track
 }
 
 func parseResponsiveListItem(renderer map[string]any) SearchResult {
 	var track SearchResult
 
-	// Extract Video ID
+	// Extract Video ID (preferred for playable items)
 	if pl, ok := renderer["playlistItemData"].(map[string]any); ok {
 		track.ID, _ = pl["videoId"].(string)
+		if track.ID != "" {
+			track.ResultType = "song"
+		}
 	}
 	if track.ID == "" {
 		if nav, ok := renderer["navigationEndpoint"].(map[string]any); ok {
 			if watch, ok := nav["watchEndpoint"].(map[string]any); ok {
 				track.ID, _ = watch["videoId"].(string)
+				if track.ID != "" {
+					track.ResultType = "song"
+				}
+			} else if browse, ok := nav["browseEndpoint"].(map[string]any); ok {
+				browseID, _ := browse["browseId"].(string)
+				pt := extractPageType(browse)
+				if strings.Contains(pt, "ARTIST") {
+					track.ID = browseID
+					track.ArtistID = browseID
+					track.ResultType = "artist"
+				} else if strings.Contains(pt, "ALBUM") {
+					track.ID = browseID
+					track.AlbumID = browseID
+					track.ResultType = "album"
+				} else if strings.Contains(pt, "PLAYLIST") {
+					track.ID = browseID
+					track.ResultType = "playlist"
+				}
 			}
 		}
 	}
@@ -239,6 +338,7 @@ func parseResponsiveListItem(renderer map[string]any) SearchResult {
 						if nav, ok := r0["navigationEndpoint"].(map[string]any); ok {
 							if watch, ok := nav["watchEndpoint"].(map[string]any); ok {
 								track.ID, _ = watch["videoId"].(string)
+								track.ResultType = "song"
 							}
 						}
 					}
@@ -251,6 +351,7 @@ func parseResponsiveListItem(renderer map[string]any) SearchResult {
 		if col1, ok := flexCols[1].(map[string]any)["musicResponsiveListItemFlexColumnRenderer"].(map[string]any); ok {
 			if runs, ok := col1["text"].(map[string]any)["runs"].([]any); ok {
 				var artistParts []string
+				var subTokens []string
 				for _, r := range runs {
 					rMap, ok := r.(map[string]any)
 					if !ok {
@@ -258,7 +359,28 @@ func parseResponsiveListItem(renderer map[string]any) SearchResult {
 					}
 					txt, _ := rMap["text"].(string)
 					txtTrimmed := strings.TrimSpace(txt)
-					if txtTrimmed == "" || txtTrimmed == "•" || strings.EqualFold(txtTrimmed, "Song") || strings.EqualFold(txtTrimmed, "Video") {
+					if txtTrimmed == "" || txtTrimmed == "•" {
+						continue
+					}
+					subTokens = append(subTokens, txtTrimmed)
+					if strings.EqualFold(txtTrimmed, "Song") {
+						if track.ResultType == "" {
+							track.ResultType = "song"
+						}
+						continue
+					}
+					if strings.EqualFold(txtTrimmed, "Video") {
+						track.ResultType = "video"
+						continue
+					}
+					if strings.EqualFold(txtTrimmed, "Artist") {
+						track.ResultType = "artist"
+						continue
+					}
+					if strings.EqualFold(txtTrimmed, "Album") || strings.EqualFold(txtTrimmed, "EP") || strings.EqualFold(txtTrimmed, "Single") {
+						if track.ResultType == "" {
+							track.ResultType = "album"
+						}
 						continue
 					}
 					if strings.Contains(txtTrimmed, ":") && isDurationString(txtTrimmed) {
@@ -269,18 +391,32 @@ func parseResponsiveListItem(renderer map[string]any) SearchResult {
 						track.Views = txtTrimmed
 						continue
 					}
-					// Check navigation endpoint for page type (artist vs album)
+					// Check navigation endpoint for page type (artist vs album) and capture browseId
 					if nav, ok := rMap["navigationEndpoint"].(map[string]any); ok {
 						if browse, ok := nav["browseEndpoint"].(map[string]any); ok {
+							browseID, _ := browse["browseId"].(string)
 							pageType := extractPageType(browse)
 							if strings.Contains(pageType, "ARTIST") || strings.Contains(pageType, "USER") {
+								if track.ArtistID == "" && browseID != "" {
+									track.ArtistID = browseID
+								}
 								artistParts = append(artistParts, txtTrimmed)
 								continue
 							} else if strings.Contains(pageType, "ALBUM") {
+								if track.AlbumID == "" && browseID != "" {
+									track.AlbumID = browseID
+								}
 								track.Album = txtTrimmed
 								continue
 							}
 						}
+					}
+					if track.ResultType == "artist" || track.ResultType == "album" || track.ResultType == "playlist" {
+						// Ignore year tokens in artist list for album subtitles
+						if !looksLikeAlbum(txtTrimmed) {
+							artistParts = append(artistParts, txtTrimmed)
+						}
+						continue
 					}
 					if len(artistParts) == 0 {
 						artistParts = append(artistParts, txtTrimmed)
@@ -290,7 +426,10 @@ func parseResponsiveListItem(renderer map[string]any) SearchResult {
 						artistParts = append(artistParts, txtTrimmed)
 					}
 				}
-				if len(artistParts) > 0 {
+				track.Subtitle = strings.Join(subTokens, " • ")
+				if track.ResultType == "artist" {
+					track.Artist = track.Title
+				} else if len(artistParts) > 0 {
 					track.Artist = joinArtistTokens(artistParts)
 				}
 			}
@@ -314,13 +453,22 @@ func parseResponsiveListItem(renderer map[string]any) SearchResult {
 
 	// Thumbnail
 	if thumbObj, ok := renderer["thumbnail"].(map[string]any); ok {
-		track.Thumbnail = extractThumbnailFromObj(thumbObj, track.ID)
+		if track.ResultType == "artist" {
+			track.Thumbnail = extractRawThumbnail(thumbObj)
+		} else {
+			track.Thumbnail = extractThumbnailFromObj(thumbObj, track.ID)
+		}
 	}
-	if track.Thumbnail == "" && track.ID != "" {
+	if track.Thumbnail == "" && track.ID != "" && (track.ResultType == "song" || track.ResultType == "video" || track.ResultType == "") {
 		track.Thumbnail = "https://i.ytimg.com/vi/" + track.ID + "/hqdefault.jpg"
 	}
 
-	track.Title, track.Artist = normalizeSearchDisplay(track.Title, track.Artist)
+	if track.ResultType == "song" || track.ResultType == "video" || track.ResultType == "" {
+		track.Title, track.Artist = normalizeSearchDisplay(track.Title, track.Artist)
+		if track.ResultType == "" && track.ID != "" {
+			track.ResultType = "song"
+		}
+	}
 	return track
 }
 
@@ -480,6 +628,33 @@ func extractThumbnailFromObj(thumbObj map[string]any, id string) string {
 		return "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
 	}
 	return ""
+}
+
+// extractRawThumbnail returns the highest-resolution thumbnail URL directly
+// without replacing artist avatar URLs (yt3.googleusercontent.com).
+func extractRawThumbnail(thumbObj map[string]any) string {
+	var thumbs []any
+	if musicThumb, ok := thumbObj["musicThumbnailRenderer"].(map[string]any); ok {
+		if tObj, ok := musicThumb["thumbnail"].(map[string]any); ok {
+			thumbs, _ = tObj["thumbnails"].([]any)
+		}
+	} else if tObj, ok := thumbObj["thumbnail"].(map[string]any); ok {
+		thumbs, _ = tObj["thumbnails"].([]any)
+	} else if tArr, ok := thumbObj["thumbnails"].([]any); ok {
+		thumbs = tArr
+	}
+	if len(thumbs) == 0 {
+		return ""
+	}
+	last, ok := thumbs[len(thumbs)-1].(map[string]any)
+	if !ok {
+		return ""
+	}
+	u, _ := last["url"].(string)
+	if u == "" {
+		return ""
+	}
+	return upgradeThumbnailQuality(u)
 }
 
 func isDurationString(s string) bool {

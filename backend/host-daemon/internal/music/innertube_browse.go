@@ -1,0 +1,1126 @@
+package music
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const innerTubeBaseURL = "https://music.youtube.com/youtubei/v1"
+
+// RichSearchResponse returns songs/videos alongside structured artist and album entities.
+type RichSearchResponse struct {
+	TopHit  *SearchResult  `json:"top_hit,omitempty"`
+	Tracks  []SearchResult `json:"tracks"`
+	Artists []ArtistItem   `json:"artists"`
+	Albums  []AlbumItem    `json:"albums"`
+}
+
+// ArtistItem represents a summarized YouTube Music artist card.
+type ArtistItem struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Thumbnail   string `json:"thumbnail"`
+	Subscribers string `json:"subscribers,omitempty"`
+}
+
+// AlbumItem represents a summarized YouTube Music album/single card.
+type AlbumItem struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist,omitempty"`
+	ArtistID   string `json:"artist_id,omitempty"`
+	Year       string `json:"year,omitempty"`
+	Type       string `json:"type,omitempty"` // Album, Single, EP
+	Thumbnail  string `json:"thumbnail"`
+}
+
+// ArtistDetail is the full YouTube Music Artist page payload.
+type ArtistDetail struct {
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Thumbnail      string         `json:"thumbnail"`
+	Description    string         `json:"description,omitempty"`
+	Subscribers    string         `json:"subscribers,omitempty"`
+	TopSongs       []SearchResult `json:"top_songs"`
+	Albums         []AlbumItem    `json:"albums"`
+	Singles        []AlbumItem    `json:"singles"`
+	RelatedArtists []ArtistItem   `json:"related_artists"`
+	Source         string         `json:"source"` // "innertube" or "library"
+}
+
+// AlbumDetail is the full YouTube Music Album/Single page payload.
+type AlbumDetail struct {
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Artist      string         `json:"artist"`
+	ArtistID    string         `json:"artist_id,omitempty"`
+	Year        string         `json:"year,omitempty"`
+	Type        string         `json:"type,omitempty"`
+	Thumbnail   string         `json:"thumbnail"`
+	Description string         `json:"description,omitempty"`
+	Tracks      []SearchResult `json:"tracks"`
+	TrackCount  int            `json:"track_count"`
+}
+
+type browseCacheEntry struct {
+	data      any
+	expiresAt time.Time
+}
+
+var (
+	browseCacheMu sync.RWMutex
+	browseCache   = make(map[string]browseCacheEntry)
+)
+
+const browseCacheTTL = 20 * time.Minute
+
+func getCachedBrowse(key string) (any, bool) {
+	browseCacheMu.RLock()
+	defer browseCacheMu.RUnlock()
+	e, ok := browseCache[key]
+	if !ok || time.Now().After(e.expiresAt) {
+		return nil, false
+	}
+	return e.data, true
+}
+
+func setCachedBrowse(key string, val any) {
+	browseCacheMu.Lock()
+	defer browseCacheMu.Unlock()
+	if len(browseCache) > 300 {
+		now := time.Now()
+		for k, v := range browseCache {
+			if now.After(v.expiresAt) {
+				delete(browseCache, k)
+			}
+		}
+	}
+	browseCache[key] = browseCacheEntry{
+		data:      val,
+		expiresAt: time.Now().Add(browseCacheTTL),
+	}
+}
+
+func innerTubePost(ctx context.Context, endpoint string, body map[string]any) (map[string]any, error) {
+	payload := map[string]any{
+		"context": map[string]any{
+			"client": map[string]any{
+				"clientName":    "WEB_REMIX",
+				"clientVersion": "1.20250101.01.00",
+				"hl":            "en",
+				"gl":            "US",
+			},
+		},
+	}
+	for k, v := range body {
+		payload[k] = v
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal innertube %s payload: %w", endpoint, err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, innerTubeBaseURL+"/"+endpoint+"?prettyPrint=false", bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("create innertube %s request: %w", endpoint, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0")
+	req.Header.Set("Referer", "https://music.youtube.com/")
+	req.Header.Set("Origin", "https://music.youtube.com")
+
+	resp, err := innerTubeHTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("innertube %s request failed: %w", endpoint, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("innertube %s returned HTTP %d", endpoint, resp.StatusCode)
+	}
+
+	respData, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read innertube %s response: %w", endpoint, err)
+	}
+
+	var root map[string]any
+	if err := json.Unmarshal(respData, &root); err != nil {
+		return nil, fmt.Errorf("decode innertube %s response: %w", endpoint, err)
+	}
+	return root, nil
+}
+
+// SearchInnerTubeRich queries YouTube Music search and groups tracks, artists, and albums.
+func SearchInnerTubeRich(ctx context.Context, query string) (RichSearchResponse, error) {
+	query = strings.TrimSpace(query)
+	out := RichSearchResponse{
+		Tracks:  []SearchResult{},
+		Artists: []ArtistItem{},
+		Albums:  []AlbumItem{},
+	}
+	if query == "" {
+		return out, nil
+	}
+
+	root, err := innerTubePost(ctx, "search", map[string]any{"query": query})
+	if err != nil {
+		return out, err
+	}
+	return parseInnerTubeRichSearch(root), nil
+}
+
+func parseInnerTubeRichSearch(root map[string]any) RichSearchResponse {
+	out := RichSearchResponse{
+		Tracks:  []SearchResult{},
+		Artists: []ArtistItem{},
+		Albums:  []AlbumItem{},
+	}
+	seenTracks := make(map[string]bool)
+	seenArtists := make(map[string]bool)
+	seenAlbums := make(map[string]bool)
+
+	secContents := extractSearchSections(root)
+	for _, sec := range secContents {
+		secMap, ok := sec.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		if card, ok := secMap["musicCardShelfRenderer"].(map[string]any); ok {
+			hit := parseCardShelf(card)
+			if hit.ID != "" && hit.Title != "" {
+				hitCopy := hit
+				out.TopHit = &hitCopy
+				switch hit.ResultType {
+				case "artist":
+					if !seenArtists[hit.ID] {
+						seenArtists[hit.ID] = true
+						out.Artists = append(out.Artists, ArtistItem{
+							ID:          hit.ID,
+							Name:        hit.Title,
+							Thumbnail:   hit.Thumbnail,
+							Subscribers: hit.Views,
+						})
+					}
+				case "album":
+					if !seenAlbums[hit.ID] {
+						seenAlbums[hit.ID] = true
+						out.Albums = append(out.Albums, AlbumItem{
+							ID:        hit.ID,
+							Title:     hit.Title,
+							Artist:    hit.Artist,
+							ArtistID:  hit.ArtistID,
+							Thumbnail: hit.Thumbnail,
+						})
+					}
+				default:
+					if isPlayableSearchResult(hit) && !seenTracks[hit.ID] {
+						seenTracks[hit.ID] = true
+						out.Tracks = append(out.Tracks, hit)
+					}
+				}
+			}
+		}
+
+		var listItems []any
+		if itemSec, ok := secMap["itemSectionRenderer"].(map[string]any); ok {
+			listItems, _ = itemSec["contents"].([]any)
+		} else if shelf, ok := secMap["musicShelfRenderer"].(map[string]any); ok {
+			listItems, _ = shelf["contents"].([]any)
+		}
+
+		for _, itm := range listItems {
+			itmMap, ok := itm.(map[string]any)
+			if !ok {
+				continue
+			}
+			renderer, ok := itmMap["musicResponsiveListItemRenderer"].(map[string]any)
+			if !ok {
+				continue
+			}
+			item := parseResponsiveListItem(renderer)
+			if item.ID == "" || item.Title == "" {
+				continue
+			}
+			switch item.ResultType {
+			case "artist":
+				if !seenArtists[item.ID] {
+					seenArtists[item.ID] = true
+					out.Artists = append(out.Artists, ArtistItem{
+						ID:          item.ID,
+						Name:        item.Title,
+						Thumbnail:   item.Thumbnail,
+						Subscribers: item.Views,
+					})
+				}
+			case "album":
+				if !seenAlbums[item.ID] {
+					seenAlbums[item.ID] = true
+					year := extractYearToken(item.Subtitle)
+					out.Albums = append(out.Albums, AlbumItem{
+						ID:        item.ID,
+						Title:     item.Title,
+						Artist:    item.Artist,
+						ArtistID:  item.ArtistID,
+						Year:      year,
+						Type:      extractReleaseType(item.Subtitle),
+						Thumbnail: item.Thumbnail,
+					})
+				}
+			default:
+				if isPlayableSearchResult(item) && !seenTracks[item.ID] {
+					seenTracks[item.ID] = true
+					out.Tracks = append(out.Tracks, item)
+				}
+			}
+		}
+	}
+
+	return out
+}
+
+func extractSearchSections(root map[string]any) []any {
+	contents, ok := root["contents"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	tabbed, ok := contents["tabbedSearchResultsRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	tabs, ok := tabbed["tabs"].([]any)
+	if !ok || len(tabs) == 0 {
+		return nil
+	}
+	tab0, ok := tabs[0].(map[string]any)["tabRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	tabContent, ok := tab0["content"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	sectionList, ok := tabContent["sectionListRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	secContents, _ := sectionList["contents"].([]any)
+	return secContents
+}
+
+// FetchArtistDetail loads a full YouTube Music artist profile by browseId.
+func FetchArtistDetail(ctx context.Context, browseID string) (ArtistDetail, error) {
+	browseID = strings.TrimSpace(browseID)
+	if browseID == "" {
+		return ArtistDetail{}, fmt.Errorf("missing artist browse id")
+	}
+	cacheKey := "artist:" + browseID
+	if cached, ok := getCachedBrowse(cacheKey); ok {
+		if d, ok := cached.(ArtistDetail); ok {
+			return d, nil
+		}
+	}
+
+	root, err := innerTubePost(ctx, "browse", map[string]any{"browseId": browseID})
+	if err != nil {
+		return ArtistDetail{}, err
+	}
+	detail := parseArtistBrowseResponse(browseID, root)
+	if detail.Name != "" {
+		setCachedBrowse(cacheKey, detail)
+	}
+	return detail, nil
+}
+
+// ResolveArtistByName finds an artist browseId via InnerTube search and returns full detail,
+// falling back cleanly to local library tracks when offline or unmatched.
+func ResolveArtistByName(ctx context.Context, name string) (ArtistDetail, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ArtistDetail{}, fmt.Errorf("missing artist name")
+	}
+	cacheKey := "artist-name:" + strings.ToLower(name)
+	if cached, ok := getCachedBrowse(cacheKey); ok {
+		if d, ok := cached.(ArtistDetail); ok {
+			return d, nil
+		}
+	}
+
+	rich, err := SearchInnerTubeRich(ctx, name)
+	if err == nil {
+		var browseID string
+		// 1. Prefer an exact/case-insensitive artist match
+		for _, a := range rich.Artists {
+			if strings.EqualFold(a.Name, name) && a.ID != "" {
+				browseID = a.ID
+				break
+			}
+		}
+		// 2. Next prefer top artist hit
+		if browseID == "" && len(rich.Artists) > 0 {
+			browseID = rich.Artists[0].ID
+		}
+		// 3. Fall back to artist_id parsed from top song
+		if browseID == "" {
+			for _, t := range rich.Tracks {
+				if t.ArtistID != "" && strings.Contains(strings.ToLower(t.Artist), strings.ToLower(name)) {
+					browseID = t.ArtistID
+					break
+				}
+			}
+		}
+		if browseID == "" && len(rich.Tracks) > 0 {
+			for _, t := range rich.Tracks {
+				if t.ArtistID != "" {
+					browseID = t.ArtistID
+					break
+				}
+			}
+		}
+		if browseID != "" {
+			detail, bErr := FetchArtistDetail(ctx, browseID)
+			if bErr == nil && detail.Name != "" {
+				setCachedBrowse(cacheKey, detail)
+				return detail, nil
+			}
+		}
+	}
+
+	// Library fallback so tapping offline/local artists still opens a rich page.
+	fallback := buildLibraryArtistFallback(ctx, name)
+	return fallback, nil
+}
+
+func buildLibraryArtistFallback(ctx context.Context, name string) ArtistDetail {
+	detail := ArtistDetail{
+		ID:             "",
+		Name:           name,
+		TopSongs:       []SearchResult{},
+		Albums:         []AlbumItem{},
+		Singles:        []AlbumItem{},
+		RelatedArtists: []ArtistItem{},
+		Source:         "library",
+	}
+	if DB == nil {
+		return detail
+	}
+	rows, err := DB.QueryContext(ctx,
+		`SELECT id, title, artist, album, duration, COALESCE(NULLIF(thumbnail, ''), thumbnail_url, '')
+		 FROM music_tracks WHERE LOWER(artist) LIKE ? ORDER BY title`,
+		"%"+strings.ToLower(name)+"%",
+	)
+	if err != nil {
+		return detail
+	}
+	defer rows.Close()
+
+	seenAlbums := make(map[string]bool)
+	for rows.Next() {
+		var r SearchResult
+		if err := rows.Scan(&r.ID, &r.Title, &r.Artist, &r.Album, &r.Duration, &r.Thumbnail); err != nil {
+			continue
+		}
+		r.ResultType = "song"
+		detail.TopSongs = append(detail.TopSongs, r)
+		if detail.Thumbnail == "" && r.Thumbnail != "" {
+			detail.Thumbnail = r.Thumbnail
+		}
+		alb := strings.TrimSpace(r.Album)
+		if alb != "" && !seenAlbums[strings.ToLower(alb)] {
+			seenAlbums[strings.ToLower(alb)] = true
+			detail.Albums = append(detail.Albums, AlbumItem{
+				ID:        "",
+				Title:     alb,
+				Artist:    r.Artist,
+				Type:      "Album",
+				Thumbnail: r.Thumbnail,
+			})
+		}
+	}
+	return detail
+}
+
+func parseArtistBrowseResponse(browseID string, root map[string]any) ArtistDetail {
+	detail := ArtistDetail{
+		ID:             browseID,
+		TopSongs:       []SearchResult{},
+		Albums:         []AlbumItem{},
+		Singles:        []AlbumItem{},
+		RelatedArtists: []ArtistItem{},
+		Source:         "innertube",
+	}
+
+	if header, ok := root["header"].(map[string]any); ok {
+		for _, key := range []string{"musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer", "musicHeaderRenderer"} {
+			h, ok := header[key].(map[string]any)
+			if !ok {
+				continue
+			}
+			if t := extractRunsText(h["title"]); t != "" {
+				detail.Name = t
+			}
+			if d := extractRunsText(h["description"]); d != "" {
+				detail.Description = d
+			}
+			if thumbObj, ok := h["thumbnail"].(map[string]any); ok {
+				if u := extractRawThumbnail(thumbObj); u != "" {
+					detail.Thumbnail = u
+				}
+			}
+			if detail.Thumbnail == "" {
+				if fgThumb, ok := h["foregroundThumbnail"].(map[string]any); ok {
+					if u := extractRawThumbnail(fgThumb); u != "" {
+						detail.Thumbnail = u
+					}
+				}
+			}
+			if subBtn, ok := h["subscriptionButton"].(map[string]any); ok {
+				if sr, ok := subBtn["subscribeButtonRenderer"].(map[string]any); ok {
+					if txt := extractRunsText(sr["subscriberCountText"]); txt != "" {
+						detail.Subscribers = txt
+					} else if txt := extractRunsText(sr["longSubscriberCountText"]); txt != "" {
+						detail.Subscribers = txt
+					}
+				}
+			}
+			break
+		}
+	}
+
+	secContents := extractBrowseSections(root)
+	for _, sec := range secContents {
+		secMap, ok := sec.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		// Top songs shelf
+		if shelf, ok := secMap["musicShelfRenderer"].(map[string]any); ok {
+			items, _ := shelf["contents"].([]any)
+			for _, itm := range items {
+				itmMap, ok := itm.(map[string]any)
+				if !ok {
+					continue
+				}
+				renderer, ok := itmMap["musicResponsiveListItemRenderer"].(map[string]any)
+				if !ok {
+					continue
+				}
+				track := parseResponsiveListItem(renderer)
+				if track.ID == "" || track.Title == "" {
+					continue
+				}
+				if track.Artist == "" && detail.Name != "" {
+					track.Artist = detail.Name
+				}
+				if track.ArtistID == "" {
+					track.ArtistID = browseID
+				}
+				track.ResultType = "song"
+				detail.TopSongs = append(detail.TopSongs, track)
+			}
+		}
+
+		// Carousel shelves: Albums, Singles & EPs, Fans might also like
+		if carousel, ok := secMap["musicCarouselShelfRenderer"].(map[string]any); ok {
+			title := strings.ToLower(extractCarouselTitle(carousel))
+			items, _ := carousel["contents"].([]any)
+			for _, itm := range items {
+				itmMap, ok := itm.(map[string]any)
+				if !ok {
+					continue
+				}
+				twoRow, ok := itmMap["musicTwoRowItemRenderer"].(map[string]any)
+				if !ok {
+					continue
+				}
+				entry := parseTwoRowItem(twoRow)
+				if entry.ID == "" || entry.Title == "" {
+					continue
+				}
+				switch {
+				case strings.Contains(title, "single"):
+					detail.Singles = append(detail.Singles, AlbumItem{
+						ID:        entry.ID,
+						Title:     entry.Title,
+						Artist:    detail.Name,
+						ArtistID:  browseID,
+						Year:      extractYearToken(entry.Subtitle),
+						Type:      "Single",
+						Thumbnail: entry.Thumbnail,
+					})
+				case strings.Contains(title, "album"):
+					detail.Albums = append(detail.Albums, AlbumItem{
+						ID:        entry.ID,
+						Title:     entry.Title,
+						Artist:    detail.Name,
+						ArtistID:  browseID,
+						Year:      extractYearToken(entry.Subtitle),
+						Type:      "Album",
+						Thumbnail: entry.Thumbnail,
+					})
+				case strings.Contains(title, "like") || strings.Contains(title, "related") || entry.ResultType == "artist":
+					detail.RelatedArtists = append(detail.RelatedArtists, ArtistItem{
+						ID:          entry.ID,
+						Name:        entry.Title,
+						Thumbnail:   entry.Thumbnail,
+						Subscribers: entry.Subtitle,
+					})
+				}
+			}
+		}
+	}
+
+	return detail
+}
+
+// FetchAlbumDetail loads a full YouTube Music album/single page by browseId.
+func FetchAlbumDetail(ctx context.Context, browseID string) (AlbumDetail, error) {
+	browseID = strings.TrimSpace(browseID)
+	if browseID == "" {
+		return AlbumDetail{}, fmt.Errorf("missing album browse id")
+	}
+	cacheKey := "album:" + browseID
+	if cached, ok := getCachedBrowse(cacheKey); ok {
+		if d, ok := cached.(AlbumDetail); ok {
+			return d, nil
+		}
+	}
+
+	root, err := innerTubePost(ctx, "browse", map[string]any{"browseId": browseID})
+	if err != nil {
+		return AlbumDetail{}, err
+	}
+	detail := parseAlbumBrowseResponse(browseID, root)
+	if detail.Title != "" {
+		setCachedBrowse(cacheKey, detail)
+	}
+	return detail, nil
+}
+
+func parseAlbumBrowseResponse(browseID string, root map[string]any) AlbumDetail {
+	detail := AlbumDetail{
+		ID:     browseID,
+		Tracks: []SearchResult{},
+	}
+
+	// Check both legacy header and modern twoColumnBrowseResultsRenderer header
+	headers := []map[string]any{}
+	if h, ok := root["header"].(map[string]any); ok {
+		for _, key := range []string{"musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"} {
+			if m, ok := h[key].(map[string]any); ok {
+				headers = append(headers, m)
+			}
+		}
+	}
+	if contents, ok := root["contents"].(map[string]any); ok {
+		if twoCol, ok := contents["twoColumnBrowseResultsRenderer"].(map[string]any); ok {
+			if tabs, ok := twoCol["tabs"].([]any); ok && len(tabs) > 0 {
+				if tab0, ok := tabs[0].(map[string]any)["tabRenderer"].(map[string]any); ok {
+					if tabContent, ok := tab0["content"].(map[string]any); ok {
+						if sl, ok := tabContent["sectionListRenderer"].(map[string]any); ok {
+							if sc, ok := sl["contents"].([]any); ok {
+								for _, item := range sc {
+									if m, ok := item.(map[string]any); ok {
+										if rh, ok := m["musicResponsiveHeaderRenderer"].(map[string]any); ok {
+											headers = append(headers, rh)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for _, h := range headers {
+		if detail.Title == "" {
+			detail.Title = extractRunsText(h["title"])
+		}
+		if detail.Thumbnail == "" {
+			if thumbObj, ok := h["thumbnail"].(map[string]any); ok {
+				detail.Thumbnail = extractRawThumbnail(thumbObj)
+			}
+		}
+		if detail.Description == "" {
+			if descObj, ok := h["description"].(map[string]any); ok {
+				if shelf, ok := descObj["musicDescriptionShelfRenderer"].(map[string]any); ok {
+					detail.Description = extractRunsText(shelf["description"])
+				} else {
+					detail.Description = extractRunsText(descObj)
+				}
+			}
+		}
+		if sub, ok := h["subtitle"].(map[string]any); ok {
+			if runs, ok := sub["runs"].([]any); ok {
+				for _, r := range runs {
+					rm, ok := r.(map[string]any)
+					if !ok {
+						continue
+					}
+					txt := strings.TrimSpace(fmt.Sprint(rm["text"]))
+					if txt == "" || txt == "•" {
+						continue
+					}
+					if detail.Type == "" && (strings.EqualFold(txt, "Album") || strings.EqualFold(txt, "Single") || strings.EqualFold(txt, "EP")) {
+						detail.Type = txt
+					} else if detail.Year == "" && looksLikeAlbum(txt) {
+						detail.Year = txt
+					} else if nav, ok := rm["navigationEndpoint"].(map[string]any); ok {
+						if browse, ok := nav["browseEndpoint"].(map[string]any); ok {
+							if strings.Contains(extractPageType(browse), "ARTIST") {
+								detail.Artist = txt
+								detail.ArtistID, _ = browse["browseId"].(string)
+							}
+						}
+					} else if detail.Artist == "" && len(txt) > 1 {
+						detail.Artist = txt
+					}
+				}
+			}
+		}
+		if detail.Artist == "" {
+			if strap, ok := h["straplineTextOne"].(map[string]any); ok {
+				if runs, ok := strap["runs"].([]any); ok && len(runs) > 0 {
+					if r0, ok := runs[0].(map[string]any); ok {
+						detail.Artist, _ = r0["text"].(string)
+						if nav, ok := r0["navigationEndpoint"].(map[string]any); ok {
+							if browse, ok := nav["browseEndpoint"].(map[string]any); ok {
+								detail.ArtistID, _ = browse["browseId"].(string)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	secContents := extractBrowseSections(root)
+	for _, sec := range secContents {
+		secMap, ok := sec.(map[string]any)
+		if !ok {
+			continue
+		}
+		shelf, ok := secMap["musicShelfRenderer"].(map[string]any)
+		if !ok {
+			continue
+		}
+		items, _ := shelf["contents"].([]any)
+		for _, itm := range items {
+			itmMap, ok := itm.(map[string]any)
+			if !ok {
+				continue
+			}
+			renderer, ok := itmMap["musicResponsiveListItemRenderer"].(map[string]any)
+			if !ok {
+				continue
+			}
+			track := parseResponsiveListItem(renderer)
+			if track.ID == "" || track.Title == "" {
+				continue
+			}
+			if track.Artist == "" {
+				track.Artist = detail.Artist
+			}
+			if track.ArtistID == "" {
+				track.ArtistID = detail.ArtistID
+			}
+			track.Album = detail.Title
+			track.AlbumID = browseID
+			if detail.Thumbnail != "" {
+				track.Thumbnail = detail.Thumbnail
+			}
+			track.ResultType = "song"
+			detail.Tracks = append(detail.Tracks, track)
+		}
+	}
+	detail.TrackCount = len(detail.Tracks)
+	return detail
+}
+
+// FetchInnerTubeRadio fetches YouTube Music's Up Next radio queue directly via InnerTube /next
+// in sub-second latency, returning clean tracks with artist_id and album_id.
+func FetchInnerTubeRadio(ctx context.Context, seedID string, limit int) ([]RecommendedTrack, error) {
+	seedID = strings.TrimSpace(seedID)
+	if len(seedID) != 11 {
+		return nil, fmt.Errorf("seed id is not a YouTube video id")
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+
+	root, err := innerTubePost(ctx, "next", map[string]any{
+		"videoId":    seedID,
+		"playlistId": "RDAMVM" + seedID,
+		"isAudioOnly": true,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var tracks []RecommendedTrack
+	seen := map[string]bool{seedID: true}
+
+	items := extractNextQueueItems(root)
+	for _, itm := range items {
+		itmMap, ok := itm.(map[string]any)
+		if !ok {
+			continue
+		}
+		renderer, ok := itmMap["playlistPanelVideoRenderer"].(map[string]any)
+		if !ok {
+			continue
+		}
+		vid, _ := renderer["videoId"].(string)
+		if vid == "" || seen[vid] {
+			continue
+		}
+		title := extractRunsText(renderer["title"])
+		if title == "" {
+			continue
+		}
+
+		var artist, artistID, album, albumID string
+		if longBy, ok := renderer["longBylineText"].(map[string]any); ok {
+			if runs, ok := longBy["runs"].([]any); ok {
+				for _, r := range runs {
+					rm, ok := r.(map[string]any)
+					if !ok {
+						continue
+					}
+					txt := strings.TrimSpace(fmt.Sprint(rm["text"]))
+					if txt == "" || txt == "•" || looksLikeAlbum(txt) {
+						continue
+					}
+					if nav, ok := rm["navigationEndpoint"].(map[string]any); ok {
+						if browse, ok := nav["browseEndpoint"].(map[string]any); ok {
+							bid, _ := browse["browseId"].(string)
+							pt := extractPageType(browse)
+							if strings.Contains(pt, "ARTIST") {
+								if artist == "" {
+									artist = txt
+									artistID = bid
+								}
+								continue
+							}
+							if strings.Contains(pt, "ALBUM") {
+								album = txt
+								albumID = bid
+								continue
+							}
+						}
+					}
+					if artist == "" {
+						artist = txt
+					}
+				}
+			}
+		}
+		if artist == "" {
+			artist = extractRunsText(renderer["shortBylineText"])
+		}
+
+		var dur float64
+		if lenObj, ok := renderer["lengthText"].(map[string]any); ok {
+			durTxt := extractRunsText(lenObj)
+			if isDurationString(durTxt) {
+				dur = parseDurationString(durTxt)
+			}
+		}
+		if dur > 480 || (dur > 0 && dur < 45) {
+			continue
+		}
+
+		thumb := ""
+		if thumbObj, ok := renderer["thumbnail"].(map[string]any); ok {
+			thumb = extractRawThumbnail(thumbObj)
+		}
+		if thumb == "" {
+			thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg"
+		}
+
+		cleanTitle, extraArtist := CleanTitle(title)
+		if cleanTitle == "" {
+			cleanTitle = title
+		}
+		if artist == "" && extraArtist != "" {
+			artist = extraArtist
+		}
+		artist = cleanArtistToken(artist)
+
+		seen[vid] = true
+		tracks = append(tracks, RecommendedTrack{
+			ID:        vid,
+			Title:     cleanTitle,
+			Artist:    artist,
+			ArtistID:  artistID,
+			Album:     album,
+			AlbumID:   albumID,
+			Duration:  dur,
+			Thumbnail: thumb,
+			StreamURL: fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", vid),
+		})
+		if len(tracks) >= limit {
+			break
+		}
+	}
+
+	if len(tracks) == 0 {
+		return nil, fmt.Errorf("innertube next returned no radio tracks for %s", seedID)
+	}
+	return tracks, nil
+}
+
+func extractNextQueueItems(root map[string]any) []any {
+	contents, ok := root["contents"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	single, ok := contents["singleColumnMusicWatchNextResultsRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	tabbed, ok := single["tabbedRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	watchNext, ok := tabbed["watchNextTabbedResultsRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	tabs, ok := watchNext["tabs"].([]any)
+	if !ok || len(tabs) == 0 {
+		return nil
+	}
+	tab0, ok := tabs[0].(map[string]any)["tabRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	tabContent, ok := tab0["content"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	queue, ok := tabContent["musicQueueRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	qContent, ok := queue["content"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	panel, ok := qContent["playlistPanelRenderer"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	items, _ := panel["contents"].([]any)
+	return items
+}
+
+func extractBrowseSections(root map[string]any) []any {
+	contents, ok := root["contents"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	if single, ok := contents["singleColumnBrowseResultsRenderer"].(map[string]any); ok {
+		if tabs, ok := single["tabs"].([]any); ok && len(tabs) > 0 {
+			if tab0, ok := tabs[0].(map[string]any)["tabRenderer"].(map[string]any); ok {
+				if tc, ok := tab0["content"].(map[string]any); ok {
+					if sl, ok := tc["sectionListRenderer"].(map[string]any); ok {
+						sc, _ := sl["contents"].([]any)
+						return sc
+					}
+				}
+			}
+		}
+	}
+	if twoCol, ok := contents["twoColumnBrowseResultsRenderer"].(map[string]any); ok {
+		if secList, ok := twoCol["secondaryContents"].(map[string]any); ok {
+			if sl, ok := secList["sectionListRenderer"].(map[string]any); ok {
+				sc, _ := sl["contents"].([]any)
+				return sc
+			}
+		}
+	}
+	return nil
+}
+
+func extractCarouselTitle(carousel map[string]any) string {
+	header, ok := carousel["header"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	basic, ok := header["musicCarouselShelfBasicHeaderRenderer"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	return extractRunsText(basic["title"])
+}
+
+func parseTwoRowItem(r map[string]any) SearchResult {
+	var out SearchResult
+	out.Title = extractRunsText(r["title"])
+	out.Subtitle = extractRunsText(r["subtitle"])
+
+	if nav, ok := r["navigationEndpoint"].(map[string]any); ok {
+		if browse, ok := nav["browseEndpoint"].(map[string]any); ok {
+			bid, _ := browse["browseId"].(string)
+			pt := extractPageType(browse)
+			out.ID = bid
+			if strings.Contains(pt, "ARTIST") {
+				out.ArtistID = bid
+				out.ResultType = "artist"
+			} else if strings.Contains(pt, "ALBUM") {
+				out.AlbumID = bid
+				out.ResultType = "album"
+			} else if strings.Contains(pt, "PLAYLIST") {
+				out.ResultType = "playlist"
+			}
+		} else if watch, ok := nav["watchEndpoint"].(map[string]any); ok {
+			out.ID, _ = watch["videoId"].(string)
+			out.ResultType = "song"
+		}
+	}
+	if thumbObj, ok := r["thumbnailRenderer"].(map[string]any); ok {
+		out.Thumbnail = extractRawThumbnail(thumbObj)
+	}
+	return out
+}
+
+func extractYearToken(s string) string {
+	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == '•' || r == ',' || r == ' ' || r == '|'
+	}) {
+		t := strings.TrimSpace(tok)
+		if len(t) == 4 {
+			if y, err := strconv.Atoi(t); err == nil && y >= 1900 && y <= 2100 {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+func extractReleaseType(s string) string {
+	lower := strings.ToLower(s)
+	switch {
+	case strings.Contains(lower, "single"):
+		return "Single"
+	case strings.Contains(lower, "ep"):
+		return "EP"
+	default:
+		return "Album"
+	}
+}
+
+// HandleSearchRich serves GET /api/v1/music/search/rich?q=...
+func HandleSearchRich(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "*")
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		http.Error(w, "Missing query", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), defaultSearchTimeout)
+	defer cancel()
+	rich, err := SearchInnerTubeRich(ctx, query)
+	if err != nil {
+		log.Printf("music rich search failed for %q: %v", query, err)
+		http.Error(w, "Search failed", http.StatusBadGateway)
+		return
+	}
+	json.NewEncoder(w).Encode(rich)
+}
+
+// HandleGetArtist serves GET /api/v1/music/artist?id=<browseId>&name=<name> and /api/v1/music/artist/{id}
+func HandleGetArtist(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "*")
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		id = strings.TrimSpace(r.URL.Query().Get("id"))
+	}
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if id == "" && name == "" {
+		http.Error(w, "Missing artist id or name", http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), defaultSearchTimeout)
+	defer cancel()
+
+	var detail ArtistDetail
+	var err error
+	if id != "" {
+		detail, err = FetchArtistDetail(ctx, id)
+		if err != nil && name != "" {
+			detail, err = ResolveArtistByName(ctx, name)
+		}
+	} else {
+		detail, err = ResolveArtistByName(ctx, name)
+	}
+	if err != nil {
+		log.Printf("music artist browse failed (id=%q name=%q): %v", id, name, err)
+		http.Error(w, "Artist lookup failed", http.StatusBadGateway)
+		return
+	}
+	json.NewEncoder(w).Encode(detail)
+}
+
+// HandleGetAlbum serves GET /api/v1/music/album?id=<browseId> and /api/v1/music/album/{id}
+func HandleGetAlbum(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "*")
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		id = strings.TrimSpace(r.URL.Query().Get("id"))
+	}
+	if id == "" {
+		http.Error(w, "Missing album id", http.StatusBadRequest)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), defaultSearchTimeout)
+	defer cancel()
+
+	detail, err := FetchAlbumDetail(ctx, id)
+	if err != nil {
+		log.Printf("music album browse failed (id=%q): %v", id, err)
+		http.Error(w, "Album lookup failed", http.StatusBadGateway)
+		return
+	}
+	json.NewEncoder(w).Encode(detail)
+}

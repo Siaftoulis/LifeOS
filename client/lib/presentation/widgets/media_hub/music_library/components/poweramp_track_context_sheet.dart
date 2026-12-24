@@ -9,6 +9,7 @@ import '../music_formatters.dart';
 import '../playlists/add_to_playlist_sheet.dart';
 import '../track_metadata_modal.dart';
 import 'music_cover_art.dart';
+import 'poweramp_motion.dart';
 
 /// Poweramp Long-Press Track Contextual Action Sheet.
 class PowerampTrackContextSheet extends StatelessWidget {
@@ -117,7 +118,49 @@ class PowerampTrackContextSheet extends StatelessWidget {
             const Divider(height: 1, color: Colors.white10),
             const SizedBox(height: 6),
 
-            // 0. Start Track Radio
+            // 0a. Go to Artist (YouTube Music behavior)
+            if (track.artist.trim().isNotEmpty || track.artistId.trim().isNotEmpty)
+              _buildActionTile(
+                icon: Icons.person_search_rounded,
+                title: 'Go to Artist',
+                subtitle: track.artist.isNotEmpty ? track.artist : 'Open artist page',
+                skin: skin,
+                onTap: () {
+                  Navigator.pop(context);
+                  MusicNavigation.openArtist(
+                    context,
+                    artistId: track.artistId,
+                    artistName: track.artist,
+                    thumbnailHint: track.thumbnail.isNotEmpty
+                        ? track.thumbnail
+                        : track.thumbnailUrl,
+                  );
+                },
+              ),
+
+            // 0b. Go to Album (when available)
+            if (track.album.trim().isNotEmpty || track.albumId.trim().isNotEmpty)
+              _buildActionTile(
+                icon: Icons.album_rounded,
+                title: 'Go to Album',
+                subtitle: track.album.isNotEmpty ? track.album : 'Open album page',
+                skin: skin,
+                onTap: () {
+                  Navigator.pop(context);
+                  MusicNavigation.openAlbum(
+                    context,
+                    albumId: track.albumId,
+                    albumTitle: track.album,
+                    artistName: track.artist,
+                    artistId: track.artistId,
+                    thumbnailHint: track.thumbnail.isNotEmpty
+                        ? track.thumbnail
+                        : track.thumbnailUrl,
+                  );
+                },
+              ),
+
+            // 0c. Start Track Radio
             _buildActionTile(
               icon: Icons.sensors_rounded,
               title: 'Start Track Radio',
@@ -140,8 +183,10 @@ class PowerampTrackContextSheet extends StatelessWidget {
                   url: streamUrl,
                   title: track.title,
                   artist: track.artist,
+                  artistId: track.artistId,
                   thumbnail: track.thumbnail.isNotEmpty ? track.thumbnail : track.thumbnailUrl,
                   album: track.album,
+                  albumId: track.albumId,
                   genre: track.genre,
                   year: track.year ?? 0,
                   filePath: track.filePath,

@@ -4,6 +4,10 @@ class MusicTrack {
     required this.title,
     required this.artist,
     required this.album,
+    this.artistId = '',
+    this.albumId = '',
+    this.resultType = '',
+    this.subtitle = '',
     this.albumArtist = '',
     this.trackNumber,
     this.discNumber,
@@ -28,7 +32,11 @@ class MusicTrack {
         id: json['id']?.toString() ?? '',
         title: json['title']?.toString() ?? 'Unknown',
         artist: json['artist']?.toString() ?? 'Unknown',
+        artistId: json['artist_id']?.toString() ?? '',
         album: json['album']?.toString() ?? '',
+        albumId: json['album_id']?.toString() ?? '',
+        resultType: json['result_type']?.toString() ?? '',
+        subtitle: json['subtitle']?.toString() ?? '',
         albumArtist: json['album_artist']?.toString() ?? '',
         trackNumber: (json['track_number'] as num?)?.toInt(),
         discNumber: (json['disc_number'] as num?)?.toInt(),
@@ -52,7 +60,11 @@ class MusicTrack {
   final String id;
   final String title;
   final String artist;
+  final String artistId;
   final String album;
+  final String albumId;
+  final String resultType;
+  final String subtitle;
   final String albumArtist;
   final int? trackNumber;
   final int? discNumber;
@@ -71,6 +83,194 @@ class MusicTrack {
   final String thumbnailUrl;
   final String ytDlpId;
   final String filePath;
+}
+
+class ArtistSummary {
+  const ArtistSummary({
+    required this.id,
+    required this.name,
+    this.thumbnail = '',
+    this.subscribers = '',
+  });
+
+  factory ArtistSummary.fromJson(Map<String, dynamic> json) => ArtistSummary(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? 'Unknown Artist',
+        thumbnail: json['thumbnail']?.toString() ?? '',
+        subscribers: json['subscribers']?.toString() ?? '',
+      );
+
+  final String id;
+  final String name;
+  final String thumbnail;
+  final String subscribers;
+}
+
+class AlbumSummary {
+  const AlbumSummary({
+    required this.id,
+    required this.title,
+    this.artist = '',
+    this.artistId = '',
+    this.year = '',
+    this.type = 'Album',
+    this.thumbnail = '',
+  });
+
+  factory AlbumSummary.fromJson(Map<String, dynamic> json) => AlbumSummary(
+        id: json['id']?.toString() ?? '',
+        title: json['title']?.toString() ?? 'Unknown Album',
+        artist: json['artist']?.toString() ?? '',
+        artistId: json['artist_id']?.toString() ?? '',
+        year: json['year']?.toString() ?? '',
+        type: json['type']?.toString() ?? 'Album',
+        thumbnail: json['thumbnail']?.toString() ?? '',
+      );
+
+  final String id;
+  final String title;
+  final String artist;
+  final String artistId;
+  final String year;
+  final String type;
+  final String thumbnail;
+}
+
+class ArtistDetail {
+  const ArtistDetail({
+    required this.id,
+    required this.name,
+    this.thumbnail = '',
+    this.description = '',
+    this.subscribers = '',
+    this.topSongs = const [],
+    this.albums = const [],
+    this.singles = const [],
+    this.relatedArtists = const [],
+    this.source = 'innertube',
+  });
+
+  factory ArtistDetail.fromJson(Map<String, dynamic> json) => ArtistDetail(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        thumbnail: json['thumbnail']?.toString() ?? '',
+        description: json['description']?.toString() ?? '',
+        subscribers: json['subscribers']?.toString() ?? '',
+        topSongs: (json['top_songs'] as List?)
+                ?.whereType<Map>()
+                .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        albums: (json['albums'] as List?)
+                ?.whereType<Map>()
+                .map((m) => AlbumSummary.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        singles: (json['singles'] as List?)
+                ?.whereType<Map>()
+                .map((m) => AlbumSummary.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        relatedArtists: (json['related_artists'] as List?)
+                ?.whereType<Map>()
+                .map((m) => ArtistSummary.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        source: json['source']?.toString() ?? 'innertube',
+      );
+
+  final String id;
+  final String name;
+  final String thumbnail;
+  final String description;
+  final String subscribers;
+  final List<MusicTrack> topSongs;
+  final List<AlbumSummary> albums;
+  final List<AlbumSummary> singles;
+  final List<ArtistSummary> relatedArtists;
+  final String source;
+}
+
+class AlbumDetail {
+  const AlbumDetail({
+    required this.id,
+    required this.title,
+    this.artist = '',
+    this.artistId = '',
+    this.year = '',
+    this.type = 'Album',
+    this.thumbnail = '',
+    this.description = '',
+    this.tracks = const [],
+    this.trackCount = 0,
+  });
+
+  factory AlbumDetail.fromJson(Map<String, dynamic> json) {
+    final parsedTracks = (json['tracks'] as List?)
+            ?.whereType<Map>()
+            .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
+            .toList() ??
+        const <MusicTrack>[];
+    return AlbumDetail(
+      id: json['id']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      artist: json['artist']?.toString() ?? '',
+      artistId: json['artist_id']?.toString() ?? '',
+      year: json['year']?.toString() ?? '',
+      type: json['type']?.toString() ?? 'Album',
+      thumbnail: json['thumbnail']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      tracks: parsedTracks,
+      trackCount: (json['track_count'] as num?)?.toInt() ?? parsedTracks.length,
+    );
+  }
+
+  final String id;
+  final String title;
+  final String artist;
+  final String artistId;
+  final String year;
+  final String type;
+  final String thumbnail;
+  final String description;
+  final List<MusicTrack> tracks;
+  final int trackCount;
+}
+
+class RichSearchResult {
+  const RichSearchResult({
+    this.topHit,
+    this.tracks = const [],
+    this.artists = const [],
+    this.albums = const [],
+  });
+
+  factory RichSearchResult.fromJson(Map<String, dynamic> json) =>
+      RichSearchResult(
+        topHit: json['top_hit'] is Map
+            ? MusicTrack.fromJson(Map<String, dynamic>.from(json['top_hit'] as Map))
+            : null,
+        tracks: (json['tracks'] as List?)
+                ?.whereType<Map>()
+                .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        artists: (json['artists'] as List?)
+                ?.whereType<Map>()
+                .map((m) => ArtistSummary.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+        albums: (json['albums'] as List?)
+                ?.whereType<Map>()
+                .map((m) => AlbumSummary.fromJson(Map<String, dynamic>.from(m)))
+                .toList() ??
+            const [],
+      );
+
+  final MusicTrack? topHit;
+  final List<MusicTrack> tracks;
+  final List<ArtistSummary> artists;
+  final List<AlbumSummary> albums;
 }
 
 class Playlist {

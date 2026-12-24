@@ -17,7 +17,10 @@ import 'components/music_mini_player.dart';
 import 'components/music_stats_sheet.dart';
 import 'components/poweramp_bottom_nav_bar.dart';
 import 'components/poweramp_menu_sheet.dart';
+import 'components/poweramp_motion.dart';
 import 'lyrics_sync_viewer.dart';
+import 'pages/album_detail_page.dart';
+import 'pages/artist_detail_page.dart';
 import 'playlists/add_to_playlist_sheet.dart';
 import 'poweramp_equalizer_modal.dart';
 import 'poweramp_now_playing_sheet.dart';
@@ -159,6 +162,10 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   final TextEditingController _searchCtrl = TextEditingController();
 
   List<MusicTrack> _results = [];
+  List<ArtistSummary> _richArtists = [];
+  List<AlbumSummary> _richAlbums = [];
+  MusicTrack? _richTopHit;
+  final List<_MusicDetailRoute> _detailStack = [];
   List<SongModel> _phoneSongs = [];
   bool _isSearching = false;
   String? _searchError;
@@ -199,6 +206,28 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   void initState() {
     super.initState();
     MusicDashboardWidget.activeInstance = this;
+    MusicNavigation.onOpenArtist = ({artistId, required artistName, thumbnailHint}) {
+      if (!mounted) return;
+      setState(() {
+        _detailStack.add(_MusicDetailRoute.artist(
+          artistId: artistId,
+          artistName: artistName,
+          thumbnailHint: thumbnailHint,
+        ));
+      });
+    };
+    MusicNavigation.onOpenAlbum = ({required albumId, required albumTitle, artistName, artistId, thumbnailHint}) {
+      if (!mounted) return;
+      setState(() {
+        _detailStack.add(_MusicDetailRoute.album(
+          albumId: albumId,
+          albumTitle: albumTitle,
+          artistName: artistName,
+          artistId: artistId,
+          thumbnailHint: thumbnailHint,
+        ));
+      });
+    };
     _pageController = PageController(initialPage: 0);
     unawaited(AudioDspService.instance.init());
     unawaited(_pc.ensureInitialized());
@@ -360,6 +389,8 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   void dispose() {
     if (MusicDashboardWidget.activeInstance == this) {
       MusicDashboardWidget.activeInstance = null;
+      MusicNavigation.onOpenArtist = null;
+      MusicNavigation.onOpenAlbum = null;
     }
     _debounceTimer?.cancel();
     MusicRepository.instance.tracks.removeListener(_tracksChanged);
@@ -375,7 +406,10 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     if (index == 3) {
       PowerampMenuSheet.show(context);
     } else {
-      setState(() => _bottomNavIndex = index);
+      setState(() {
+        _detailStack.clear();
+        _bottomNavIndex = index;
+      });
       _pageController.animateToPage(
         index,
         duration: const Duration(milliseconds: 280),
@@ -399,6 +433,9 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       _searchSeq++;
       setState(() {
         _results = [];
+        _richArtists = [];
+        _richAlbums = [];
+        _richTopHit = null;
         _isSearching = false;
         _searchError = null;
       });
@@ -417,20 +454,19 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       _searchError = null;
     });
     try {
-      final res = await ApiClient.instance.getDaemonSlow(
-        '/api/v1/music/search?q=${Uri.encodeComponent(q)}',
-      );
+      final rich = await MusicRepository.instance.searchRich(q);
       if (seq != _searchSeq) return; // a newer query already answered
-      if (res is List && mounted) {
-        final tracks = res
-            .whereType<Map>()
-            .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
-            .toList();
-        MusicRepository.instance.rememberTracks(tracks);
+      if (mounted) {
+        final tracks = rich.tracks;
         setState(() {
           _results = tracks;
+          _richArtists = rich.artists;
+          _richAlbums = rich.albums;
+          _richTopHit = rich.topHit;
           _isSearching = false;
-          _searchError = null;
+          _searchError = (tracks.isEmpty && rich.artists.isEmpty && rich.albums.isEmpty)
+              ? 'No results found'
+              : null;
         });
         if (tracks.isNotEmpty) {
           final top = tracks.first;
@@ -438,18 +474,15 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             PlaybackController.instance.precacheTrack(top.id);
           }
         }
-      } else if (mounted && seq == _searchSeq) {
-        setState(() {
-          _results = [];
-          _isSearching = false;
-          _searchError = 'No results found';
-        });
       }
     } catch (e) {
       debugPrint('Music search error: $e');
       if (mounted && seq == _searchSeq) {
         setState(() {
           _results = [];
+          _richArtists = [];
+          _richAlbums = [];
+          _richTopHit = null;
           _isSearching = false;
           _searchError = 'Search failed. Check your connection and try again.';
         });
@@ -547,8 +580,10 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
               url: _streamUrlFor(t.id),
               title: t.title,
               artist: t.artist,
+              artistId: t.artistId,
               thumbnail: t.thumbnail,
               album: t.album,
+              albumId: t.albumId,
             ))
         .toList();
     _pc.playQueue(queue, startIndex: startIndex);
@@ -1243,6 +1278,9 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                       child: PowerampSearchView(
                         controller: _searchCtrl,
                         remoteResults: _results,
+                        richArtists: _richArtists,
+                        richAlbums: _richAlbums,
+                        richTopHit: _richTopHit,
                         isSearching: _isSearching,
                         searchError: _searchError,
                         onQueryChanged: _onSearchChanged,
@@ -1261,8 +1299,10 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                             url: _streamUrlFor(t.id),
                             title: t.title,
                             artist: t.artist,
+                            artistId: t.artistId,
                             thumbnail: t.thumbnail,
                             album: t.album,
+                            albumId: t.albumId,
                           );
                           _pc.playTrackAndStartRadio(item);
                           _openNowPlaying(t);
@@ -1279,8 +1319,10 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                               url: _streamUrlFor(target.id),
                               title: target.title,
                               artist: target.artist,
+                              artistId: target.artistId,
                               thumbnail: target.thumbnail,
                               album: target.album,
+                              albumId: target.albumId,
                             );
                             _pc.playTrackAndStartRadio(item);
                             _openNowPlaying(target);
@@ -1300,6 +1342,29 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                   ),
                 ],
               ),
+
+              // Persistent Artist / Album Detail Pages (keeps Mini Player & Bottom Nav alive!)
+              if (_detailStack.isNotEmpty)
+                Positioned.fill(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 260),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) {
+                      return FadeTransition(
+                        opacity: anim,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0, 0.04),
+                            end: Offset.zero,
+                          ).animate(anim),
+                          child: child,
+                        ),
+                      );
+                    },
+                    child: _buildDetailRoute(_detailStack.last),
+                  ),
+                ),
 
               // Persistent Bottom Dock: Poweramp Mini Player + 4-Destination Bottom Nav Bar
               Positioned(
@@ -1350,4 +1415,137 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       },
     );
   }
+
+  Widget _buildDetailRoute(_MusicDetailRoute route) {
+    if (route.isArtist) {
+      return ArtistDetailPage(
+        key: ValueKey('artist_${route.artistId}_${route.artistName}_${_detailStack.length}'),
+        artistId: route.artistId,
+        artistName: route.artistName,
+        thumbnailHint: route.thumbnailHint,
+        onPlayTrackList: (tracks, idx) {
+          _playTrackList(tracks, idx);
+          if (_canPlay && idx >= 0 && idx < tracks.length) {
+            _openNowPlaying(tracks[idx]);
+          }
+        },
+        onStartRadio: (seed) {
+          if (!_canPlay) {
+            _webPlaybackNotice(seed);
+            return;
+          }
+          _pc.playTrackAndStartRadio(PlaybackItem(
+            id: seed.id,
+            url: _streamUrlFor(seed.id),
+            title: seed.title,
+            artist: seed.artist,
+            artistId: seed.artistId,
+            thumbnail: seed.thumbnail,
+            album: seed.album,
+            albumId: seed.albumId,
+          ));
+          _openNowPlaying(seed);
+        },
+        onBack: () {
+          if (_detailStack.isNotEmpty) {
+            setState(() => _detailStack.removeLast());
+          }
+        },
+        onOpenAlbum: (album) {
+          setState(() {
+            _detailStack.add(_MusicDetailRoute.album(
+              albumId: album.id,
+              albumTitle: album.title,
+              artistName: album.artist,
+              artistId: album.artistId,
+              thumbnailHint: album.thumbnail,
+            ));
+          });
+        },
+        onOpenArtist: (artist) {
+          setState(() {
+            _detailStack.add(_MusicDetailRoute.artist(
+              artistId: artist.id,
+              artistName: artist.name,
+              thumbnailHint: artist.thumbnail,
+            ));
+          });
+        },
+      );
+    }
+
+    return AlbumDetailPage(
+      key: ValueKey('album_${route.albumId}_${route.albumTitle}_${_detailStack.length}'),
+      albumId: route.albumId ?? '',
+      albumTitle: route.albumTitle ?? '',
+      artistName: route.artistName,
+      artistId: route.artistId,
+      thumbnailHint: route.thumbnailHint,
+      onPlayTrackList: (tracks, idx) {
+        _playTrackList(tracks, idx);
+        if (_canPlay && idx >= 0 && idx < tracks.length) {
+          _openNowPlaying(tracks[idx]);
+        }
+      },
+      onBack: () {
+        if (_detailStack.isNotEmpty) {
+          setState(() => _detailStack.removeLast());
+        }
+      },
+      onOpenArtist: (artistId, artistName) {
+        setState(() {
+          _detailStack.add(_MusicDetailRoute.artist(
+            artistId: artistId,
+            artistName: artistName,
+          ));
+        });
+      },
+    );
+  }
+}
+
+class _MusicDetailRoute {
+  final bool isArtist;
+  final String? artistId;
+  final String artistName;
+  final String? albumId;
+  final String? albumTitle;
+  final String? thumbnailHint;
+
+  const _MusicDetailRoute._({
+    required this.isArtist,
+    this.artistId,
+    this.artistName = '',
+    this.albumId,
+    this.albumTitle,
+    this.thumbnailHint,
+  });
+
+  factory _MusicDetailRoute.artist({
+    String? artistId,
+    required String artistName,
+    String? thumbnailHint,
+  }) =>
+      _MusicDetailRoute._(
+        isArtist: true,
+        artistId: artistId,
+        artistName: artistName,
+        thumbnailHint: thumbnailHint,
+      );
+
+  factory _MusicDetailRoute.album({
+    required String albumId,
+    required String albumTitle,
+    String? artistName,
+    String? artistId,
+    String? thumbnailHint,
+  }) =>
+      _MusicDetailRoute._(
+        isArtist: false,
+        albumId: albumId,
+        albumTitle: albumTitle,
+        artistName: artistName ?? '',
+        artistId: artistId,
+        thumbnailHint: thumbnailHint,
+      );
 }

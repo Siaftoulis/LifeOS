@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import '../audio_dsp_service.dart';
+import 'playback_models.dart';
 
 /// Web audio engine backed by a single, ultra-responsive just_audio_web player.
 ///
@@ -15,9 +16,11 @@ class PlaybackEngine {
 
   void Function(AudioPlayer)? onPlayerChanged;
   void Function(bool isCrossfading)? onCrossfadeChanged;
+  void Function(double progress)? onCrossfadeProgress;
 
   bool get isAvailable => !_disposed;
   bool get isCrossfading => false;
+  double get crossfadeProgress => 0.0;
   double get masterVolume => _masterVolume;
   bool get repeatOne => _repeatOne;
   AudioPlayer? get player => _player;
@@ -83,6 +86,7 @@ class PlaybackEngine {
 
   Future<bool> startCrossfade({
     required Duration duration,
+    PlaybackTransitionMode mode = PlaybackTransitionMode.smooth,
     String? expectedUrl,
     VoidCallback? onSwapped,
   }) async {

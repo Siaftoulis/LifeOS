@@ -18,6 +18,7 @@ import 'poweramp_equalizer_modal.dart';
 import 'now_playing/now_playing_spectrogram.dart';
 import 'music_formatters.dart';
 import 'components/music_cover_art.dart';
+import 'components/poweramp_motion.dart';
 
 enum NowPlayingCardMode {
   artwork,
@@ -801,15 +802,43 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                             ],
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            _activeArtist.isNotEmpty ? _activeArtist : 'Unknown Artist',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: skin.textMuted,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w500,
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              final artistName = _activeArtist;
+                              final artistId = _activeItem?.artistId;
+                              final thumb = _activeThumbnail;
+                              if (artistName.trim().isEmpty && (artistId == null || artistId.isEmpty)) return;
+                              Navigator.pop(context);
+                              MusicNavigation.openArtist(
+                                context,
+                                artistId: artistId,
+                                artistName: artistName,
+                                thumbnailHint: thumb,
+                              );
+                            },
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    _activeArtist.isNotEmpty ? _activeArtist : 'Unknown Artist',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: skin.textMuted,
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500,
+                                      decoration: TextDecoration.underline,
+                                      decorationColor: skin.textMuted.withValues(alpha: 0.35),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(Icons.chevron_right_rounded,
+                                    size: 16, color: skin.textMuted.withValues(alpha: 0.7)),
+                              ],
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -2066,30 +2095,77 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                 const SizedBox(height: 4),
                 AnimatedSwitcher(
                   duration: const Duration(milliseconds: 250),
-                  child: Text(
-                    _activeArtist.isNotEmpty ? _activeArtist : 'Unknown Artist',
+                  child: GestureDetector(
                     key: ValueKey('artist_${_activeTrackId}_$_activeArtist'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: skin.textMuted,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      final artistName = _activeArtist;
+                      final artistId = _activeItem?.artistId;
+                      final thumb = _activeThumbnail;
+                      if (artistName.trim().isEmpty && (artistId == null || artistId.isEmpty)) return;
+                      Navigator.pop(context);
+                      MusicNavigation.openArtist(
+                        context,
+                        artistId: artistId,
+                        artistName: artistName,
+                        thumbnailHint: thumb,
+                      );
+                    },
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            _activeArtist.isNotEmpty ? _activeArtist : 'Unknown Artist',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: skin.textMuted,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              decoration: TextDecoration.underline,
+                              decorationColor: skin.textMuted.withValues(alpha: 0.35),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(Icons.chevron_right_rounded,
+                            size: 15, color: skin.textMuted.withValues(alpha: 0.7)),
+                      ],
                     ),
                   ),
                 ),
                 if (_activeAlbum.isNotEmpty) ...[
                   const SizedBox(height: 2),
-                  Text(
-                    _activeAlbum,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: skin.textMuted.withValues(alpha: 0.65),
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w400,
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      final albumTitle = _activeAlbum;
+                      final albumId = _activeItem?.albumId ?? '';
+                      final artistName = _activeArtist;
+                      final artistId = _activeItem?.artistId;
+                      final thumb = _activeThumbnail;
+                      Navigator.pop(context);
+                      MusicNavigation.openAlbum(
+                        context,
+                        albumId: albumId,
+                        albumTitle: albumTitle,
+                        artistName: artistName,
+                        artistId: artistId,
+                        thumbnailHint: thumb,
+                      );
+                    },
+                    child: Text(
+                      _activeAlbum,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: skin.textMuted.withValues(alpha: 0.65),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w400,
+                      ),
                     ),
                   ),
                 ],

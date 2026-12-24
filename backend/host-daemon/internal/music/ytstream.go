@@ -88,13 +88,21 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	cacheFilePath := filepath.Join(getCacheDir(), fmt.Sprintf("%s.mp4", id))
+	_, diskCached := cachedStreamFileUsable(cacheFilePath)
+	if !diskCached && r.URL.Query().Get("prefetch") == "1" {
+		StartBackgroundStreamPrefetch(id, stream)
+	}
+
 	resp := map[string]any{
-		"url":         fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id),
-		"direct_url":  stream.URL,
-		"stream_type": stream.StreamType,
-		"bitrate":     stream.Bitrate,
-		"itag":        stream.Itag,
-		"is_cached":   true,
+		"url":             fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id),
+		"direct_url":      stream.URL,
+		"stream_type":     stream.StreamType,
+		"bitrate":         stream.Bitrate,
+		"itag":            stream.Itag,
+		"is_cached":       diskCached,
+		"disk_cached":     diskCached,
+		"stream_resolved": true,
 	}
 	if enrichedCover != "" {
 		resp["cover_art_url"] = enrichedCover

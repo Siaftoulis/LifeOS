@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../../../core/audio_dsp_service.dart';
 import '../../../../core/music_playback/playback_controller.dart';
+import '../../../../core/music_playback/playback_models.dart';
 import '../../../../theme/app_skin_manager.dart';
 import 'equalizer/eq_not_supported_sheet.dart';
 import 'equalizer/eq_painters.dart';
@@ -803,12 +804,27 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
             listenable: PlaybackController.instance,
             builder: (context, _) {
               final pc = PlaybackController.instance;
+              final mode = pc.transitionMode;
+              final modeOptions = [
+                (mode: PlaybackTransitionMode.gapless, label: 'Gapless', icon: Icons.flash_on_rounded),
+                (mode: PlaybackTransitionMode.smooth, label: 'Smooth', icon: Icons.waves_rounded),
+                (mode: PlaybackTransitionMode.automix, label: 'Automix DJ', icon: Icons.auto_awesome_rounded),
+              ];
+              final subtitle = switch (mode) {
+                PlaybackTransitionMode.gapless => '0ms seamless switch — zero silence between tracks',
+                PlaybackTransitionMode.smooth => '${pc.crossfadeDuration}s Equal-Power volume crossfade',
+                PlaybackTransitionMode.automix => '${pc.crossfadeDuration}s Spotify-style S-curve + DJ bass-swap',
+              };
               return Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: skin.bg1,
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+                  border: Border.all(
+                    color: mode == PlaybackTransitionMode.automix
+                        ? skin.accent.withValues(alpha: 0.35)
+                        : Colors.white.withValues(alpha: 0.06),
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -822,27 +838,69 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Pro DJ Crossfade & Auto-Transitions',
+                                'Automix & Track Transitions',
                                 style: TextStyle(color: skin.fg, fontSize: 13, fontWeight: FontWeight.bold),
                               ),
                               Text(
-                                pc.crossfadeEnabled
-                                    ? '${pc.crossfadeDuration}s Studio Equal-Power transition blend'
-                                    : '0ms gapless transition',
+                                subtitle,
                                 style: TextStyle(color: skin.textMuted, fontSize: 11),
                               ),
                             ],
                           ),
                         ),
-                        Switch(
-                          value: pc.crossfadeEnabled,
-                          activeThumbColor: skin.accent,
-                          onChanged: (val) => pc.setCrossfadeEnabled(val),
-                        ),
                       ],
                     ),
-                    if (pc.crossfadeEnabled) ...[
-                      const SizedBox(height: 8),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: modeOptions.map((opt) {
+                        final selected = mode == opt.mode;
+                        return Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 3),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => pc.setTransitionMode(opt.mode),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 180),
+                                padding: const EdgeInsets.symmetric(vertical: 9),
+                                decoration: BoxDecoration(
+                                  color: selected
+                                      ? skin.accent.withValues(alpha: 0.2)
+                                      : skin.bg0.withValues(alpha: 0.6),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: selected
+                                        ? skin.accent
+                                        : Colors.white.withValues(alpha: 0.08),
+                                  ),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(opt.icon,
+                                        size: 16,
+                                        color: selected ? skin.accent : skin.textMuted),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      opt.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: selected ? skin.accent : skin.fg,
+                                        fontSize: 10.5,
+                                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    if (mode != PlaybackTransitionMode.gapless) ...[
+                      const SizedBox(height: 12),
                       Row(
                         children: [
                           Text('Blend Duration', style: TextStyle(color: skin.textMuted, fontSize: 11)),
@@ -851,7 +909,7 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                         ],
                       ),
                       Slider(
-                        value: pc.crossfadeDuration.toDouble(),
+                        value: pc.crossfadeDuration.clamp(1, 12).toDouble(),
                         min: 1.0,
                         max: 12.0,
                         divisions: 11,
@@ -859,7 +917,44 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                         inactiveColor: Colors.white12,
                         onChanged: (v) => pc.setCrossfadeDuration(v.round()),
                       ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Quick DJ Blend on Skip',
+                                  style: TextStyle(color: skin.fg, fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  '1.4s smooth remix when next track is pre-buffered',
+                                  style: TextStyle(color: skin.textMuted, fontSize: 10.5),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: pc.djTransitions,
+                            activeThumbColor: skin.accent,
+                            onChanged: (v) => pc.setDjTransitions(v),
+                          ),
+                        ],
+                      ),
                     ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Icon(Icons.verified_user_rounded, size: 13, color: skin.green),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Your custom 10-band EQ & tone stay active on both decks during every transition',
+                            style: TextStyle(color: skin.textMuted, fontSize: 10.5),
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               );

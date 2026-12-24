@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import '../../api_client.dart';
 import '../audio_dsp_service.dart';
+import '../lifeos_just_audio_media_kit.dart';
+import 'playback_models.dart';
 
 /// Native audio engine backed by just_audio with Dual-Player DJ Crossfading.
 ///
@@ -11,16 +13,21 @@ import '../audio_dsp_service.dart';
 /// - Android: ExoPlayer with a 10-band EQ AudioPipeline
 /// - iOS: just_audio Apple platform
 ///
-/// Supports studio-grade Equal-Power DJ crossfading and 0ms gapless transitions.
+/// Supports studio-grade Equal-Power DJ crossfading, Spotify-style Automix
+/// (S-curve overlap + non-destructive bass-swap layered with user EQ), and
+/// 0ms gapless transitions.
 class PlaybackEngine {
   AudioPlayer? _playerA;
   AudioPlayer? _playerB;
+  String? _deckAId;
+  String? _deckBId;
   bool _activeIsA = true;
   bool _disposed = false;
 
   double _masterVolume = 1.0;
   bool _repeatOne = false;
   bool _isCrossfading = false;
+  double _crossfadeProgress = 0.0;
   Timer? _crossfadeTimer;
   int _crossfadeGen = 0;
   int _preloadGen = 0;
@@ -41,14 +48,18 @@ class PlaybackEngine {
 
   void Function(AudioPlayer)? onPlayerChanged;
   void Function(bool isCrossfading)? onCrossfadeChanged;
+  void Function(double progress)? onCrossfadeProgress;
 
   bool get isAvailable => !kIsWeb && !_disposed;
   bool get isCrossfading => _isCrossfading;
+  double get crossfadeProgress => _crossfadeProgress;
   double get masterVolume => _masterVolume;
 
   AudioPlayer? get activePlayer => _activeIsA ? _playerA : _playerB;
   AudioPlayer? get standbyPlayer => _activeIsA ? _playerB : _playerA;
   AudioPlayer? get player => activePlayer;
+  String? get activeDeckId => _activeIsA ? _deckAId : _deckBId;
+  String? get standbyDeckId => _activeIsA ? _deckBId : _deckAId;
 
   Future<AudioPlayer> _createPlayer({bool withPipeline = true}) async {
     AudioPlayer p;
@@ -85,8 +96,13 @@ class PlaybackEngine {
   Future<void> init({bool withPipeline = true}) async {
     if (!isAvailable) return;
     if (_playerA != null) return;
+    LifeOSJustAudioMediaKit.lastCreatedPlayerId = null;
     _playerA = await _createPlayer(withPipeline: withPipeline);
+    _deckAId = LifeOSJustAudioMediaKit.lastCreatedPlayerId;
+
+    LifeOSJustAudioMediaKit.lastCreatedPlayerId = null;
     _playerB = await _createPlayer(withPipeline: withPipeline);
+    _deckBId = LifeOSJustAudioMediaKit.lastCreatedPlayerId;
     _activeIsA = true;
 
     await _applyPlayerSettings(_playerA!);
@@ -171,6 +187,8 @@ class PlaybackEngine {
           (sb.processingState == ProcessingState.ready ||
               sb.processingState == ProcessingState.buffering)) {
         _preloadedUrl = url;
+        // Guarantee the user's custom EQ is armed on the standby deck before blend starts
+        AudioDspService.instance.reapply();
       } else {
         _preloadedUrl = null;
       }
@@ -192,6 +210,7 @@ class PlaybackEngine {
     if (incoming == null) return false;
 
     _cancelCrossfade(silenceStandby: false);
+    AudioDspService.instance.clearTransitionFilters();
     try {
       unawaited(outgoing?.stop().catchError((_) {}));
       _activeIsA = !_activeIsA;
@@ -209,19 +228,21 @@ class PlaybackEngine {
     }
   }
 
-  /// Executes studio-grade Equal-Power DJ Crossfade:
-  /// gainOut = cos(t * pi / 2)
-  /// gainIn  = sin(t * pi / 2)
-  /// Preserves constant acoustic energy without halfway volume dips.
+  /// Executes either Equal-Power DJ Crossfade (`smooth`) or Spotify-style
+  /// Automix (`automix`: S-curve energy overlap + non-destructive bass-swap
+  /// layered cleanly underneath the user's custom EQ chain).
   /// Returns `false` (without stopping the current track) if the standby player
   /// does not hold a confirmed playable source.
   Future<bool> startCrossfade({
     required Duration duration,
+    PlaybackTransitionMode mode = PlaybackTransitionMode.automix,
     String? expectedUrl,
     VoidCallback? onSwapped,
   }) async {
     final outgoing = activePlayer;
     final incoming = standbyPlayer;
+    final outgoingDeckId = activeDeckId;
+    final incomingDeckId = standbyDeckId;
     if (outgoing == null || incoming == null) return false;
 
     final standbyReady = expectedUrl != null
@@ -233,9 +254,10 @@ class PlaybackEngine {
       return false;
     }
 
-    if (duration.inMilliseconds <= 0) {
+    if (duration.inMilliseconds <= 0 || mode == PlaybackTransitionMode.gapless) {
       // 0ms Gapless immediate switch
       _cancelCrossfade(silenceStandby: false);
+      AudioDspService.instance.clearTransitionFilters();
       await outgoing.stop();
       _activeIsA = !_activeIsA;
       _preloadGen++;
@@ -252,26 +274,39 @@ class PlaybackEngine {
     _cancelCrossfade(silenceStandby: false);
     final gen = ++_crossfadeGen;
     _isCrossfading = true;
+    _crossfadeProgress = 0.0;
     onCrossfadeChanged?.call(true);
+    onCrossfadeProgress?.call(0.0);
+
+    final useAutomix = mode == PlaybackTransitionMode.automix;
+    if (useAutomix) {
+      // Incoming track starts subtly bass-trimmed so kick drums never clash; user EQ stays active on top.
+      AudioDspService.instance.setDeckTransitionFilter(incomingDeckId, 'highpass=f=280:poles=2');
+    }
 
     try {
       await incoming.setVolume(0.0);
       await incoming.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off);
+      AudioDspService.instance.reapply();
       await incoming.play();
     } catch (e) {
       debugPrint('PlaybackEngine crossfade start incoming error: $e');
+      AudioDspService.instance.clearTransitionFilters();
       if (gen == _crossfadeGen) {
         _isCrossfading = false;
+        _crossfadeProgress = 0.0;
+        onCrossfadeProgress?.call(0.0);
         onCrossfadeChanged?.call(false);
       }
       return false;
     }
 
-    // Step calculations: 50ms intervals
+    // Step calculations: 50ms intervals for silky volume automation
     const tickMs = 50;
     final totalSteps = (duration.inMilliseconds / tickMs).clamp(4, 300).toInt();
     int currentStep = 0;
     bool hasSwappedActive = false;
+    int lastBassStage = -1;
 
     _crossfadeTimer = Timer.periodic(const Duration(milliseconds: tickMs), (timer) async {
       if (gen != _crossfadeGen || _disposed) {
@@ -280,10 +315,50 @@ class PlaybackEngine {
       }
       currentStep++;
       final t = (currentStep / totalSteps).clamp(0.0, 1.0);
+      _crossfadeProgress = t;
+      onCrossfadeProgress?.call(t);
 
-      // Equal-power curve
-      final gainOut = math.cos(t * math.pi / 2.0);
-      final gainIn = math.sin(t * math.pi / 2.0);
+      // Automix uses raised-cosine S-curve energy blend; smooth uses equal-power cos/sin.
+      double gainOut;
+      double gainIn;
+      if (useAutomix) {
+        final s = 0.5 - 0.5 * math.cos(t * math.pi);
+        gainOut = math.cos(s * math.pi / 2.0);
+        gainIn = math.sin(s * math.pi / 2.0);
+      } else {
+        gainOut = math.cos(t * math.pi / 2.0);
+        gainIn = math.sin(t * math.pi / 2.0);
+      }
+
+      // Stepped DJ Bass-Swap (desktop mpv only, non-destructive around user EQ)
+      if (useAutomix) {
+        final stage = (t * 4).floor(); // 0, 1, 2, 3, 4 (avoid excessive mpv filter rebuilds)
+        if (stage != lastBassStage) {
+          lastBassStage = stage;
+          switch (stage) {
+            case 0:
+              AudioDspService.instance.setDeckTransitionFilter(outgoingDeckId, 'highpass=f=90:poles=1');
+              AudioDspService.instance.setDeckTransitionFilter(incomingDeckId, 'highpass=f=280:poles=2');
+              break;
+            case 1:
+              AudioDspService.instance.setDeckTransitionFilter(outgoingDeckId, 'highpass=f=220:poles=2');
+              AudioDspService.instance.setDeckTransitionFilter(incomingDeckId, 'highpass=f=180:poles=1');
+              break;
+            case 2:
+              // Midpoint Bass Swap: incoming track drops full sub-bass while outgoing rolls off lows
+              AudioDspService.instance.setDeckTransitionFilter(outgoingDeckId, 'highpass=f=360:poles=2');
+              AudioDspService.instance.setDeckTransitionFilter(incomingDeckId, '');
+              break;
+            case 3:
+              AudioDspService.instance.setDeckTransitionFilter(outgoingDeckId, 'highpass=f=560:poles=2');
+              AudioDspService.instance.setDeckTransitionFilter(incomingDeckId, '');
+              break;
+            default:
+              AudioDspService.instance.clearTransitionFilters();
+              break;
+          }
+        }
+      }
 
       try {
         await outgoing.setVolume((gainOut * _masterVolume).clamp(0.0, 1.0));
@@ -311,6 +386,9 @@ class PlaybackEngine {
         if (gen != _crossfadeGen) return;
         _crossfadeTimer = null;
         _isCrossfading = false;
+        _crossfadeProgress = 0.0;
+        AudioDspService.instance.clearTransitionFilters();
+        onCrossfadeProgress?.call(0.0);
         onCrossfadeChanged?.call(false);
         _preloadedUrl = null;
         try {
@@ -332,6 +410,8 @@ class PlaybackEngine {
     _crossfadeTimer = null;
     final wasCrossfading = _isCrossfading;
     _isCrossfading = false;
+    _crossfadeProgress = 0.0;
+    AudioDspService.instance.clearTransitionFilters();
     if (silenceStandby) {
       final sb = standbyPlayer;
       if (sb != null && (wasCrossfading || sb.playing)) {
@@ -345,6 +425,7 @@ class PlaybackEngine {
       }
     }
     if (wasCrossfading) {
+      onCrossfadeProgress?.call(0.0);
       onCrossfadeChanged?.call(false);
     }
   }
