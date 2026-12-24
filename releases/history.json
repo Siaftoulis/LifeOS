@@ -406,6 +406,22 @@
       "breaking": false,
       "summary": "Repair stored track metadata: re-run the title/artist match on old rows, replace unconfirmed Deezer/iTunes covers with the video's own thumbnail, and fill the stream cache from the live proxy bytes.",
       "artifacts": {}
+    },
+    {
+      "version": "2.1.0",
+      "tag": "v2.1.0",
+      "commit_sha": "00b3133a436fa1dc184b6cf8f96324473c4b8ddb",
+      "release_date": "2026-12-24",
+      "channel": "stable",
+      "build_number": 94,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "YouTube Music artist/album browsing and fast /next radio, persistent Artist/Album detail pages, Poweramp staggered motion, background stream prefetching, and Spotify-style Automix DJ transitions preserving custom 10-band EQ.",
+      "artifacts": {}
     }
   ]
 }
