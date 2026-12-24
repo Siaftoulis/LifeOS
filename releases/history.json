@@ -454,6 +454,22 @@
       "breaking": false,
       "summary": "Full YouTube Music artist profiles (monthly audience, total views, videos, live performances, playlists, featured on, quick-jump chips, expandable Top Songs, About card), playlist browse support, Android foreground MediaPlaybackService, stale intent clearing, and playback position resume.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.1",
+      "tag": "v2.2.1",
+      "commit_sha": "9baef4cd344aedf0ae43a7704ba1a3a507ad02d3",
+      "release_date": "2026-12-24",
+      "channel": "stable",
+      "build_number": 97,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Hybrid fast YouTube streaming: instant ?cache_only=1 server disk check, device-direct InnerTube /player stream extraction (VISIONOS, ANDROID_VR, IOS, ANDROID) for new tracks, automatic background server caching of current and next tracks after playback begins, and seamless proxy fallback.",
+      "artifacts": {}
     }
   ]
 }
