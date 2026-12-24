@@ -230,12 +230,16 @@ class PlaybackController extends ChangeNotifier {
 
     if (ApiClient.hasInstance) {
       final daemon = ApiClient.instance.daemonUrl;
+      if (_isDaemonLibraryLocal(item.id) &&
+          (url.isEmpty || url.contains('/ytstream/stream'))) {
+        return '$daemon/api/v1/music/stream/?id=${Uri.encodeComponent(item.id)}';
+      }
       if (url.startsWith('/')) {
         url = '$daemon$url';
       } else if (!url.startsWith('http://') && !url.startsWith('https://')) {
         url = '$daemon/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(item.id)}';
       }
-      if (url.contains('/api/v1/music/') && !url.contains('proxy=true')) {
+      if (url.contains('/api/v1/music/ytstream/') && !url.contains('proxy=true')) {
         url = url.contains('?') ? '$url&proxy=true' : '$url?proxy=true';
       }
       return url;
@@ -243,15 +247,46 @@ class PlaybackController extends ChangeNotifier {
     return url;
   }
 
-  /// Eagerly pre-caches a single track on the server host daemon (URL + background disk prefetch).
-  void precacheTrack(String trackId) {
+  /// True for tracks already stored on the daemon's local disk in `music_tracks`.
+  bool _isDaemonLibraryLocal(String trackId) {
+    if (trackId.isEmpty) return false;
+    try {
+      for (final t in MusicRepository.instance.tracks.value) {
+        if (t.id == trackId && t.filePath.isNotEmpty) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  final Set<String> _deferredPrecacheIds = {};
+  final Set<String> _deferredPrefetchIds = {};
+
+  void _flushDeferredPrecache() {
+    if (_isLoadingTrack || _deferredPrecacheIds.isEmpty) return;
+    final ids = _deferredPrecacheIds.take(3).toList();
+    for (final id in ids) {
+      final shouldPrefetch = _deferredPrefetchIds.remove(id);
+      _deferredPrecacheIds.remove(id);
+      precacheTrack(id, prefetch: shouldPrefetch);
+    }
+  }
+
+  /// Eagerly pre-caches a single track on the server host daemon.
+  /// When [prefetch] is true, the daemon also warms the on-disk cache in the background;
+  /// browse/hover callers leave [prefetch] false so foreground playback is never starved.
+  void precacheTrack(String trackId, {bool prefetch = false}) {
     if (trackId.isEmpty || _precachedTrackIds.contains(trackId)) return;
-    // Don't attempt to remote-precache local device items
+    // Don't attempt to remote-precache local device or daemon-library items.
     if (trackId.startsWith('local_') ||
+        trackId.startsWith('phone_') ||
         trackId.startsWith('content://') ||
         trackId.startsWith('file://') ||
         (trackId.length > 2 && trackId[1] == ':') ||
         (!kIsWeb && trackId.startsWith('/'))) {
+      _precachedTrackIds.add(trackId);
+      return;
+    }
+    if (_isDaemonLibraryLocal(trackId)) {
       _precachedTrackIds.add(trackId);
       return;
     }
@@ -262,12 +297,22 @@ class PlaybackController extends ChangeNotifier {
         return;
       }
     } catch (_) {}
+    if (_isLoadingTrack) {
+      if (_deferredPrecacheIds.length < 3 || prefetch) {
+        _deferredPrecacheIds.add(trackId);
+      }
+      if (prefetch) {
+        _deferredPrefetchIds.add(trackId);
+      }
+      return;
+    }
     _precachedTrackIds.add(trackId);
     try {
       if (ApiClient.hasInstance) {
+        final prefetchQuery = prefetch ? '&prefetch=1' : '';
         ApiClient.instance
             .getDaemonSlow(
-                '/api/v1/music/resolve?warm=1&prefetch=1&id=${Uri.encodeComponent(trackId)}')
+                '/api/v1/music/resolve?warm=1$prefetchQuery&id=${Uri.encodeComponent(trackId)}')
             .then((res) {
           if (res is Map && res['disk_cached'] == true) {
             _diskCachedTrackIds.add(trackId);
@@ -290,15 +335,28 @@ class PlaybackController extends ChangeNotifier {
     if (url.length > 2 && url[1] == ':') return true;
     if (!kIsWeb && url.startsWith('/') && !url.startsWith('/api/')) return true;
     if (item.id.startsWith('local_') || item.id.startsWith('phone_')) return true;
-    final offline = MusicRepository.instance.offlineFilePath(item.id);
-    return offline != null && offline.isNotEmpty && !kIsWeb;
+    try {
+      final offline = MusicRepository.instance.offlineFilePath(item.id);
+      return offline != null && offline.isNotEmpty && !kIsWeb;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _shouldSkipWarm(PlaybackItem item) {
+    if (item.id.isEmpty) return true;
+    if (_isDeviceLocalItem(item)) return true;
+    if (_isDaemonLibraryLocal(item.id)) return true;
+    if (_diskCachedTrackIds.contains(item.id) || _warmedTrackIds.contains(item.id)) {
+      return true;
+    }
+    return false;
   }
 
   /// Asks the daemon to prepare the stream URL before the player opens it.
   Future<void> _warmStreamForPlayback(PlaybackItem item) async {
     if (kIsWeb || !ApiClient.hasInstance) return;
-    if (item.id.isEmpty || _isDeviceLocalItem(item)) return;
-    if (_diskCachedTrackIds.contains(item.id) || _warmedTrackIds.contains(item.id)) return;
+    if (_shouldSkipWarm(item)) return;
     final running = _warmInFlight[item.id];
     if (running != null) {
       await running;
@@ -333,7 +391,7 @@ class PlaybackController extends ChangeNotifier {
     for (int step = 1; step <= effectiveLookahead; step++) {
       final targetIdx = cur + step;
       if (targetIdx < q.length) {
-        precacheTrack(q[targetIdx].id);
+        precacheTrack(q[targetIdx].id, prefetch: true);
       }
     }
   }
@@ -344,7 +402,7 @@ class PlaybackController extends ChangeNotifier {
     if (nextIdx != null && nextIdx < _state.queue.length) {
       _standbyPreloadAttempted = true;
       final nextItem = _state.queue[nextIdx];
-      precacheTrack(nextItem.id);
+      precacheTrack(nextItem.id, prefetch: true);
       final nextUrl = _resolvePlaybackUrl(nextItem);
       unawaited(playbackEngine.preloadStandby(nextUrl));
     }
@@ -370,6 +428,7 @@ class PlaybackController extends ChangeNotifier {
         _playbackError = null;
         _consecutiveFailures = 0;
         _watchdogTimer?.cancel();
+        _flushDeferredPrecache();
       }
       notifyListeners();
     });
@@ -402,7 +461,7 @@ class PlaybackController extends ChangeNotifier {
           final nextIdx = computeNextIndex();
           if (nextIdx != null && nextIdx < _state.queue.length) {
             final nextItem = _state.queue[nextIdx];
-            precacheTrack(nextItem.id);
+            precacheTrack(nextItem.id, prefetch: true);
             final nextUrl = _resolvePlaybackUrl(nextItem);
             if (!kIsWeb && !playbackEngine.isStandbyReadyFor(nextUrl)) {
               unawaited(playbackEngine.preloadStandby(nextUrl));
@@ -551,8 +610,14 @@ class PlaybackController extends ChangeNotifier {
       p.setString('music_last_track_filepath', item.filePath);
     }).catchError((_) => null);
 
-    if (item.url.contains('/offline/') || MusicRepository.instance.isOffline(item.id)) {
+    if (item.id.startsWith('phone_') || item.id.startsWith('local_')) {
+      _activeStreamType = 'LOCAL';
+      _activeBitrate = 320000;
+    } else if (item.url.contains('/offline/') || MusicRepository.instance.isOffline(item.id)) {
       _activeStreamType = 'OFFLINE';
+      _activeBitrate = 320000;
+    } else if (_isDaemonLibraryLocal(item.id)) {
+      _activeStreamType = 'VAULT';
       _activeBitrate = 320000;
     } else {
       _activeStreamType = 'OPUS';
@@ -569,6 +634,7 @@ class PlaybackController extends ChangeNotifier {
         _optimisticPlaying = null;
         _playbackError = null;
         _consecutiveFailures = 0;
+        _flushDeferredPrecache();
         notifyListeners();
         _precacheNext(i);
         _enrichTrackMetadata(item, i);
@@ -641,6 +707,7 @@ class PlaybackController extends ChangeNotifier {
     if (_userWantsPlay && _consecutiveFailures <= maxConsecutiveAutoSkips) {
       final nextIdx = computeNextIndex();
       if (nextIdx != null && nextIdx != failedIndex && nextIdx < _state.queue.length) {
+        debugPrint('Music auto-skipping "${item.title}" ($reason) -> index $nextIdx');
         _playbackError = 'Skipped "${item.title}" ($reason)';
         _state = _state.copyWith(currentIndex: nextIdx);
         notifyListeners();
@@ -657,6 +724,7 @@ class PlaybackController extends ChangeNotifier {
   /// Concurrently enriches metadata and artwork from Deezer/iTunes in the background.
   Future<void> _enrichTrackMetadata(PlaybackItem item, int i) async {
     if (kIsWeb || !ApiClient.hasInstance) return;
+    if (_isDeviceLocalItem(item)) return;
     try {
       final resolveUri =
           '/api/v1/music/resolve?id=${Uri.encodeComponent(item.id)}&title=${Uri.encodeComponent(item.title)}&artist=${Uri.encodeComponent(item.artist)}';
@@ -1202,7 +1270,7 @@ class PlaybackController extends ChangeNotifier {
     }
     _state = _state.copyWith(queue: q);
     _standbyPreloadAttempted = false;
-    precacheTrack(item.id);
+    precacheTrack(item.id, prefetch: true);
     if (!kIsWeb && isPlaying) {
       _triggerEarlyStandbyPreload();
     }
@@ -1212,7 +1280,9 @@ class PlaybackController extends ChangeNotifier {
   void addToQueue(PlaybackItem item) {
     final q = List<PlaybackItem>.of(_state.queue)..add(item);
     _state = _state.copyWith(queue: q);
-    precacheTrack(item.id);
+    if (q.length - 1 - _state.currentIndex <= _lookaheadWindow) {
+      precacheTrack(item.id, prefetch: true);
+    }
     notifyListeners();
   }
 
@@ -1277,6 +1347,7 @@ class PlaybackController extends ChangeNotifier {
           _optimisticPlaying = null;
           _playbackError = null;
           _consecutiveFailures = 0;
+          _flushDeferredPrecache();
           notifyListeners();
           timer.cancel();
           return;
@@ -1312,6 +1383,42 @@ class PlaybackController extends ChangeNotifier {
   /// Exposed for unit tests to verify stream URL resolution.
   @visibleForTesting
   String resolvePlaybackUrlForTest(PlaybackItem item) => _resolvePlaybackUrl(item);
+
+  @visibleForTesting
+  bool isDeviceLocalItemForTest(PlaybackItem item) => _isDeviceLocalItem(item);
+
+  @visibleForTesting
+  bool isDaemonLibraryLocalForTest(String trackId) => _isDaemonLibraryLocal(trackId);
+
+  @visibleForTesting
+  bool shouldSkipWarmForTest(PlaybackItem item) => _shouldSkipWarm(item);
+
+  @visibleForTesting
+  void setLoadingTrackForTest(bool loading) {
+    _isLoadingTrack = loading;
+  }
+
+  @visibleForTesting
+  Set<String> get deferredPrecacheIdsForTest => Set.unmodifiable(_deferredPrecacheIds);
+
+  @visibleForTesting
+  Set<String> get deferredPrefetchIdsForTest => Set.unmodifiable(_deferredPrefetchIds);
+
+  @visibleForTesting
+  Set<String> get precachedTrackIdsForTest => Set.unmodifiable(_precachedTrackIds);
+
+  @visibleForTesting
+  void clearPrecacheStateForTest() {
+    _precachedTrackIds.clear();
+    _deferredPrecacheIds.clear();
+    _deferredPrefetchIds.clear();
+    _warmedTrackIds.clear();
+    _diskCachedTrackIds.clear();
+    _isLoadingTrack = false;
+  }
+
+  @visibleForTesting
+  void flushDeferredPrecacheForTest() => _flushDeferredPrecache();
 
   /// The current stream URL for the playing item.
   String get currentPlaybackUrl => currentItem?.url ?? '';

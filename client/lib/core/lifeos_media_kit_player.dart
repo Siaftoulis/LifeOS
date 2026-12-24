@@ -26,6 +26,8 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
   Duration? _duration;
   bool _playing = false;
   bool _mediaOpened = false;
+  bool _hadLoadError = false;
+  String? _loadingUri;
   int? _errorCode;
   String? _errorMessage;
   Completer<Duration?>? _loadCompleter;
@@ -34,8 +36,26 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
 
   Media? get _currentMedia {
     final medias = _player.state.playlist.medias;
-    if (medias.isEmpty) return null;
-    return medias[_player.state.playlist.index];
+    final idx = _player.state.playlist.index;
+    if (medias.isEmpty || idx < 0 || idx >= medias.length) return null;
+    return medias[idx];
+  }
+
+  void _completeLoadIfReady() {
+    if (_hadLoadError || !_mediaOpened) return;
+    if (_processingState != ProcessingStateMessage.loading) return;
+    final completer = _loadCompleter;
+    if (completer == null || completer.isCompleted) return;
+    _processingState = ProcessingStateMessage.ready;
+    completer.complete(_duration);
+  }
+
+  void _abortPendingLoad([Duration? result]) {
+    final completer = _loadCompleter;
+    _loadCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(result);
+    }
   }
 
   LifeOSMediaKitPlayer(super.id) {
@@ -75,6 +95,12 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
           _setPosition = null;
         }
         _updateDuration(duration);
+        if (_mediaOpened &&
+            !_hadLoadError &&
+            !_player.state.buffering &&
+            duration > Duration.zero) {
+          _completeLoadIfReady();
+        }
         _updatePlaybackEvent();
       }),
       _player.stream.position.listen((position) {
@@ -82,17 +108,21 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
         final start = _currentMedia?.start;
         if (start != null) _position -= start;
         if (_position < Duration.zero) _position = Duration.zero;
+        if (_mediaOpened &&
+            !_hadLoadError &&
+            !_player.state.buffering &&
+            _position > Duration.zero) {
+          _completeLoadIfReady();
+        }
         _updatePlaybackEvent();
       }),
       _player.stream.buffering.listen((isBuffering) {
         final start = _currentMedia?.start;
         if (!isBuffering && start != null && _bufferedPosition <= start) return;
+        if (_hadLoadError) return;
         if (_processingState == ProcessingStateMessage.loading) {
           if (!isBuffering && _mediaOpened) {
-            _processingState = ProcessingStateMessage.ready;
-            if (_loadCompleter?.isCompleted != true) {
-              _loadCompleter?.complete(_duration);
-            }
+            _completeLoadIfReady();
           }
         } else if (_processingState != ProcessingStateMessage.completed || isBuffering) {
           _processingState = isBuffering
@@ -109,11 +139,10 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
       _player.stream.buffer.listen((buffer) {
         _bufferedPosition = buffer;
         final start = _currentMedia?.start;
-        if (!_player.state.buffering && _mediaOpened && start != null && _bufferedPosition > start) {
-          _processingState = ProcessingStateMessage.ready;
-          if (_loadCompleter?.isCompleted != true) {
-            _loadCompleter?.complete(_duration);
-          }
+        final bufferReady =
+            start == null ? _bufferedPosition > Duration.zero : _bufferedPosition > start;
+        if (!_player.state.buffering && _mediaOpened && !_hadLoadError && bufferReady) {
+          _completeLoadIfReady();
         }
         _updatePlaybackEvent();
       }),
@@ -133,10 +162,20 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
       }),
       _player.stream.error.listen((error) {
         final errorUri = RegExp(r'Failed to open (.*)\.').firstMatch(error)?[1];
-        if (errorUri == null || errorUri == _currentMedia?.uri) {
+        final matchesActive = errorUri == null ||
+            errorUri == _currentMedia?.uri ||
+            errorUri == _loadingUri ||
+            (_loadingUri != null && error.contains(_loadingUri!));
+        if (matchesActive) {
+          _hadLoadError = true;
           _processingState = ProcessingStateMessage.idle;
           _errorCode = kErrorCode;
           _errorMessage = error;
+          final completer = _loadCompleter;
+          _loadCompleter = null;
+          if (completer != null && !completer.isCompleted) {
+            completer.completeError(Exception(error));
+          }
           _updatePlaybackEvent();
         }
         _logger.severe('Player error: $error');
@@ -208,8 +247,12 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
 
   @override
   Future<LoadResponse> load(LoadRequest request) async {
+    _abortPendingLoad();
     _mediaOpened = false;
-    _loadCompleter = Completer();
+    _hadLoadError = false;
+    _loadingUri = _extractUri(request.audioSourceMessage, request.initialIndex ?? 0);
+    final completer = Completer<Duration?>();
+    _loadCompleter = completer;
     _currentIndex = request.initialIndex ?? 0;
     _bufferedPosition = Duration.zero;
     _position = Duration.zero;
@@ -239,9 +282,34 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
       _setPosition = _position = request.initialPosition!;
     }
 
+    // Local files and fast-opening streams can emit buffering=false before open()
+    // returns and before _mediaOpened turns true. Complete immediately if ready.
+    if (!_hadLoadError &&
+        !_player.state.buffering &&
+        (_player.state.duration > Duration.zero ||
+            _player.state.buffer > Duration.zero ||
+            _player.state.playing)) {
+      if (_duration == null && _player.state.duration > Duration.zero) {
+        _updateDuration(_player.state.duration);
+      }
+      _completeLoadIfReady();
+    }
+
     _updatePlaybackEvent();
-    final duration = await _loadCompleter?.future;
+    final duration = await completer.future;
     return LoadResponse(duration: duration);
+  }
+
+  String? _extractUri(AudioSourceMessage source, int index) {
+    if (source is UriAudioSourceMessage) return source.uri;
+    if (source is ClippingAudioSourceMessage) return source.child.uri;
+    if (source is ConcatenatingAudioSourceMessage &&
+        source.children.isNotEmpty &&
+        index >= 0 &&
+        index < source.children.length) {
+      return _extractUri(source.children[index], 0);
+    }
+    return null;
   }
 
   @override
@@ -353,6 +421,7 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
   Future<void> release() async {
     NativeAudioDspEngine.unregisterPlayer(_player, id: id);
     _mediaOpened = false;
+    _abortPendingLoad();
     await _player.dispose();
     for (final sub in _streamSubscriptions) {
       unawaited(sub.cancel());

@@ -146,7 +146,10 @@ class PlaybackEngine {
     _preloadedUrl = null;
     await _applyPlayerSettings(p);
 
-    if (autoPlay) {
+    final isRemote = url.startsWith('http://') ||
+        url.startsWith('https://') ||
+        url.startsWith('/api/');
+    if (autoPlay && isRemote) {
       unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine eager play error: $e')));
     }
 

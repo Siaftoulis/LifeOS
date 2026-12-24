@@ -378,6 +378,20 @@ class _OfflineTracksSliverState extends State<OfflineTracksSliver> {
           );
         }
 
+        List<PlaybackItem> buildPlayQueue() => list
+            .map((x) => PlaybackItem(
+                  id: x.id,
+                  url: x.filePath.isNotEmpty
+                      ? x.filePath
+                      : widget.streamUrlFor(x.id),
+                  title: x.title,
+                  artist: x.artist ?? '',
+                  thumbnail: x.thumbnail ?? '',
+                  album: x.album ?? '',
+                  filePath: x.filePath,
+                ))
+            .toList();
+
         return SliverMainAxisGroup(
           slivers: [
             SliverToBoxAdapter(child: _buildScanHeader(skin, list.length)),
@@ -400,20 +414,6 @@ class _OfflineTracksSliverState extends State<OfflineTracksSliver> {
                     filePath: o.filePath,
                     duration: o.duration.toDouble(),
                   );
-
-                  final playQueue = list
-                      .map((x) => PlaybackItem(
-                            id: x.id,
-                            url: x.filePath.isNotEmpty
-                                ? x.filePath
-                                : widget.streamUrlFor(x.id),
-                            title: x.title,
-                            artist: x.artist ?? '',
-                            thumbnail: x.thumbnail ?? '',
-                            album: x.album ?? '',
-                            filePath: x.filePath,
-                          ))
-                      .toList();
 
                   return ListTile(
                     leading: Stack(
@@ -462,7 +462,7 @@ class _OfflineTracksSliverState extends State<OfflineTracksSliver> {
                             icon: Icon(Icons.play_circle_fill_rounded,
                                 color: skin.fg, size: 32),
                             onPressed: () => widget.playbackController
-                                .playQueue(playQueue, startIndex: i),
+                                .playQueue(buildPlayQueue(), startIndex: i),
                           )
                         else
                           Tooltip(
@@ -474,7 +474,7 @@ class _OfflineTracksSliverState extends State<OfflineTracksSliver> {
                     ),
                     onTap: widget.canPlay
                         ? () => widget.playbackController
-                            .playQueue(playQueue, startIndex: i)
+                            .playQueue(buildPlayQueue(), startIndex: i)
                         : widget.onWebNotice,
                     onLongPress: () => PowerampTrackContextSheet.show(
                       context,
@@ -583,19 +583,19 @@ class PhoneSongsSliver extends StatelessWidget {
             (context, i) {
               final s = phoneSongs[i];
 
-              final phoneQueue = phoneSongs.map((x) {
-                final p = (x.data.isNotEmpty) ? x.data : (x.uri ?? '');
-                final thumb = (x.data.isNotEmpty) ? x.data : 'phone_${x.id}';
-                return PlaybackItem(
-                  id: 'phone_${x.id}',
-                  url: p,
-                  title: x.title,
-                  artist: x.artist ?? '',
-                  thumbnail: thumb,
-                  album: x.album ?? '',
-                  filePath: x.data,
-                );
-              }).toList();
+              List<PlaybackItem> buildPhoneQueue() => phoneSongs.map((x) {
+                    final p = (x.data.isNotEmpty) ? x.data : (x.uri ?? '');
+                    final thumb = (x.data.isNotEmpty) ? x.data : 'phone_${x.id}';
+                    return PlaybackItem(
+                      id: 'phone_${x.id}',
+                      url: p,
+                      title: x.title,
+                      artist: x.artist ?? '',
+                      thumbnail: thumb,
+                      album: x.album ?? '',
+                      filePath: x.data,
+                    );
+                  }).toList();
 
               final thumb = (s.data.isNotEmpty) ? s.data : 'phone_${s.id}';
               final track = MusicTrack(
@@ -689,12 +689,12 @@ class PhoneSongsSliver extends StatelessWidget {
                       icon: Icon(Icons.play_circle_fill_rounded,
                           color: skin.fg, size: 32),
                       onPressed: () =>
-                          playbackController.playQueue(phoneQueue, startIndex: i),
+                          playbackController.playQueue(buildPhoneQueue(), startIndex: i),
                     ),
                   ],
                 ),
                 onTap: () =>
-                    playbackController.playQueue(phoneQueue, startIndex: i),
+                    playbackController.playQueue(buildPhoneQueue(), startIndex: i),
                 onLongPress: () => PowerampTrackContextSheet.show(
                   context,
                   track: track,

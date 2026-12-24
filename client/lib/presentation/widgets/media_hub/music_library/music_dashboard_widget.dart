@@ -566,6 +566,11 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     if (offline != null && offline.isNotEmpty) {
       return offline;
     }
+    for (final t in MusicRepository.instance.tracks.value) {
+      if (t.id == trackId && t.filePath.isNotEmpty) {
+        return '${ApiClient.instance.daemonUrl}/api/v1/music/stream/?id=${Uri.encodeComponent(trackId)}';
+      }
+    }
     return '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(trackId)}&proxy=true';
   }
 

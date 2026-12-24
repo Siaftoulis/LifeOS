@@ -1,3 +1,15 @@
+## LifeOS v2.1.1 (Build #95)
+
+### Bug Fixes
+* **Instant Local & First-Track Playback (No More 15s Hang or Auto-Skip)**: Fixed `LifeOSMediaKitPlayer.load()` (`client/lib/core/lifeos_media_kit_player.dart`) so local files and fast-opening streams no longer hang waiting for a `buffering=false` transition after `open()` already settled. Loads now complete on duration, position, buffer, or post-open ready state, fail fast on matching `stream.error` events instead of stalling until the 15s timeout, guard `_currentMedia` index bounds, and clean up superseded or disposed load completers.
+* **Clean Local File Start Before Eager Play**: Restricted `PlaybackEngine.setUrl()` eager pre-load `play()` to remote HTTP/API streams so local files finish opening and arm DSP/EQ filters cleanly before playback begins.
+* **Serve Daemon Library Files Directly From Disk**: Added `lookupLocalLibraryTrack` and `serveLocalLibraryTrack` in `ytstream.go` and reused them in `router.go`. Both `/api/v1/music/resolve` and `/api/v1/music/ytstream/stream` now check `music_tracks.file_path` (matching `id` or `yt_dlp_id`) on disk first and serve local files directly with Range support and zero YouTube / `yt-dlp` lookups, falling back to live resolution only when a file is missing.
+* **Eliminated Background Prefetch Contention on First Play**: `PlaybackController` now skips remote warm-up, metadata enrichment, and precaching for `phone_`, `local_`, offline, and daemon-library tracks, labels stream types accurately (`LOCAL`, `OFFLINE`, `VAULT`, `OPUS`), defers background precache requests while a track is actively loading (flushing up to 3 once playback begins), bounds `addToQueue` precaching to the lookahead window, and reserves full disk `&prefetch=1` downloads for active queue lookahead instead of hover/browse calls.
+* **Faster Offline & Phone Song Lists**: Moved queue construction out of `SliverChildBuilderDelegate` `itemBuilder` in `OfflineTracksSliver` and `PhoneSongsSliver` to eliminate O(N^2) allocations while scrolling and tapping.
+* **Regression Tests**: Added `ytstream_local_test.go` and `client/test/local_playback_regression_test.dart`.
+
+---
+
 ## LifeOS v2.1.0 (Build #94)
 
 ### Features

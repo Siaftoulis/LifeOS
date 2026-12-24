@@ -22,6 +22,70 @@ var (
 	upstreamHTTPClient           = http.DefaultClient
 )
 
+func lookupLocalLibraryTrack(ctx context.Context, id string) (string, os.FileInfo, bool) {
+	if DB == nil || id == "" {
+		return "", nil, false
+	}
+	var filePath string
+	err := DB.QueryRowContext(
+		ctx,
+		"SELECT file_path FROM music_tracks WHERE (id = ? OR yt_dlp_id = ?) AND file_path != '' LIMIT 1",
+		id, id,
+	).Scan(&filePath)
+	if err != nil || filePath == "" {
+		return "", nil, false
+	}
+	stat, statErr := os.Stat(filePath)
+	if statErr != nil || stat.IsDir() || stat.Size() <= 0 {
+		return "", nil, false
+	}
+	return filePath, stat, true
+}
+
+func sniffLocalAudioStreamType(filePath string) string {
+	switch strings.ToLower(filepath.Ext(filePath)) {
+	case ".flac":
+		return "FLAC"
+	case ".mp3":
+		return "MP3"
+	case ".m4a", ".mp4", ".aac":
+		return "M4A"
+	case ".opus":
+		return "OPUS"
+	case ".ogg":
+		return "OGG"
+	case ".webm":
+		return "WEBM"
+	case ".wav":
+		return "WAV"
+	default:
+		return "LOCAL"
+	}
+}
+
+func serveLocalLibraryTrack(w http.ResponseWriter, r *http.Request, id string) bool {
+	filePath, stat, ok := lookupLocalLibraryTrack(r.Context(), id)
+	if !ok {
+		return false
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		log.Printf("music local library open %s failed: %v", id, err)
+		return false
+	}
+	defer file.Close()
+
+	buf := make([]byte, 512)
+	n, _ := file.Read(buf)
+	_, _ = file.Seek(0, 0)
+	if contentType := sniffMagicAudioContentType(buf[:n]); contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	w.Header().Set("Accept-Ranges", "bytes")
+	http.ServeContent(w, r, filepath.Base(filePath), stat.ModTime(), file)
+	return true
+}
+
 // HandleResolveStreamURL returns a JSON response containing the stream endpoint URL and starts caching.
 func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -40,7 +104,42 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stream, err := ResolveAudioStream(r.Context(), id)
+	// Serve tracks already stored in the daemon's local library immediately
+	// without invoking YouTube stream resolution or background prefetch.
+	if localPath, _, ok := lookupLocalLibraryTrack(r.Context(), id); ok {
+		var enrichedCover, enrichedAlbum, enrichedGenre string
+		var enrichedYear int
+		if DB != nil {
+			_ = DB.QueryRowContext(r.Context(),
+				"SELECT album, genre, year, COALESCE(NULLIF(thumbnail, ''), thumbnail_url, '') FROM music_tracks WHERE id = ? OR yt_dlp_id = ? LIMIT 1",
+				id, id,
+			).Scan(&enrichedAlbum, &enrichedGenre, &enrichedYear, &enrichedCover)
+		}
+		resp := map[string]any{
+			"url":             fmt.Sprintf("/api/v1/music/stream/?id=%s", id),
+			"stream_type":     sniffLocalAudioStreamType(localPath),
+			"is_cached":       true,
+			"disk_cached":     true,
+			"local_library":   true,
+			"stream_resolved": true,
+		}
+		if enrichedCover != "" {
+			resp["cover_art_url"] = enrichedCover
+		}
+		if enrichedAlbum != "" {
+			resp["album"] = enrichedAlbum
+		}
+		if enrichedGenre != "" {
+			resp["genre"] = enrichedGenre
+		}
+		if enrichedYear > 0 {
+			resp["year"] = enrichedYear
+		}
+		json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	stream, err := resolveAudioStreamFn(r.Context(), id)
 	if err != nil {
 		log.Printf("music ytstream resolve %s error: %v", id, err)
 		http.Error(w, `{"error":"Failed to resolve audio stream"}`, http.StatusBadGateway)
@@ -158,6 +257,11 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 	// "true", "false" and "" (absent) for compatibility with existing clients.
 	if proxy := r.URL.Query().Get("proxy"); proxy != "" && proxy != "true" && proxy != "false" {
 		http.Error(w, "Invalid proxy parameter", http.StatusBadRequest)
+		return
+	}
+
+	// 0. Check locally archived/library track on daemon disk first.
+	if serveLocalLibraryTrack(w, r, id) {
 		return
 	}
 

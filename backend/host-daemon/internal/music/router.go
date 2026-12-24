@@ -189,20 +189,8 @@ func HandleGetStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if DB != nil {
-		var filePath string
-		err := DB.QueryRow("SELECT file_path FROM music_tracks WHERE id = ?", trackID).Scan(&filePath)
-		if err == nil && filePath != "" {
-			if stat, statErr := os.Stat(filePath); statErr == nil {
-				file, openErr := os.Open(filePath)
-				if openErr == nil {
-					defer file.Close()
-					w.Header().Set("Accept-Ranges", "bytes")
-					http.ServeContent(w, r, filepath.Base(filePath), stat.ModTime(), file)
-					return
-				}
-			}
-		}
+	if serveLocalLibraryTrack(w, r, trackID) {
+		return
 	}
 
 	// If not available locally on disk, stream live via YouTube
