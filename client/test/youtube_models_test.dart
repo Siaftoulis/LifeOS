@@ -48,6 +48,14 @@ void main() {
         'stream_url': '/api/v1/youtube/stream?id=dQw4w9WgXcQ&exp=1999999999&sig=abc',
       });
       expect(meta.streamUrl, contains('/api/v1/youtube/stream?id=dQw4w9WgXcQ'));
+      expect(meta.error, isEmpty);
+
+      final errMeta = YoutubeStreamMeta.fromJson({
+        'id': 'dQw4w9WgXcQ',
+        'live': false,
+        'error': 'Stream resolution failed: unavailable',
+      });
+      expect(errMeta.error, 'Stream resolution failed: unavailable');
     });
   });
 }

@@ -99,6 +99,7 @@ class YoutubeStreamMeta {
     this.hls = '',
     this.mp4 = '',
     this.streamUrl = '',
+    this.error = '',
   });
 
   factory YoutubeStreamMeta.fromJson(Map<String, dynamic> json) => YoutubeStreamMeta(
@@ -108,6 +109,7 @@ class YoutubeStreamMeta {
         hls: json['hls']?.toString() ?? '',
         mp4: json['mp4']?.toString() ?? '',
         streamUrl: json['stream_url']?.toString() ?? '',
+        error: json['error']?.toString() ?? '',
       );
 
   final String id;
@@ -116,6 +118,7 @@ class YoutubeStreamMeta {
   final String hls;
   final String mp4;
   final String streamUrl;
+  final String error;
 }
 
 class YoutubeSession {

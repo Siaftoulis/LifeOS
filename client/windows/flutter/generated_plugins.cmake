@@ -6,13 +6,14 @@ list(APPEND FLUTTER_PLUGIN_LIST
   desktop_multi_window
   flutter_secure_storage_windows
   geolocator_windows
-  media_kit_libs_windows_audio
+  media_kit_libs_windows_video
   nsd_windows
   permission_handler_windows
   rich_clipboard_windows
   screen_retriever_windows
-  share_plus
   url_launcher_windows
+  share_plus
+  media_kit_video
   window_manager
 )
 

@@ -204,6 +204,7 @@ func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*str
 		}
 	}
 
+	var errs []string
 	meta, err := bridgeStreamsFn(id)
 	if err == nil && meta != nil && (meta.Mp4 != "" || meta.Hls != "") {
 		if meta.ID == "" {
@@ -212,24 +213,58 @@ func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*str
 		setCachedVideoStream(id, *meta)
 		return meta, nil
 	}
+	if err != nil {
+		errs = append(errs, "bridge: "+err.Error())
+	}
 
 	// Fallback 1: yt-dlp progressive MP4 / live stream resolver (15s timeout).
-	if ytMeta, yErr := ytDlpVodStreamFn(ctx, id); yErr == nil && ytMeta != nil && (ytMeta.Mp4 != "" || ytMeta.Hls != "") {
+	ytMeta, yErr := ytDlpVodStreamFn(ctx, id)
+	if yErr == nil && ytMeta != nil && (ytMeta.Mp4 != "" || ytMeta.Hls != "") {
 		setCachedVideoStream(id, *ytMeta)
 		return ytMeta, nil
 	}
+	if yErr != nil {
+		errs = append(errs, "yt-dlp: "+yErr.Error())
+	}
 
 	// Fallback 2: yt-dlp HLS manifest specifically for live streams (15s timeout).
-	if hls, herr := liveHlsFallbackFn(ctx, id); herr == nil && hls != "" {
+	hls, herr := liveHlsFallbackFn(ctx, id)
+	if herr == nil && hls != "" {
 		liveMeta := streamMeta{ID: id, Live: true, Hls: hls}
 		setCachedVideoStream(id, liveMeta)
 		return &liveMeta, nil
 	}
+	if herr != nil {
+		errs = append(errs, "hls: "+herr.Error())
+	}
 
-	if err != nil {
-		return nil, err
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("%s", strings.Join(errs, " | "))
 	}
 	return nil, fmt.Errorf("no playable stream found for %s", id)
+}
+
+func resolveYtDlpPath() string {
+	if custom := strings.TrimSpace(os.Getenv("YTDLP_PATH")); custom != "" {
+		return custom
+	}
+	if p, err := exec.LookPath("yt-dlp"); err == nil {
+		return p
+	}
+	return "yt-dlp"
+}
+
+func summarizeStderr(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lines := strings.Split(trimmed, "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if len(last) > 140 {
+		last = last[:140]
+	}
+	return last
 }
 
 // ytDlpResolveStream resolves a direct progressive MP4 or live HLS URL with a strict 15s timeout.
@@ -237,20 +272,26 @@ func ytDlpResolveStream(ctx context.Context, id string) (*streamMeta, error) {
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(
 		runCtx,
-		"yt-dlp",
+		resolveYtDlpPath(),
 		"--no-playlist",
 		"--no-warnings",
-		"-f", "best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
+		// Prefer H.264/AAC progressive MP4 first so ExoPlayer, Web, and Windows decode reliably.
+		"-f", "best[ext=mp4][vcodec^=avc1][acodec!=none]/best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
 		"--print", "%(is_live)s\t%(title)s\t%(url)s",
 		"https://www.youtube.com/watch?v="+id,
 	)
-	out, err := cmd.Output()
-	if err != nil {
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if msg := summarizeStderr(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("%v (%s)", err, msg)
+		}
 		return nil, err
 	}
-	line := strings.TrimSpace(string(out))
+	line := strings.TrimSpace(stdout.String())
 	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
 		line = strings.TrimSpace(line[:idx])
 	}
@@ -279,19 +320,25 @@ func liveHlsFallback(ctx context.Context, id string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(
 		runCtx,
-		"yt-dlp",
+		resolveYtDlpPath(),
 		"-f", "hls/live/best",
 		"-g",
 		"--no-playlist",
 		"--no-warnings",
 		"https://www.youtube.com/watch?v="+id,
-	).Output()
-	if err != nil {
+	)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if msg := summarizeStderr(stderr.String()); msg != "" {
+			return "", fmt.Errorf("%v (%s)", err, msg)
+		}
 		return "", err
 	}
-	hls := strings.TrimSpace(string(out))
+	hls := strings.TrimSpace(stdout.String())
 	if idx := strings.IndexByte(hls, '\n'); idx >= 0 {
 		hls = strings.TrimSpace(hls[:idx])
 	}

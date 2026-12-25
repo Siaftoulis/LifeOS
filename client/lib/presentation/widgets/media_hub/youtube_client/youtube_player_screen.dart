@@ -1,424 +1,621 @@
 import 'dart:async';
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:video_player/video_player.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:window_manager/window_manager.dart';
 import '../../../../api_client.dart';
 import '../../../../core/domain_repositories.dart';
 import '../../../../theme/app_skin_manager.dart';
 import '../../../../theme/life_tokens.dart';
+import 'revanced_video_controls.dart';
+import 'youtube_player_controller_adapter.dart';
 
 class YoutubePlayerScreen extends StatefulWidget {
+  const YoutubePlayerScreen({
+    super.key,
+    required this.video,
+    this.playlist,
+    this.initialIndex = 0,
+    this.adapterFactory,
+    this.streamResolver,
+  });
+
   final YoutubeVideo video;
-  const YoutubePlayerScreen({super.key, required this.video});
+  final List<YoutubeVideo>? playlist;
+  final int initialIndex;
+  final YoutubePlaybackAdapter Function()? adapterFactory;
+  final Future<YoutubeStreamMeta> Function(String videoId)? streamResolver;
 
   @override
   State<YoutubePlayerScreen> createState() => _YoutubePlayerScreenState();
 }
 
 class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
-  VideoPlayerController? _controller;
+  final FocusNode _focusNode = FocusNode();
+  YoutubePlaybackAdapter? _adapter;
+  late List<YoutubeVideo> _queue;
+  late int _currentIndex;
+
   bool _resolving = true;
   bool _failed = false;
-  bool _showControls = true;
+  String _errorMessage = '';
   bool _isLive = false;
-  Timer? _hideTimer;
+  bool _isLooping = false;
+  bool _isFullscreen = false;
+  BoxFit _fit = BoxFit.contain;
+  bool _disposed = false;
+  bool _autoAdvancing = false;
+  double _lastNonZeroVolume = 1.0;
+
+  YoutubeVideo get _currentVideo => _queue[_currentIndex];
+  bool get _hasPrevious => _currentIndex > 0;
+  bool get _hasNext => _currentIndex + 1 < _queue.length;
 
   @override
   void initState() {
     super.initState();
-    _isLive = widget.video.live;
+    if (widget.playlist != null && widget.playlist!.isNotEmpty) {
+      _queue = List<YoutubeVideo>.from(widget.playlist!);
+      _currentIndex = widget.initialIndex.clamp(0, _queue.length - 1);
+    } else {
+      _queue = [widget.video];
+      _currentIndex = 0;
+    }
+    _isLive = _currentVideo.live;
     _resolveAndPlay();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusNode.requestFocus();
+    });
   }
 
   @override
   void dispose() {
-    _hideTimer?.cancel();
-    _controller?.removeListener(_onControllerUpdate);
-    _controller?.dispose();
+    _disposed = true;
+    _focusNode.dispose();
+    final adapter = _adapter;
+    _adapter = null;
+    if (adapter != null) {
+      adapter.state.removeListener(_onAdapterStateChanged);
+      unawaited(adapter.dispose());
+    }
+    if (_isFullscreen) {
+      unawaited(_applyFullscreen(false));
+    }
     super.dispose();
   }
 
-  void _onControllerUpdate() {
-    if (mounted) setState(() {});
-  }
+  void _onAdapterStateChanged() {
+    if (_disposed || !mounted) return;
+    final snap = _adapter?.state.value;
+    if (snap == null) return;
 
-  void _scheduleHideControls() {
-    _hideTimer?.cancel();
-    if (_controller?.value.isPlaying == true) {
-      _hideTimer = Timer(const Duration(seconds: 3), () {
-        if (mounted && _controller?.value.isPlaying == true) {
-          setState(() => _showControls = false);
-        }
-      });
+    if (snap.volume > 0.01) {
+      _lastNonZeroVolume = snap.volume;
     }
-  }
 
-  Future<void> _resolveAndPlay() async {
-    setState(() {
-      _resolving = true;
-      _failed = false;
-    });
-
-    final meta = await YoutubeRepository.instance.streams(widget.video.id);
-    if (!mounted) return;
-
-    final live = meta.live || (widget.video.live && meta.hls.isNotEmpty);
-    String url;
-    if (live) {
-      url = meta.hls;
-    } else if (meta.streamUrl.isNotEmpty) {
-      url = meta.streamUrl.startsWith('/')
-          ? '${ApiClient.instance.daemonUrl}${meta.streamUrl}'
-          : meta.streamUrl;
-    } else if (meta.mp4.isNotEmpty) {
-      url = meta.mp4;
-    } else {
-      url = '';
-    }
-    if (url.isEmpty) {
+    if (snap.errorMessage != null && snap.errorMessage!.isNotEmpty && !_failed) {
       setState(() {
         _resolving = false;
         _failed = true;
+        _errorMessage = snap.errorMessage!;
       });
       return;
     }
 
-    final controller = VideoPlayerController.networkUrl(Uri.parse(url));
+    if (snap.completed && !_isLive && !_isLooping && _hasNext && !_autoAdvancing) {
+      _autoAdvancing = true;
+      unawaited(_playAtIndex(_currentIndex + 1));
+    }
+  }
+
+  String _resolveStreamUrl(YoutubeStreamMeta meta, bool live) {
+    if (live) {
+      if (meta.hls.isNotEmpty) return meta.hls;
+      return '';
+    }
+    if (meta.streamUrl.isNotEmpty) {
+      return meta.streamUrl.startsWith('/')
+          ? '${ApiClient.instance.daemonUrl}${meta.streamUrl}'
+          : meta.streamUrl;
+    }
+    if (meta.mp4.isNotEmpty) return meta.mp4;
+    if (meta.hls.isNotEmpty) return meta.hls;
+    return '';
+  }
+
+  Future<void> _resolveAndPlay() async {
+    final targetVideo = _currentVideo;
+    setState(() {
+      _resolving = true;
+      _failed = false;
+      _errorMessage = '';
+      _autoAdvancing = false;
+    });
+
+    final old = _adapter;
+    _adapter = null;
+    if (old != null) {
+      old.state.removeListener(_onAdapterStateChanged);
+      await old.dispose();
+    }
+
+    final resolver = widget.streamResolver ?? YoutubeRepository.instance.streams;
+    final meta = await resolver(targetVideo.id);
+    if (_disposed || !mounted || _currentVideo.id != targetVideo.id) return;
+
+    final live = meta.live || (targetVideo.live && meta.hls.isNotEmpty);
+    final url = _resolveStreamUrl(meta, live);
+    if (url.isEmpty) {
+      setState(() {
+        _resolving = false;
+        _failed = true;
+        _errorMessage = meta.error.isNotEmpty
+            ? meta.error
+            : 'No playable stream returned by the server. Make sure the host daemon is updated and reachable.';
+      });
+      return;
+    }
+
+    final adapter = (widget.adapterFactory ?? createYoutubePlaybackAdapter)();
+    _adapter = adapter;
+    adapter.state.addListener(_onAdapterStateChanged);
+
     try {
-      await controller.initialize();
-      if (!mounted) {
-        controller.dispose();
+      await adapter.open(url, isLive: live, autoPlay: true);
+      if (_disposed || !mounted || _adapter != adapter) {
+        await adapter.dispose();
         return;
       }
-      controller.addListener(_onControllerUpdate);
-      await controller.setLooping(live);
-      await controller.play();
-      setState(() {
-        _controller = controller;
-        _isLive = live;
-        _resolving = false;
-        _showControls = true;
-      });
-      _scheduleHideControls();
-    } catch (_) {
-      controller.dispose();
-      if (mounted) {
+      final err = adapter.state.value.errorMessage;
+      if (err != null && err.isNotEmpty) {
         setState(() {
           _resolving = false;
           _failed = true;
+          _errorMessage = err;
+        });
+        return;
+      }
+      setState(() {
+        _isLive = live;
+        _isLooping = live;
+        _resolving = false;
+      });
+    } catch (e) {
+      adapter.state.removeListener(_onAdapterStateChanged);
+      if (_adapter == adapter) _adapter = null;
+      await adapter.dispose();
+      if (!_disposed && mounted) {
+        setState(() {
+          _resolving = false;
+          _failed = true;
+          _errorMessage = e.toString();
         });
       }
     }
   }
 
-  void _toggleControls() {
-    setState(() => _showControls = !_showControls);
-    if (_showControls) _scheduleHideControls();
+  Future<void> _playAtIndex(int index) async {
+    if (index < 0 || index >= _queue.length) return;
+    setState(() {
+      _currentIndex = index;
+      _isLive = _queue[index].live;
+    });
+    await _resolveAndPlay();
   }
 
   void _togglePlay() {
-    final c = _controller;
-    if (c == null) return;
-    if (c.value.isPlaying) {
-      c.pause();
-      _hideTimer?.cancel();
-      setState(() => _showControls = true);
+    final a = _adapter;
+    if (a == null) return;
+    if (a.state.value.playing) {
+      unawaited(a.pause());
     } else {
-      c.play();
-      _scheduleHideControls();
+      unawaited(a.play());
     }
+  }
+
+  void _seekTo(Duration pos) {
+    final a = _adapter;
+    if (a == null || _isLive) return;
+    final dur = a.state.value.duration;
+    final clamped = pos < Duration.zero
+        ? Duration.zero
+        : (dur > Duration.zero && pos > dur ? dur : pos);
+    unawaited(a.seekTo(clamped));
   }
 
   void _seekBy(Duration delta) {
-    final c = _controller;
-    if (c == null || _isLive) return;
-    final target = c.value.position + delta;
-    final clamped = target < Duration.zero
-        ? Duration.zero
-        : (target > c.value.duration ? c.value.duration : target);
-    c.seekTo(clamped);
-    _scheduleHideControls();
+    final a = _adapter;
+    if (a == null || _isLive) return;
+    _seekTo(a.state.value.position + delta);
   }
 
-  String _fmt(Duration d) {
-    final total = d.inSeconds.clamp(0, 86400 * 10);
-    final h = total ~/ 3600;
-    final m = (total % 3600) ~/ 60;
-    final s = total % 60;
-    if (h > 0) {
-      return '$h:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  void _setSpeed(double speed) {
+    final a = _adapter;
+    if (a == null || _isLive) return;
+    unawaited(a.setPlaybackSpeed(speed.clamp(0.25, 2.0)));
+  }
+
+  void _setVolume(double volume) {
+    final a = _adapter;
+    if (a == null) return;
+    final clamped = volume.clamp(0.0, 1.0);
+    if (clamped > 0.01) {
+      _lastNonZeroVolume = clamped;
     }
-    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    unawaited(a.setVolume(clamped));
+  }
+
+  void _toggleMute() {
+    final a = _adapter;
+    if (a == null) return;
+    if (a.state.value.volume > 0.01) {
+      _lastNonZeroVolume = a.state.value.volume;
+      unawaited(a.setVolume(0.0));
+    } else {
+      unawaited(a.setVolume(_lastNonZeroVolume > 0.05 ? _lastNonZeroVolume : 1.0));
+    }
+  }
+
+  void _toggleLoop() {
+    final next = !_isLooping;
+    setState(() => _isLooping = next);
+    unawaited(_adapter?.setLooping(next));
+  }
+
+  void _toggleFit() {
+    setState(() {
+      _fit = _fit == BoxFit.contain ? BoxFit.cover : BoxFit.contain;
+    });
+  }
+
+  Future<void> _toggleFullscreen() async {
+    final next = !_isFullscreen;
+    setState(() => _isFullscreen = next);
+    await _applyFullscreen(next);
+  }
+
+  Future<void> _applyFullscreen(bool enter) async {
+    if (kIsWeb) return;
+    try {
+      if (Platform.isAndroid || Platform.isIOS) {
+        if (enter) {
+          await SystemChrome.setPreferredOrientations([
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ]);
+          await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+        } else {
+          await SystemChrome.setPreferredOrientations([
+            DeviceOrientation.portraitUp,
+            DeviceOrientation.portraitDown,
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ]);
+          await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+        }
+      } else if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+        await windowManager.setFullScreen(enter);
+      }
+    } catch (_) {}
+  }
+
+  void _download() {
+    final v = _currentVideo;
+    YoutubeRepository.instance.download(v.id);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Downloading "${v.title}"...')),
+      );
+    }
+  }
+
+  Future<void> _openExternal() async {
+    final v = _currentVideo;
+    final uri = Uri.parse('https://www.youtube.com/watch?v=${Uri.encodeComponent(v.id)}');
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open video in browser')),
+        );
+      }
+    }
+  }
+
+  void _stepSpeed(int direction) {
+    final a = _adapter;
+    if (a == null || _isLive) return;
+    const opts = RevancedVideoControls.speedOptions;
+    final current = a.state.value.speed;
+    var nearest = 0;
+    var bestDiff = 999.0;
+    for (var i = 0; i < opts.length; i++) {
+      final diff = (opts[i] - current).abs();
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        nearest = i;
+      }
+    }
+    final nextIdx = (nearest + direction).clamp(0, opts.length - 1);
+    _setSpeed(opts[nextIdx]);
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+
+    if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
+      _togglePlay();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      _seekBy(const Duration(seconds: -5));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      _seekBy(const Duration(seconds: 5));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyJ) {
+      _seekBy(const Duration(seconds: -10));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyL) {
+      _seekBy(const Duration(seconds: 10));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      final v = _adapter?.state.value.volume ?? 1.0;
+      _setVolume(v + 0.1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      final v = _adapter?.state.value.volume ?? 1.0;
+      _setVolume(v - 0.1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyM) {
+      _toggleMute();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyF) {
+      unawaited(_toggleFullscreen());
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.comma && shift) {
+      _stepSpeed(-1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.period && shift) {
+      _stepSpeed(1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      if (_isFullscreen) {
+        unawaited(_toggleFullscreen());
+      } else {
+        Navigator.of(context).maybePop();
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  PreferredSizeWidget _buildFallbackAppBar(AppSkin skin) {
+    final v = _currentVideo;
+    return AppBar(
+      backgroundColor: skin.bg0,
+      elevation: 0,
+      iconTheme: IconThemeData(color: skin.fg),
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            v.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: skin.fg,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          Row(
+            children: [
+              if (_isLive) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: skin.red,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    'LIVE',
+                    style: TextStyle(
+                      color: LifeTokens.contrastOn(skin.red),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              if (v.uploader.isNotEmpty)
+                Expanded(
+                  child: Text(
+                    v.uploader,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: skin.textMuted, fontSize: 11.5),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        IconButton(
+          tooltip: 'Open on YouTube',
+          icon: Icon(Icons.open_in_new_rounded, color: skin.fg),
+          onPressed: _openExternal,
+        ),
+        IconButton(
+          tooltip: 'Download',
+          icon: Icon(Icons.download_rounded, color: skin.fg),
+          onPressed: _download,
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
-    final c = _controller;
+    final adapter = _adapter;
+    final showPlayer = !_resolving && !_failed && adapter != null;
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: skin.bg0,
-        elevation: 0,
-        iconTheme: IconThemeData(color: skin.fg),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              widget.video.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: skin.fg,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            Row(
-              children: [
-                if (_isLive) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: skin.red,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      'LIVE',
-                      style: TextStyle(
-                        color: LifeTokens.contrastOn(skin.red),
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.bold,
+    return Focus(
+      focusNode: _focusNode,
+      autofocus: true,
+      onKeyEvent: _handleKeyEvent,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        appBar: showPlayer ? null : _buildFallbackAppBar(skin),
+        body: showPlayer
+            ? ValueListenableBuilder<YoutubePlaybackSnapshot>(
+                valueListenable: adapter.state,
+                builder: (context, snap, _) {
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ColoredBox(
+                        color: Colors.black,
+                        child: adapter.buildVideoView(fit: _fit),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                if (widget.video.uploader.isNotEmpty)
-                  Expanded(
-                    child: Text(
-                      widget.video.uploader,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: skin.textMuted, fontSize: 11.5),
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Download',
-            icon: Icon(Icons.download_rounded, color: skin.fg),
-            onPressed: () {
-              YoutubeRepository.instance.download(widget.video.id);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Downloading "${widget.video.title}"...')),
-              );
-            },
-          ),
-        ],
-      ),
-      body: Center(
-        child: _resolving
-            ? CircularProgressIndicator(color: skin.accent)
-            : _failed
-                ? Padding(
-                    padding: const EdgeInsets.all(LifeTokens.s24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.play_disabled_rounded,
-                          color: skin.textMuted,
-                          size: 48,
-                        ),
-                        const SizedBox(height: LifeTokens.s12),
-                        Text(
-                          'Could not play this video',
-                          style: TextStyle(
-                            color: skin.fg,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: LifeTokens.s12),
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: skin.accent,
-                            foregroundColor: LifeTokens.contrastOn(skin.accent),
-                          ),
-                          onPressed: _resolveAndPlay,
-                          icon: const Icon(Icons.refresh_rounded, size: 18),
-                          label: const Text('Retry'),
-                        ),
-                      ],
-                    ),
-                  )
-                : c == null || !c.value.isInitialized
-                    ? CircularProgressIndicator(color: skin.accent)
-                    : GestureDetector(
-                        onTap: _toggleControls,
-                        behavior: HitTestBehavior.opaque,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            AspectRatio(
-                              aspectRatio: c.value.aspectRatio > 0
-                                  ? c.value.aspectRatio
-                                  : 16 / 9,
-                              child: VideoPlayer(c),
+                      RevancedVideoControls(
+                        snapshot: snap,
+                        title: _currentVideo.title,
+                        uploader: _currentVideo.uploader,
+                        isLive: _isLive,
+                        isLooping: _isLooping,
+                        isFullscreen: _isFullscreen,
+                        fit: _fit,
+                        hasPrevious: _hasPrevious,
+                        hasNext: _hasNext,
+                        onBack: () => Navigator.of(context).maybePop(),
+                        onTogglePlay: _togglePlay,
+                        onSeekTo: _seekTo,
+                        onSeekBy: _seekBy,
+                        onSetSpeed: _setSpeed,
+                        onSetVolume: _setVolume,
+                        onToggleLoop: _toggleLoop,
+                        onToggleFit: _toggleFit,
+                        onToggleFullscreen: () => unawaited(_toggleFullscreen()),
+                        onDownload: _download,
+                        onOpenExternal: () => unawaited(_openExternal()),
+                        onPrevious: _hasPrevious
+                            ? () => unawaited(_playAtIndex(_currentIndex - 1))
+                            : null,
+                        onNext: _hasNext
+                            ? () => unawaited(_playAtIndex(_currentIndex + 1))
+                            : null,
+                      ),
+                    ],
+                  );
+                },
+              )
+            : Center(
+                child: _resolving
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(color: skin.accent),
+                          const SizedBox(height: LifeTokens.s12),
+                          Text(
+                            'Resolving video stream...',
+                            style: TextStyle(
+                              color: skin.textMuted,
+                              fontSize: 13,
                             ),
-                            if (_showControls)
-                              Positioned.fill(
-                                child: Container(
-                                  color: Colors.black.withValues(alpha: 0.35),
-                                  child: Column(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      const SizedBox(height: 16),
-                                      Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        children: [
-                                          if (!_isLive)
-                                            IconButton(
-                                              iconSize: 34,
-                                              color: Colors.white,
-                                              onPressed: () => _seekBy(
-                                                  const Duration(seconds: -10)),
-                                              icon: const Icon(
-                                                  Icons.replay_10_rounded),
-                                            ),
-                                          const SizedBox(width: 24),
-                                          IconButton(
-                                            iconSize: 58,
-                                            color: Colors.white,
-                                            onPressed: _togglePlay,
-                                            icon: Icon(
-                                              c.value.isPlaying
-                                                  ? Icons
-                                                      .pause_circle_filled_rounded
-                                                  : Icons
-                                                      .play_circle_filled_rounded,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 24),
-                                          if (!_isLive)
-                                            IconButton(
-                                              iconSize: 34,
-                                              color: Colors.white,
-                                              onPressed: () => _seekBy(
-                                                  const Duration(seconds: 10)),
-                                              icon: const Icon(
-                                                  Icons.forward_10_rounded),
-                                            ),
-                                        ],
-                                      ),
-                                      Padding(
-                                        padding: const EdgeInsets.fromLTRB(
-                                            16, 0, 16, 12),
-                                        child: _isLive
-                                            ? Row(
-                                                children: [
-                                                  Container(
-                                                    width: 8,
-                                                    height: 8,
-                                                    decoration: BoxDecoration(
-                                                      color: skin.red,
-                                                      shape: BoxShape.circle,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(width: 6),
-                                                  const Text(
-                                                    'LIVE STREAM',
-                                                    style: TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 12,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                    ),
-                                                  ),
-                                                ],
-                                              )
-                                            : Column(
-                                                children: [
-                                                  SliderTheme(
-                                                    data: SliderTheme.of(
-                                                            context)
-                                                        .copyWith(
-                                                      activeTrackColor:
-                                                          skin.red,
-                                                      inactiveTrackColor:
-                                                          Colors.white24,
-                                                      thumbColor: skin.red,
-                                                      trackHeight: 3,
-                                                      thumbShape:
-                                                          const RoundSliderThumbShape(
-                                                        enabledThumbRadius: 6,
-                                                      ),
-                                                    ),
-                                                    child: Slider(
-                                                      value: c
-                                                          .value.position.inMilliseconds
-                                                          .clamp(
-                                                            0,
-                                                            c.value.duration
-                                                                        .inMilliseconds >
-                                                                    0
-                                                                ? c.value.duration
-                                                                    .inMilliseconds
-                                                                : 1,
-                                                          )
-                                                          .toDouble(),
-                                                      max: (c.value.duration
-                                                                  .inMilliseconds >
-                                                              0
-                                                          ? c.value.duration
-                                                              .inMilliseconds
-                                                          : 1)
-                                                          .toDouble(),
-                                                      onChanged: (v) {
-                                                        c.seekTo(Duration(
-                                                            milliseconds:
-                                                                v.round()));
-                                                        _scheduleHideControls();
-                                                      },
-                                                    ),
-                                                  ),
-                                                  Row(
-                                                    mainAxisAlignment:
-                                                        MainAxisAlignment
-                                                            .spaceBetween,
-                                                    children: [
-                                                      Text(
-                                                        _fmt(c.value.position),
-                                                        style: const TextStyle(
-                                                          color: Colors.white70,
-                                                          fontSize: 11.5,
-                                                        ),
-                                                      ),
-                                                      Text(
-                                                        _fmt(c.value.duration),
-                                                        style: const TextStyle(
-                                                          color: Colors.white70,
-                                                          fontSize: 11.5,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ],
-                                              ),
-                                      ),
-                                    ],
-                                  ),
+                          ),
+                        ],
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.all(LifeTokens.s24),
+                        child: Container(
+                          constraints: const BoxConstraints(maxWidth: 460),
+                          padding: const EdgeInsets.all(LifeTokens.s20),
+                          decoration: BoxDecoration(
+                            color: skin.bg1,
+                            borderRadius: BorderRadius.circular(LifeTokens.r16),
+                            border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.play_disabled_rounded,
+                                color: skin.textMuted,
+                                size: 48,
+                              ),
+                              const SizedBox(height: LifeTokens.s12),
+                              Text(
+                                'Could not play this video',
+                                style: TextStyle(
+                                  color: skin.fg,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                          ],
+                              if (_errorMessage.isNotEmpty) ...[
+                                const SizedBox(height: LifeTokens.s8),
+                                Text(
+                                  _errorMessage,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 4,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: skin.textMuted,
+                                    fontSize: 12,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: LifeTokens.s16),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 10,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: skin.accent,
+                                      foregroundColor: LifeTokens.contrastOn(skin.accent),
+                                    ),
+                                    onPressed: _resolveAndPlay,
+                                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                                    label: const Text('Retry'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: skin.fg,
+                                      side: BorderSide(color: skin.fg.withValues(alpha: 0.2)),
+                                    ),
+                                    onPressed: _openExternal,
+                                    icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                                    label: const Text('Open on YouTube'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
+              ),
       ),
     );
   }

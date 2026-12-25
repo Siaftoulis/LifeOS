@@ -103,12 +103,29 @@ class YoutubeRepository extends DaemonRepository {
   /// Resolved streams for a video: `GET /api/v1/youtube/streams`.
   Future<YoutubeStreamMeta> streams(String id) async {
     try {
-      final res = await ApiClient.instance.getDaemonSlow('/api/v1/youtube/streams?id=$id');
+      final res = await ApiClient.instance
+          .getDaemonSlow('/api/v1/youtube/streams?id=${Uri.encodeComponent(id)}');
       if (res is Map) {
         return YoutubeStreamMeta.fromJson(Map<String, dynamic>.from(res));
       }
-    } catch (_) {}
-    return YoutubeStreamMeta(id: id, live: false);
+      return YoutubeStreamMeta(
+        id: id,
+        live: false,
+        error: 'Server returned an unexpected stream response.',
+      );
+    } on ApiHttpException catch (e) {
+      return YoutubeStreamMeta(
+        id: id,
+        live: false,
+        error: 'HTTP ${e.statusCode}: ${e.message}',
+      );
+    } catch (e) {
+      return YoutubeStreamMeta(
+        id: id,
+        live: false,
+        error: e.toString(),
+      );
+    }
   }
 
   /// Download a video to the daemon library: `POST /api/v1/youtube/download`.

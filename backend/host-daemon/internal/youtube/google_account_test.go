@@ -243,3 +243,45 @@ func TestYouTubeStreamsFallbackAndSignedURL(t *testing.T) {
 		t.Fatalf("expected cached stream to avoid second resolve, got %d calls", vodCalls)
 	}
 }
+
+func TestYouTubeStreamsReturnsJSONDiagnosticOnFailure(t *testing.T) {
+	origBridge := bridgeStreamsFn
+	origVod := ytDlpVodStreamFn
+	origLive := liveHlsFallbackFn
+	defer func() {
+		bridgeStreamsFn = origBridge
+		ytDlpVodStreamFn = origVod
+		liveHlsFallbackFn = origLive
+		evictCachedVideoStream("abcdefghijk")
+	}()
+	evictCachedVideoStream("abcdefghijk")
+
+	bridgeStreamsFn = func(id string) (*streamMeta, error) {
+		return nil, http.ErrHandlerTimeout
+	}
+	ytDlpVodStreamFn = func(ctx context.Context, id string) (*streamMeta, error) {
+		return nil, http.ErrAbortHandler
+	}
+	liveHlsFallbackFn = func(ctx context.Context, id string) (string, error) {
+		return "", http.ErrHandlerTimeout
+	}
+
+	mux := http.NewServeMux()
+	RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/youtube/streams?id=abcdefghijk", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("expected application/json, got %q", ct)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("invalid json error body %q: %v", rec.Body.String(), err)
+	}
+	if msg := payload["error"]; msg == "" || msg == "Stream resolution failed" {
+		t.Fatalf("expected detailed diagnostic error, got %q", msg)
+	}
+}

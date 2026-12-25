@@ -83,17 +83,27 @@ func handleSearch(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(results)
 }
 
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	trimmed := strings.TrimSpace(msg)
+	if len(trimmed) > 200 {
+		trimmed = trimmed[:200] + "..."
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": trimmed})
+}
+
 // handleStreams returns resolved stream metadata (mp4 + hls + signed stream_url).
 func handleStreams(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if !isValidYouTubeID(id) {
-		http.Error(w, `{"error":"Invalid video id"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "Invalid video id")
 		return
 	}
 	meta, err := resolveVideoStream(r.Context(), id, false)
 	if err != nil {
 		log.Printf("youtube streams %s: %v", id, err)
-		http.Error(w, `{"error":"Stream resolution failed"}`, http.StatusBadGateway)
+		writeJSONError(w, http.StatusBadGateway, "Stream resolution failed: "+err.Error())
 		return
 	}
 	resp := *meta
@@ -121,21 +131,21 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if !isValidYouTubeID(id) {
-		http.Error(w, `{"error":"Invalid video id"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "Invalid video id")
 		return
 	}
 	meta, err := resolveVideoStream(r.Context(), id, false)
 	if err != nil {
 		log.Printf("youtube stream %s: %v", id, err)
-		http.Error(w, `{"error":"Stream resolution failed"}`, http.StatusBadGateway)
+		writeJSONError(w, http.StatusBadGateway, "Stream resolution failed: "+err.Error())
 		return
 	}
 	if meta.Mp4 == "" {
-		http.Error(w, `{"error":"No mp4 stream (live streams use /streams)"}`, http.StatusBadGateway)
+		writeJSONError(w, http.StatusBadGateway, "No mp4 stream (live streams use /streams)")
 		return
 	}
 	if !isAllowedVideoRedirectURL(meta.Mp4) {
-		http.Error(w, `{"error":"Blocked untrusted stream host"}`, http.StatusBadGateway)
+		writeJSONError(w, http.StatusBadGateway, "Blocked untrusted stream host")
 		return
 	}
 	if r.URL.Query().Get("redirect") == "true" {
@@ -147,7 +157,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 	for attempt := 0; attempt < 2; attempt++ {
 		upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, nil)
 		if err != nil {
-			http.Error(w, `{"error":"Stream request failed"}`, http.StatusInternalServerError)
+			writeJSONError(w, http.StatusInternalServerError, "Stream request failed")
 			return
 		}
 		upReq.Header.Set("User-Agent", bridgeUA)
@@ -165,7 +175,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			log.Printf("youtube stream %s proxy error: %v", id, err)
-			http.Error(w, `{"error":"Upstream video stream unavailable"}`, http.StatusBadGateway)
+			writeJSONError(w, http.StatusBadGateway, "Upstream video stream unavailable")
 			return
 		}
 
@@ -176,7 +186,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 				targetURL = fresh.Mp4
 				continue
 			}
-			http.Error(w, `{"error":"Upstream video stream rejected"}`, http.StatusBadGateway)
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Upstream video stream rejected (HTTP %d)", res.StatusCode))
 			return
 		}
 

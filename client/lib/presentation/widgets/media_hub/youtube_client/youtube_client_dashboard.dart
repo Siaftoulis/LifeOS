@@ -128,13 +128,21 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     }
   }
 
-  Future<void> _play(YoutubeVideo v) async {
+  Future<void> _play(
+    YoutubeVideo v, {
+    List<YoutubeVideo>? playlist,
+    int initialIndex = 0,
+  }) async {
     final session = await YoutubeRepository.instance.sessionStart();
     if (!mounted) return;
     setState(() => _session = session);
 
     await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => YoutubePlayerScreen(video: v),
+      builder: (_) => YoutubePlayerScreen(
+        video: v,
+        playlist: playlist,
+        initialIndex: initialIndex,
+      ),
     ));
     if (!mounted) return;
 
@@ -382,7 +390,12 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
         LifeTokens.s24,
       ),
       itemCount: _searchResults.length,
-      itemBuilder: (context, i) => _buildVideoCard(_searchResults[i], skin),
+      itemBuilder: (context, i) => _buildVideoCard(
+        _searchResults[i],
+        skin,
+        playlist: _searchResults,
+        index: i,
+      ),
     );
   }
 
@@ -495,7 +508,13 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
             ),
             const SizedBox(height: LifeTokens.s8),
           ],
-          for (final v in _feedItems) _buildVideoCard(v, skin),
+          for (var i = 0; i < _feedItems.length; i++)
+            _buildVideoCard(
+              _feedItems[i],
+              skin,
+              playlist: _feedItems,
+              index: i,
+            ),
         ],
       ),
     );
@@ -559,7 +578,12 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     );
   }
 
-  Widget _buildVideoCard(YoutubeVideo v, AppSkin skin) {
+  Widget _buildVideoCard(
+    YoutubeVideo v,
+    AppSkin skin, {
+    List<YoutubeVideo>? playlist,
+    int index = 0,
+  }) {
     final badge = _fmtDuration(v.duration, v.live);
     final metaParts = <String>[
       if (v.uploader.isNotEmpty) v.uploader,
@@ -571,7 +595,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       padding: const EdgeInsets.only(bottom: LifeTokens.s12),
       child: InkWell(
         borderRadius: BorderRadius.circular(LifeTokens.r12),
-        onTap: () => _play(v),
+        onTap: () => _play(v, playlist: playlist, initialIndex: index),
         child: Container(
           decoration: BoxDecoration(
             color: skin.bg1,
@@ -650,7 +674,9 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                 icon: Icon(Icons.more_vert_rounded, color: skin.textMuted, size: 20),
                 color: skin.bg2,
                 onSelected: (action) {
-                  if (action == 'play') _play(v);
+                  if (action == 'play') {
+                    _play(v, playlist: playlist, initialIndex: index);
+                  }
                   if (action == 'download') _download(v);
                 },
                 itemBuilder: (_) => [
@@ -720,6 +746,8 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                   live: video.live,
                 ),
                 skin,
+                playlist: videos,
+                index: index,
               );
             },
           ),
