@@ -285,3 +285,160 @@ func TestYouTubeStreamsReturnsJSONDiagnosticOnFailure(t *testing.T) {
 		t.Fatalf("expected detailed diagnostic error, got %q", msg)
 	}
 }
+
+func TestExtractYTFeedItemsLockupViewModel(t *testing.T) {
+	root := map[string]any{
+		"contents": []any{
+			// 2-row Home / Subscriptions / Liked style
+			map[string]any{
+				"richItemRenderer": map[string]any{
+					"content": map[string]any{
+						"lockupViewModel": map[string]any{
+							"contentId":   "qzQT1K8Z0yM",
+							"contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+							"contentImage": map[string]any{
+								"thumbnailViewModel": map[string]any{
+									"image": map[string]any{
+										"sources": []any{
+											map[string]any{"url": "https://i.ytimg.com/vi/qzQT1K8Z0yM/mqdefault.jpg", "width": float64(320)},
+											map[string]any{"url": "https://i.ytimg.com/vi/qzQT1K8Z0yM/hq720.jpg", "width": float64(720)},
+										},
+									},
+									"overlays": []any{
+										map[string]any{
+											"thumbnailBottomOverlayViewModel": map[string]any{
+												"badges": []any{
+													map[string]any{
+														"thumbnailBadgeViewModel": map[string]any{
+															"text":       "10:05",
+															"badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+														},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+							"metadata": map[string]any{
+								"lockupMetadataViewModel": map[string]any{
+									"title": map[string]any{"content": "Modern Lockup Video"},
+									"image": map[string]any{
+										"decoratedAvatarViewModel": map[string]any{
+											"rendererContext": map[string]any{
+												"commandContext": map[string]any{
+													"onTap": map[string]any{
+														"innertubeCommand": map[string]any{
+															"browseEndpoint": map[string]any{"browseId": "UCkVfrGwV-iG9bSsgCbrNPxQ"},
+														},
+													},
+												},
+											},
+										},
+									},
+									"metadata": map[string]any{
+										"contentMetadataViewModel": map[string]any{
+											"metadataRows": []any{
+												map[string]any{
+													"metadataParts": []any{
+														map[string]any{"text": map[string]any{"content": "Better Stack"}},
+													},
+												},
+												map[string]any{
+													"metadataParts": []any{
+														map[string]any{"text": map[string]any{"content": "665K views"}},
+														map[string]any{"text": map[string]any{"content": "11 days ago"}},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			// 1-row History style + LIVE badge + commandRuns channel ID
+			map[string]any{
+				"lockupViewModel": map[string]any{
+					"contentId":   "RibW0PhIzv4",
+					"contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+					"contentImage": map[string]any{
+						"thumbnailViewModel": map[string]any{
+							"overlays": []any{
+								map[string]any{
+									"thumbnailBottomOverlayViewModel": map[string]any{
+										"badges": []any{
+											map[string]any{
+												"thumbnailBadgeViewModel": map[string]any{
+													"text":       "LIVE",
+													"badgeStyle": "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE",
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+					"metadata": map[string]any{
+						"lockupMetadataViewModel": map[string]any{
+							"title": map[string]any{"content": "Live Stream"},
+							"metadata": map[string]any{
+								"contentMetadataViewModel": map[string]any{
+									"metadataRows": []any{
+										map[string]any{
+											"metadataParts": []any{
+												map[string]any{
+													"text": map[string]any{
+														"content": "Raptor",
+														"commandRuns": []any{
+															map[string]any{
+																"onTap": map[string]any{
+																	"innertubeCommand": map[string]any{
+																		"browseEndpoint": map[string]any{"browseId": "UCoOmgnp3Ao2laZHtvRGdceg"},
+																	},
+																},
+															},
+														},
+													},
+												},
+												map[string]any{"text": map[string]any{"content": "504 watching"}},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			// Non-video playlist lockup must be ignored
+			map[string]any{
+				"lockupViewModel": map[string]any{
+					"contentId":   "PL123456789",
+					"contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+				},
+			},
+		},
+	}
+
+	items := extractYTFeedItems(root)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 video items from lockupViewModel, got %d: %+v", len(items), items)
+	}
+	if items[0].ID != "qzQT1K8Z0yM" || items[0].Title != "Modern Lockup Video" ||
+		items[0].Uploader != "Better Stack" || items[0].ChannelID != "UCkVfrGwV-iG9bSsgCbrNPxQ" ||
+		items[0].Views != "665K views" || items[0].Published != "11 days ago" ||
+		items[0].Duration != 605 || items[0].Live ||
+		items[0].Thumbnail != "https://i.ytimg.com/vi/qzQT1K8Z0yM/hq720.jpg" {
+		t.Fatalf("unexpected parsed 2-row lockup item: %+v", items[0])
+	}
+	if items[1].ID != "RibW0PhIzv4" || !items[1].Live ||
+		items[1].Uploader != "Raptor" || items[1].ChannelID != "UCoOmgnp3Ao2laZHtvRGdceg" ||
+		items[1].Views != "504 watching" {
+		t.Fatalf("unexpected parsed live lockup item: %+v", items[1])
+	}
+}
+

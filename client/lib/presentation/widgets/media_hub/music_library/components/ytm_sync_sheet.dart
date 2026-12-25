@@ -86,12 +86,34 @@ class _YtmSyncSheetState extends State<YtmSyncSheet> {
     if (!mounted) return;
     if (res.status != null) {
       _cookieCtrl.clear();
+      final connectedStatus = res.status!;
       setState(() {
-        _status = res.status!;
-        _busy = false;
+        _status = connectedStatus;
         _bannerIsError = false;
-        _bannerMessage = 'Connected as ${res.status!.accountLabel}. Tap Sync Now to import your library.';
+        _bannerMessage = 'Connected as ${connectedStatus.accountLabel}. Syncing your library...';
       });
+      final syncRes = await MusicRepository.instance.triggerYtmSync();
+      if (!mounted) return;
+      if (syncRes.error != null) {
+        setState(() {
+          if (syncRes.status != null) _status = syncRes.status!;
+          _busy = false;
+          _bannerIsError = true;
+          _bannerMessage = 'Connected, but initial sync failed: ${syncRes.error}';
+        });
+      } else {
+        final st = syncRes.status ?? await MusicRepository.instance.getYtmSyncStatus();
+        final artists = await MusicRepository.instance.getYtmArtists();
+        if (!mounted) return;
+        setState(() {
+          _status = st;
+          _artists = artists;
+          _busy = false;
+          _bannerIsError = false;
+          _bannerMessage =
+              'Connected as ${st.accountLabel}. Synced ${st.playlistsSynced} playlists, ${st.likedSynced} likes, ${st.historySynced} history items, ${st.artistsSynced} artists.';
+        });
+      }
     } else {
       setState(() {
         _busy = false;
@@ -125,7 +147,7 @@ class _YtmSyncSheetState extends State<YtmSyncSheet> {
         _busy = false;
         _bannerIsError = false;
         _bannerMessage =
-            'Synced ${st.playlistsSynced} playlists, ${st.likedSynced} likes, ${st.historySynced} history items.';
+            'Synced ${st.playlistsSynced} playlists, ${st.likedSynced} likes, ${st.historySynced} history items, ${st.artistsSynced} artists.';
       });
     }
   }

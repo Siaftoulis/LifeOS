@@ -343,6 +343,13 @@ func extractYTFeedItems(root map[string]any) []ytFeedItem {
 					return
 				}
 			}
+			if lvm, ok := node["lockupViewModel"].(map[string]any); ok {
+				if item, ok := parseYTLockupViewModel(lvm); ok && !seen[item.ID] {
+					seen[item.ID] = true
+					out = append(out, item)
+				}
+				return
+			}
 			for _, child := range node {
 				walk(child)
 			}
@@ -354,6 +361,231 @@ func extractYTFeedItems(root map[string]any) []ytFeedItem {
 	}
 	walk(root)
 	return out
+}
+
+// parseYTLockupViewModel extracts feed videos from YouTube's newer WEB
+// lockupViewModel format (used by Home, Subscriptions, History & Liked feeds).
+func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
+	contentType, _ := lvm["contentType"].(string)
+	if contentType != "" && contentType != "LOCKUP_CONTENT_TYPE_VIDEO" {
+		return ytFeedItem{}, false
+	}
+	id, _ := lvm["contentId"].(string)
+	id = strings.TrimSpace(id)
+	if !isValidYouTubeID(id) {
+		return ytFeedItem{}, false
+	}
+
+	meta, _ := lvm["metadata"].(map[string]any)
+	lmm, _ := meta["lockupMetadataViewModel"].(map[string]any)
+	if lmm == nil {
+		return ytFeedItem{}, false
+	}
+	title := extractYTViewModelText(lmm["title"])
+	if title == "" {
+		return ytFeedItem{}, false
+	}
+
+	var uploader, channelID, views, published string
+	if cmeta, ok := lmm["metadata"].(map[string]any); ok {
+		if cmvm, ok := cmeta["contentMetadataViewModel"].(map[string]any); ok {
+			if rows, ok := cmvm["metadataRows"].([]any); ok {
+				for rowIdx, r := range rows {
+					rm, ok := r.(map[string]any)
+					if !ok {
+						continue
+					}
+					parts, _ := rm["metadataParts"].([]any)
+					for partIdx, p := range parts {
+						pm, ok := p.(map[string]any)
+						if !ok {
+							continue
+						}
+						txt := extractYTViewModelText(pm["text"])
+						if txt == "" {
+							continue
+						}
+						if rowIdx == 0 && partIdx == 0 {
+							uploader = txt
+							if channelID == "" {
+								channelID = extractYTChannelIDFromCommandRuns(pm["text"])
+							}
+							continue
+						}
+						lower := strings.ToLower(txt)
+						if strings.Contains(lower, "view") || strings.Contains(lower, "watching") {
+							if views == "" {
+								views = txt
+							}
+						} else if published == "" && (strings.Contains(lower, "ago") || strings.Contains(lower, "streamed") || strings.Contains(lower, "premiered") || rowIdx > 0) {
+							published = txt
+						}
+					}
+				}
+			}
+		}
+	}
+	if channelID == "" {
+		channelID = extractYTChannelIDFromAvatar(lmm["image"])
+	}
+
+	thumb := ""
+	var duration int64
+	var live bool
+	if ci, ok := lvm["contentImage"].(map[string]any); ok {
+		if tvm, ok := ci["thumbnailViewModel"].(map[string]any); ok {
+			thumb = extractYTBestSourceThumbnail(tvm["image"])
+			duration, live = extractYTLockupOverlayDuration(tvm["overlays"])
+		}
+	}
+	if thumb == "" {
+		thumb = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
+	}
+
+	return ytFeedItem{
+		ID:        id,
+		Title:     title,
+		Uploader:  uploader,
+		ChannelID: channelID,
+		Thumbnail: thumb,
+		Duration:  duration,
+		Views:     views,
+		Published: published,
+		Live:      live,
+	}, true
+}
+
+func extractYTViewModelText(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if s, ok := m["content"].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return extractYTText(m)
+}
+
+func extractYTChannelIDFromCommandRuns(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	runs, ok := m["commandRuns"].([]any)
+	if !ok {
+		return ""
+	}
+	for _, r := range runs {
+		if rm, ok := r.(map[string]any); ok {
+			if bid := extractBrowseChannelIDFromOnTap(rm["onTap"]); bid != "" {
+				return bid
+			}
+		}
+	}
+	return ""
+}
+
+func extractYTChannelIDFromAvatar(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	dav, ok := m["decoratedAvatarViewModel"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	rc, ok := dav["rendererContext"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	cc, ok := rc["commandContext"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	return extractBrowseChannelIDFromOnTap(cc["onTap"])
+}
+
+func extractBrowseChannelIDFromOnTap(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	cmd, ok := m["innertubeCommand"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	be, ok := cmd["browseEndpoint"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if bid, ok := be["browseId"].(string); ok && strings.HasPrefix(bid, "UC") {
+		return bid
+	}
+	return ""
+}
+
+func extractYTBestSourceThumbnail(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	arr, ok := m["sources"].([]any)
+	if !ok || len(arr) == 0 {
+		return ""
+	}
+	var best string
+	var bestW float64
+	for _, entry := range arr {
+		if tm, ok := entry.(map[string]any); ok {
+			u, _ := tm["url"].(string)
+			w, _ := tm["width"].(float64)
+			if u != "" && (w >= bestW || best == "") {
+				best = u
+				bestW = w
+			}
+		}
+	}
+	if strings.HasPrefix(best, "//") {
+		best = "https:" + best
+	}
+	return best
+}
+
+func extractYTLockupOverlayDuration(v any) (int64, bool) {
+	arr, ok := v.([]any)
+	if !ok {
+		return 0, false
+	}
+	for _, ov := range arr {
+		om, ok := ov.(map[string]any)
+		if !ok {
+			continue
+		}
+		bot, ok := om["thumbnailBottomOverlayViewModel"].(map[string]any)
+		if !ok {
+			continue
+		}
+		badges, _ := bot["badges"].([]any)
+		for _, b := range badges {
+			bm, ok := b.(map[string]any)
+			if !ok {
+				continue
+			}
+			tb, ok := bm["thumbnailBadgeViewModel"].(map[string]any)
+			if !ok {
+				continue
+			}
+			style, _ := tb["badgeStyle"].(string)
+			txt, _ := tb["text"].(string)
+			if strings.Contains(style, "LIVE") || strings.EqualFold(strings.TrimSpace(txt), "LIVE") {
+				return 0, true
+			}
+			if dur, isLive := parseYTDuration(txt); dur > 0 || isLive {
+				return dur, isLive
+			}
+		}
+	}
+	return 0, false
 }
 
 func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {

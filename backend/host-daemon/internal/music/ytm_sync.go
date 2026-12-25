@@ -91,8 +91,19 @@ func StartYtmSyncWorker() {
 			defer outboxTicker.Stop()
 			defer pullTicker.Stop()
 
+			// Run an initial pull shortly after startup if connected and never synced yet
+			// (avoids waiting a full 30-minute interval after connecting or restarting).
+			startupTimer := time.NewTimer(15 * time.Second)
+			defer startupTimer.Stop()
+
 			for {
 				select {
+				case <-startupTimer.C:
+					if isYtmSyncActive() && GetMusicConfig(cfgYtmLastSyncAt) == "" {
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+						_, _ = RunYtmFullSync(ctx)
+						cancel()
+					}
 				case <-outboxTicker.C:
 					if isYtmSyncActive() {
 						ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -337,7 +348,17 @@ func upsertSyncedTrackMetadata(t ytmTrackItem, now int64) {
 }
 
 func pullYtmLikedSongs(ctx context.Context, creds YtmCredentials) (int, error) {
-	items, truncated, err := fetchYtmBrowseTracksFull(ctx, creds, "FEmusic_liked_videos", ytmMaxPagesPerPull)
+	// YouTube Music stores Liked Music under the VLLM playlist browseId;
+	// FEmusic_liked_videos now returns an empty "No songs yet" library placeholder.
+	items, truncated, err := fetchYtmBrowseTracksFull(ctx, creds, "VLLM", ytmMaxPagesPerPull)
+	if err != nil || len(items) == 0 {
+		legacyItems, legacyTrunc, legacyErr := fetchYtmBrowseTracksFull(ctx, creds, "FEmusic_liked_videos", ytmMaxPagesPerPull)
+		if legacyErr == nil && len(legacyItems) > 0 {
+			items, truncated, err = legacyItems, legacyTrunc, nil
+		} else if err != nil && legacyErr == nil {
+			items, truncated, err = legacyItems, legacyTrunc, nil
+		}
+	}
 	if err != nil {
 		return 0, fmt.Errorf("pull liked songs: %w", err)
 	}
@@ -381,14 +402,10 @@ func pullYtmLikedSongs(ctx context.Context, creds YtmCredentials) (int, error) {
 }
 
 func pullYtmPlaylists(ctx context.Context, creds YtmCredentials) (int, error) {
-	if err := ytmThrottleWait(ctx); err != nil {
-		return 0, err
-	}
-	root, err := ytmPostFn(ctx, "browse", map[string]any{"browseId": "FEmusic_liked_playlists"}, &creds)
+	summaries, err := fetchYtmPlaylistSummaries(ctx, creds, 6)
 	if err != nil {
 		return 0, fmt.Errorf("pull playlists: %w", err)
 	}
-	summaries := extractYtmPlaylistSummaries(root)
 	localUser := strings.TrimSpace(GetMusicConfig("ytm_local_user"))
 	if localUser == "" {
 		localUser = "panospds"
@@ -519,14 +536,10 @@ func pullYtmHistory(ctx context.Context, creds YtmCredentials) (int, error) {
 }
 
 func pullYtmLibraryArtists(ctx context.Context, creds YtmCredentials) (int, error) {
-	if err := ytmThrottleWait(ctx); err != nil {
-		return 0, err
-	}
-	root, err := ytmPostFn(ctx, "browse", map[string]any{"browseId": "FEmusic_library_corpus_track_artists"}, &creds)
+	artists, err := fetchYtmLibraryArtists(ctx, creds, 8)
 	if err != nil {
 		return 0, err
 	}
-	artists := extractYtmArtists(root)
 	now := time.Now().UnixMilli()
 	for _, a := range artists {
 		_, _ = DB.Exec(`
@@ -541,6 +554,88 @@ func pullYtmLibraryArtists(ctx context.Context, creds YtmCredentials) (int, erro
 		)
 	}
 	return len(artists), nil
+}
+
+func fetchYtmPlaylistSummaries(ctx context.Context, creds YtmCredentials, maxPages int) ([]ytmPlaylistSummary, error) {
+	var all []ytmPlaylistSummary
+	seen := make(map[string]bool)
+	continuation := ""
+
+	for page := 0; page < maxPages; page++ {
+		if err := ytmThrottleWait(ctx); err != nil {
+			if page == 0 {
+				return nil, err
+			}
+			break
+		}
+		body := map[string]any{}
+		if continuation == "" {
+			body["browseId"] = "FEmusic_liked_playlists"
+		} else {
+			body["continuation"] = continuation
+		}
+		root, err := ytmPostFn(ctx, "browse", body, &creds)
+		if err != nil {
+			if page == 0 {
+				return nil, err
+			}
+			break
+		}
+		for _, pl := range extractYtmPlaylistSummaries(root) {
+			if pl.PlaylistID == "" || seen[pl.PlaylistID] {
+				continue
+			}
+			seen[pl.PlaylistID] = true
+			all = append(all, pl)
+		}
+		nextCont := extractContinuationToken(root)
+		if nextCont == "" || nextCont == continuation {
+			break
+		}
+		continuation = nextCont
+	}
+	return all, nil
+}
+
+func fetchYtmLibraryArtists(ctx context.Context, creds YtmCredentials, maxPages int) ([]ytmArtistSummary, error) {
+	var all []ytmArtistSummary
+	seen := make(map[string]bool)
+	continuation := ""
+
+	for page := 0; page < maxPages; page++ {
+		if err := ytmThrottleWait(ctx); err != nil {
+			if page == 0 {
+				return nil, err
+			}
+			break
+		}
+		body := map[string]any{}
+		if continuation == "" {
+			body["browseId"] = "FEmusic_library_corpus_track_artists"
+		} else {
+			body["continuation"] = continuation
+		}
+		root, err := ytmPostFn(ctx, "browse", body, &creds)
+		if err != nil {
+			if page == 0 {
+				return nil, err
+			}
+			break
+		}
+		for _, a := range extractYtmArtists(root) {
+			if a.ArtistID == "" || seen[a.ArtistID] {
+				continue
+			}
+			seen[a.ArtistID] = true
+			all = append(all, a)
+		}
+		nextCont := extractContinuationToken(root)
+		if nextCont == "" || nextCont == continuation {
+			break
+		}
+		continuation = nextCont
+	}
+	return all, nil
 }
 
 func fetchYtmBrowseTracks(ctx context.Context, creds YtmCredentials, browseID string, maxPages int) ([]ytmTrackItem, error) {

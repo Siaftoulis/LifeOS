@@ -123,13 +123,50 @@ func TestYtmConnectPullAndPushSync(t *testing.T) {
 
 		case "browse":
 			bid, _ := body["browseId"].(string)
+			cont, _ := body["continuation"].(string)
+			if cont == "pl_page_2" {
+				return map[string]any{
+					"items": []any{
+						map[string]any{
+							"musicTwoRowItemRenderer": map[string]any{
+								"title": map[string]any{"runs": []any{map[string]any{"text": "Greek Night 2"}}},
+								"navigationEndpoint": map[string]any{
+									"browseEndpoint": map[string]any{"browseId": "VLPL654321"},
+								},
+							},
+						},
+					},
+				}, nil
+			}
+			if cont == "artist_page_2" {
+				return map[string]any{
+					"items": []any{
+						map[string]any{
+							"musicResponsiveListItemRenderer": map[string]any{
+								"navigationEndpoint": map[string]any{
+									"browseEndpoint": map[string]any{"browseId": "MPLAUCartist002"},
+								},
+								"flexColumns": []any{
+									map[string]any{
+										"musicResponsiveListItemFlexColumnRenderer": map[string]any{
+											"text": map[string]any{"runs": []any{map[string]any{"text": "Giannis Ploutarxos"}}},
+										},
+									},
+								},
+							},
+						},
+					},
+				}, nil
+			}
 			switch bid {
-			case "FEmusic_liked_videos":
+			case "VLLM":
 				return map[string]any{
 					"items": []any{
 						makeMockResponsiveTrack("dQw4w9WgXcQ", "", "Liked Song A", "Artist A"),
 					},
 				}, nil
+			case "FEmusic_liked_videos":
+				return map[string]any{"items": []any{}}, nil
 			case "FEmusic_liked_playlists":
 				return map[string]any{
 					"items": []any{
@@ -142,11 +179,20 @@ func TestYtmConnectPullAndPushSync(t *testing.T) {
 							},
 						},
 					},
+					"continuation": map[string]any{
+						"nextContinuationData": map[string]any{"continuation": "pl_page_2"},
+					},
 				}, nil
 			case "VLPL123456":
 				return map[string]any{
 					"items": []any{
 						makeMockResponsiveTrack("H9NJenpBV2I", "SETVID_01", "Logia Tis Nihtas", "Vasilis Karras"),
+					},
+				}, nil
+			case "VLPL654321":
+				return map[string]any{
+					"items": []any{
+						makeMockResponsiveTrack("FlJ4VTgekpk", "SETVID_02", "Den Milame Idia Glossa", "Vasilis Karras"),
 					},
 				}, nil
 			case "FEmusic_history":
@@ -172,6 +218,9 @@ func TestYtmConnectPullAndPushSync(t *testing.T) {
 								},
 							},
 						},
+					},
+					"continuation": map[string]any{
+						"nextContinuationData": map[string]any{"continuation": "artist_page_2"},
 					},
 				}, nil
 			}
@@ -234,10 +283,10 @@ func TestYtmConnectPullAndPushSync(t *testing.T) {
 
 	var likedCount, plCount, histCount, artistCount int
 	_ = DB.QueryRow("SELECT COUNT(*) FROM liked_songs").Scan(&likedCount)
-	_ = DB.QueryRow("SELECT COUNT(*) FROM playlists WHERE id = 'ytmpl-PL123456'").Scan(&plCount)
+	_ = DB.QueryRow("SELECT COUNT(*) FROM playlists WHERE id IN ('ytmpl-PL123456', 'ytmpl-PL654321')").Scan(&plCount)
 	_ = DB.QueryRow("SELECT COUNT(*) FROM listening_history WHERE source = 'ytm_sync'").Scan(&histCount)
 	_ = DB.QueryRow("SELECT COUNT(*) FROM ytm_library_artists").Scan(&artistCount)
-	if likedCount != 1 || plCount != 1 || histCount != 1 || artistCount != 1 {
+	if likedCount != 1 || plCount != 2 || histCount != 1 || artistCount != 2 {
 		t.Fatalf("unexpected synced counts: liked=%d pl=%d hist=%d artists=%d", likedCount, plCount, histCount, artistCount)
 	}
 

@@ -1,3 +1,14 @@
+## LifeOS v2.2.9-a (Build #106)
+
+### YouTube Music & YouTube Account Sync Fixes
+* **Liked Music Sync (`VLLM`)**: Updated `pullYtmLikedSongs` (`backend/host-daemon/internal/music/ytm_sync.go`) to fetch `VLLM` (YouTube Music's real Liked Music playlist browseId) instead of `FEmusic_liked_videos`, which now returns an empty `"No songs yet"` placeholder. Retained fallback to `FEmusic_liked_videos` if `VLLM` returns empty or errors.
+* **Playlist & Subscribed Artist Pagination**: Added `nextContinuationData` pagination via `fetchYtmPlaylistSummaries` (up to 6 pages) and `fetchYtmLibraryArtists` (up to 8 pages) so accounts with more than one page of playlists or subscribed artists sync completely instead of truncating at page 0.
+* **YouTube `WEB` Feed Parsing (`lockupViewModel`)**: Added `parseYTLockupViewModel` to `extractYTFeedItems` (`backend/host-daemon/internal/youtube/google_account.go`) supporting YouTube's newer `lockupViewModel` format used across Home (`FEwhat_to_watch`), Subscriptions (`FEsubscriptions`), History (`FEhistory`), and Liked (`VLLL`), including 1-row and 2-row metadata layouts, thumbnails, `UC*` channel IDs, durations, and `LIVE` badges.
+* **Automatic Initial Sync on Connect & Startup**: Updated `YtmSyncSheet._connect` (`client/lib/presentation/widgets/media_hub/music_library/components/ytm_sync_sheet.dart`) to immediately run `triggerYtmSync()` after verifying/saving session cookies and show the synced artists count in the status banner. Added a one-shot 15s startup check in `StartYtmSyncWorker` to pull immediately when connected with `ytm_last_sync_at` unset instead of waiting 30 minutes.
+* **Tests**: Updated `ytm_sync_test.go` to cover `VLLM` liked sync, `FEmusic_liked_videos` fallback, and continuation pagination for playlists/artists; added `TestExtractYTFeedItemsLockupViewModel` in `google_account_test.go`.
+
+---
+
 ## LifeOS v2.2.8 (Build #105)
 
 ### YouTube Video Playback Fixes
