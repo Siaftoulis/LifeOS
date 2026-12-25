@@ -502,6 +502,22 @@
       "breaking": false,
       "summary": "OTA installer hardening (read-only FileProvider grants, double-tap/concurrent guards, SnackBar error reporting), secure storage Keystore retry/dirty guards and mutex-deduplicated JWT auto-refresh across ApiClient, removed full-screen/overlay blur shaders in MusicAmbientBackdrop/MusicMiniPlayer/AlbumDetailPage, DPR-downscaled cover decoding, isolated RepaintBoundary layers, shrinkWrap GridView removal, throttled staggered animations, zero-rebuild Now Playing drag transform, and single-pass base APK hashing for delta patching.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.4",
+      "tag": "v2.2.4",
+      "commit_sha": "19f86260495d0134c8f0ed70e8b50cc7f39af578",
+      "release_date": "2026-12-25",
+      "channel": "stable",
+      "build_number": 100,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Background-isolate DeltaPatcher with buffered sync I/O (10+ min -> ~3.3s bit-exact on 42.8 MB APK), minCopyRun=64 in ldp.go (4x fewer records, 832 KB smaller patch), shared minimalist CompactHubTabBar across all 5 hubs, full AppSkin theme alignment across Music UI, fixed 20x20 ambient backdrop square bug, and opaque bottom nav with clean scroll clearance.",
+      "artifacts": {}
     }
   ]
 }
