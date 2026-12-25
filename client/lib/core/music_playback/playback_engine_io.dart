@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import '../../api_client.dart';
+import '../../auth_service.dart';
 import '../../database/preferences_service.dart';
 import '../audio_dsp_service.dart';
 import '../lifeos_just_audio_media_kit.dart';
@@ -121,7 +122,12 @@ class PlaybackEngine {
     String? daemonUrl,
     String? authToken,
   }) {
-    final token = (authToken ?? PreferencesService.authToken.value).trim();
+    final liveToken = (authToken ??
+            ((AuthService.instance.token?.trim().isNotEmpty == true)
+                ? AuthService.instance.token!
+                : PreferencesService.authToken.value))
+        .trim();
+    final token = liveToken;
     final isRelativeApi = url.startsWith('/api/');
     bool isDaemonApi = isRelativeApi;
     if (!isDaemonApi) {
@@ -197,13 +203,6 @@ class PlaybackEngine {
     _preloadedUrl = null;
     await _applyPlayerSettings(p);
 
-    final isRemote = url.startsWith('http://') ||
-        url.startsWith('https://') ||
-        url.startsWith('/api/');
-    if (autoPlay && isRemote) {
-      unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine eager play error: $e')));
-    }
-
     try {
       await _loadSource(p, url, headers: headers).timeout(timeout);
     } catch (e) {
@@ -214,7 +213,7 @@ class PlaybackEngine {
     await _applyPlayerSettings(p);
     AudioDspService.instance.reapply();
     if (autoPlay) {
-      unawaited(p.play().catchError((e) => null));
+      unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine play error: $e')));
     }
   }
 

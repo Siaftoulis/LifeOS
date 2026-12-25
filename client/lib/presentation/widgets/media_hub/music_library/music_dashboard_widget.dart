@@ -251,15 +251,29 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     final err = _pc.playbackError;
     if (err != null && err != _lastShownPlaybackError) {
       _lastShownPlaybackError = err;
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
+      final bottomMargin = (_hasActivePlayback ? 128.0 : 58.0) +
+          MediaQuery.paddingOf(context).bottom;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
         SnackBar(
-          content: Text(err),
-          backgroundColor: context.skin.red,
-          duration: const Duration(seconds: 4),
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(14, 0, 14, bottomMargin),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: context.skin.red.withValues(alpha: 0.6)),
+          ),
+          backgroundColor: context.skin.bg1,
+          content: Text(
+            err,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: context.skin.fg, fontSize: 13),
+          ),
+          duration: const Duration(seconds: 3),
           action: SnackBarAction(
             label: 'Retry',
-            textColor: Colors.white,
+            textColor: context.skin.accent,
             onPressed: () {
               final idx = _pc.currentIndex;
               if (idx >= 0 && idx < _pc.queue.length) {
@@ -1483,6 +1497,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
 
                   // Page 1: Equalizer & Tone/Reverb (Embedded 1:1 Poweramp Mode)
                   SafeArea(
+                    top: false,
                     child: Padding(
                       padding: EdgeInsets.only(
                         bottom: _hasActivePlayback ? 140 : 70,
@@ -1496,6 +1511,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
 
                   // Page 2: 1:1 Poweramp Search & Categories (Screenshots 2 & 3)
                   SafeArea(
+                    top: false,
                     child: Padding(
                       padding: EdgeInsets.only(
                         bottom: _hasActivePlayback ? 140 : 70,

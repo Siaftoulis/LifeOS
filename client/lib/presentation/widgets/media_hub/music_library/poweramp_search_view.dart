@@ -112,13 +112,13 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
           children: [
             // Top Search Input Box (matching Screenshots 2 & 3)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
               child: Container(
-                height: 48,
+                height: 46,
                 decoration: BoxDecoration(
                   color: skin.bg1,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                  borderRadius: BorderRadius.circular(23),
+                  border: Border.all(color: skin.bg2),
                 ),
                 child: Row(
                   children: [
@@ -137,6 +137,12 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                           hintText: 'Search songs, albums, artists...',
                           hintStyle: TextStyle(color: skin.textMuted, fontSize: 15),
                           border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          errorBorder: InputBorder.none,
+                          focusedErrorBorder: InputBorder.none,
+                          filled: false,
                           isDense: true,
                         ),
                         onChanged: (val) {

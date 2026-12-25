@@ -1,3 +1,14 @@
+## LifeOS v2.2.5 (Build #101)
+
+### Bug Fixes
+* **Album Cover Art 404 Fix**: Guarded the `i.ytimg.com/vi/<id>/hqdefault.jpg` fallback in `extractThumbnailFromObj` (`backend/host-daemon/internal/music/innertube.go`) so it only applies to 11-character YouTube video IDs, preventing album/artist/playlist browse IDs (`MPREb_...`, `UC...`, `PL...`, `VL...`) hosted on `yt3.googleusercontent.com` from turning into broken 404 URLs in `Albums & Releases`.
+* **Search Pill Double Border**: Explicitly disabled `enabledBorder`, `focusedBorder`, `disabledBorder`, `errorBorder`, and `focusedErrorBorder` on the `PowerampSearchView` `TextField` (`filled: false`) and matched the outer pill border to `skin.bg2` so the global `InputDecorationTheme` no longer renders a rectangular green box inside the pill.
+* **Duplicate Top SafeArea Gap**: Set `top: false` on the `SafeArea` wrappers for the Equalizer and Search pages in `MusicDashboardWidget` since `CompactHubTabBar` already handles top status-bar insets.
+* **Floating Playback Error SnackBar**: Switched the playback error `SnackBar` in `MusicDashboardWidget` to `SnackBarBehavior.floating` styled with `skin.bg1`/`skin.red`/`skin.accent` positioned above the mini player and bottom navigation bar instead of covering navigation.
+* **Playback Auth & Race Hardening**: Removed the concurrent eager `p.play()` call before `_loadSource` finishes in `PlaybackEngine.setUrl`, updated `PlaybackEngine.headersForUrl` to fall back to the live `AuthService.instance.token`, surfaced `401` errors clearly as `Session expired (401)`, and added a 401 token refresh retry inside `PlaybackController._playAt`.
+
+---
+
 ## LifeOS v2.2.4 (Build #100)
 
 ### Performance

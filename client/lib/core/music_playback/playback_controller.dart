@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart' show AudioPlayer, ProcessingState;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../api_client.dart';
+import '../../auth_service.dart';
 import '../domain_repositories.dart';
 import 'direct_youtube_stream_resolver.dart';
 import 'playback_engine.dart';
@@ -673,6 +674,10 @@ class PlaybackController extends ChangeNotifier {
   String _shortErrorReason(Object error) {
     if (error is TimeoutException) return 'Timed out';
     final msg = error.toString();
+    final lower = msg.toLowerCase();
+    if (msg.contains('401') || lower.contains('unauthorized')) {
+      return 'Session expired (401)';
+    }
     if (msg.contains('403')) return 'Stream expired (403)';
     if (msg.contains('502') || msg.contains('503')) return 'Stream unavailable';
     if (msg.contains('404')) return 'Track not found';
@@ -843,7 +848,12 @@ class PlaybackController extends ChangeNotifier {
         debugPrint('Music playback setUrl attempt ${attempt + 1}/$maxAttempts failed: $e');
         if (token != _playToken || !_userWantsPlay) return;
         if (attempt + 1 < maxAttempts) {
-          if (usingDirectStream) {
+          final errStr = e.toString().toLowerCase();
+          if (!usingDirectStream &&
+              (errStr.contains('401') || errStr.contains('unauthorized'))) {
+            await AuthService.instance.renewToken();
+            if (token != _playToken || !_userWantsPlay) return;
+          } else if (usingDirectStream) {
             // Direct stream failed (e.g. 403/network): evict and fall back cleanly to server proxy.
             DirectYouTubeStreamResolver.instance.evict(item.id);
             _directPendingServerCacheIds.remove(item.id);
