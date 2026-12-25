@@ -1,3 +1,17 @@
+## LifeOS v2.2.7 (Build #103)
+
+### Design System & WCAG 2.2 AA Accessibility
+* **Centralized `LifeTokens` & Material 3 `ThemeData`**: Added `client/lib/theme/life_tokens.dart` (spacing grid, radii, touch targets, breakpoints, reduced-motion duration helper, and exact WCAG contrast ratio / foreground selection helpers) and upgraded `AppSkin.toThemeData()` to full Material 3 (`ColorScheme`, `TextTheme`, `cardTheme`, `bottomSheetTheme`, `popupMenuTheme`, `snackBarTheme`, `dividerTheme`, `listTileTheme`, `filledButtonTheme`, `outlinedButtonTheme`, `textButtonTheme`, `chipTheme`, `tabBarTheme`, `progressIndicatorTheme`) using luminance-verified `onPrimary`, `onSecondary`, and `onError` pairs.
+* **13/13 Skins Pass WCAG 2.2 AA**: Calibrated hue-preserving foreground/muted colors for `everforest`, `catppuccin_latte`, `dracula`, `tokyo_night`, and `solarized_light` so all 13 built-in skins now achieve >= 4.5:1 contrast across `fg/bg0`, `textMuted/bg0`, `textMuted/bg1`, `onPrimary/primary`, and `onError/error`. Added an automated contrast regression test in `client/test/skin_theming_test.dart`.
+* **Light/Dark Theme Compliance**: Replaced bare-surface hardcoded `Colors.white*`/`Colors.black*` literals with active `AppSkin` tokens across `FeedHomeSliver`, `HomeWidgetCustomizerSheet`, `PowerampMenuSheet`, `PowerampSettingsSheet`, and `MobileNavigationBar`.
+
+### Bug Fixes, Branding & Performance
+* **Music Skin Picker Contrast Bug**: Fixed candidate rows inside `PowerampSettingsSheet._showSkinPicker` rendering candidate `fg`/`textMuted` on `activeSkin.bg0` (which produced unreadable dark-on-dark or light-on-light rows across themes).
+* **Removed Competitor Branding & Dead Settings**: Rebranded `PowerampMenuSheet` to `LIFEOS MUSIC`, replaced placeholder/no-op settings entries with working actions (`Look & Feel`, `Equalizer & Tone DSP`, `Spatial & Automix Transitions`, `Home Screen Widget`, `Lossless Sources & Integrations`, `About & Changelog`), and removed the fake `Feature Packages` button.
+* **Zero-Blur Rendering & Navigation A11y**: Removed `BackdropFilter(sigma=12)` and legacy `OLEDTheme` from `MobileNavigationBar`, removed 5 live `MaskFilter.blur` passes from `now_playing_spectrogram.dart` and `waveform_seekbar.dart`, wired `Tooltip` and `Semantics` labels in `PowerampBottomNavBar`, and raised `24x24` icon hit targets in `ZenWorkspace` to `36x36`.
+
+---
+
 ## LifeOS v2.2.6 (Build #102)
 
 ### Equalizer Performance & Jitter Fixes

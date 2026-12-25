@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../../../../theme/app_skin_manager.dart';
+import '../../../../../theme/life_tokens.dart';
 
-/// Compact opaque skin-matched 4-destination bottom navigation bar for Music.
+/// Compact opaque skin-matched 4-destination bottom navigation bar for Music
+/// with wired tooltips and accessible semantic labels.
 class PowerampBottomNavBar extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
@@ -15,6 +17,7 @@ class PowerampBottomNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
+    final animDuration = LifeTokens.motionDuration(context, LifeTokens.fast);
 
     final destinations = [
       (icon: Icons.grid_view_rounded, tooltip: 'Library Hub'),
@@ -45,22 +48,33 @@ class PowerampBottomNavBar extends StatelessWidget {
                 final isSelected = currentIndex == i;
                 final d = destinations[i];
                 return Expanded(
-                  child: InkWell(
-                    onTap: () => onTap(i),
-                    child: Center(
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 160),
-                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: isSelected
-                              ? skin.accent.withValues(alpha: 0.16)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Icon(
-                          d.icon,
-                          size: isSelected ? 23 : 21,
-                          color: isSelected ? skin.accent : skin.textMuted,
+                  child: Semantics(
+                    button: true,
+                    selected: isSelected,
+                    label: d.tooltip,
+                    child: Tooltip(
+                      message: d.tooltip,
+                      child: InkWell(
+                        onTap: () => onTap(i),
+                        child: Center(
+                          child: AnimatedContainer(
+                            duration: animDuration,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? skin.accent.withValues(alpha: 0.16)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(LifeTokens.r16),
+                            ),
+                            child: Icon(
+                              d.icon,
+                              size: isSelected ? 23 : 21,
+                              color: isSelected ? skin.accent : skin.textMuted,
+                            ),
+                          ),
                         ),
                       ),
                     ),

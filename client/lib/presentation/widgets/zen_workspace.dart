@@ -869,33 +869,34 @@ class _ZenWorkspaceState extends State<ZenWorkspace> {
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
-            icon: Icon(Icons.remove, size: 14, color: EverforestColors.grey),
+            icon: Icon(Icons.remove, size: 15, color: EverforestColors.grey),
             tooltip: 'Zoom Out',
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             onPressed: scale > 0.75
                 ? () => PreferencesService.setZenScale(scale - 0.1)
                 : null,
           ),
           InkWell(
             onTap: () => PreferencesService.setZenScale(1.0),
+            borderRadius: BorderRadius.circular(6),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
               child: Text(
                 '${(scale * 100).round()}%',
                 style: TextStyle(
                   color: EverforestColors.grey,
-                  fontSize: 11,
+                  fontSize: 11.5,
                   fontWeight: FontWeight.bold,
                 ),
               ),
             ),
           ),
           IconButton(
-            icon: Icon(Icons.add, size: 14, color: EverforestColors.grey),
+            icon: Icon(Icons.add, size: 15, color: EverforestColors.grey),
             tooltip: 'Zoom In',
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
             onPressed: scale < 1.75
                 ? () => PreferencesService.setZenScale(scale + 0.1)
                 : null,
@@ -1008,17 +1009,17 @@ class _ZenWorkspaceState extends State<ZenWorkspace> {
                               ),
                               const SizedBox(width: 4),
                               IconButton(
-                                icon: Icon(Icons.search, color: EverforestColors.green, size: 16),
+                                icon: Icon(Icons.search, color: EverforestColors.green, size: 17),
                                 tooltip: 'Search vault',
                                 padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                                 onPressed: _showVaultSearchDialog,
                               ),
                               IconButton(
-                                icon: Icon(Icons.code, color: EverforestColors.green, size: 16),
+                                icon: Icon(Icons.code, color: EverforestColors.green, size: 17),
                                 tooltip: 'Extract to Markdown',
                                 padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
                                 onPressed: _editorState == null
                                     ? null
                                     : () => _showExtractMarkdown(),

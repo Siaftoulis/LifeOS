@@ -110,7 +110,7 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
       decoration: BoxDecoration(
         color: skin.bg0,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        border: Border.all(color: Colors.white12, width: 1),
+        border: Border.all(color: skin.fg.withValues(alpha: 0.10), width: 1),
       ),
       padding: EdgeInsets.only(
         left: 20,
@@ -131,7 +131,7 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                       width: 44,
                       height: 4,
                       decoration: BoxDecoration(
-                        color: Colors.white30,
+                        color: skin.fg.withValues(alpha: 0.24),
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
@@ -141,13 +141,13 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                   // Title
                   Row(
                     children: [
-                      Icon(Icons.widgets_rounded, color: skin.accent, size: 26),
+                      Icon(Icons.widgets_rounded, color: skin.accent, size: 24),
                       const SizedBox(width: 12),
-                      const Expanded(
+                      Expanded(
                         child: Text(
                           'Home Screen Widget',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: skin.fg,
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
                           ),
@@ -158,7 +158,7 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                   const SizedBox(height: 6),
                   Text(
                     'Customize how the music widget looks outside the app on your phone home screen.',
-                    style: TextStyle(color: Colors.white.withValues(alpha: 0.65), fontSize: 13),
+                    style: TextStyle(color: skin.textMuted, fontSize: 13),
                   ),
                   const SizedBox(height: 20),
 
@@ -314,14 +314,14 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                   const SizedBox(height: 22),
 
                   // 1. TAP DESTINATION SELECTOR
-                  const Text(
+                  Text(
                     'Tap Action (Open Directly To)',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                    style: TextStyle(color: skin.fg, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'Choose where LifeOS navigates when you tap the widget on your home screen',
-                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                    style: TextStyle(color: skin.textMuted, fontSize: 12),
                   ),
                   const SizedBox(height: 10),
                   Wrap(
@@ -340,14 +340,14 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                   const SizedBox(height: 20),
 
                   // 2. WIDGET LAYOUT STYLE
-                  const Text(
+                  Text(
                     'Widget Layout Style',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                    style: TextStyle(color: skin.fg, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     'Full player with 3 controls or sleek minimalist single-button compact bar',
-                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                    style: TextStyle(color: skin.textMuted, fontSize: 12),
                   ),
                   const SizedBox(height: 10),
                   Wrap(
@@ -360,20 +360,20 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                   ),
 
                   const SizedBox(height: 20),
-                  const Divider(color: Colors.white12),
+                  Divider(color: skin.fg.withValues(alpha: 0.10)),
                   const SizedBox(height: 12),
 
                   // 3. ALBUM ART TOGGLE
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     activeThumbColor: skin.accent,
-                    title: const Text(
+                    title: Text(
                       'Show Album Artwork',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                      style: TextStyle(color: skin.fg, fontWeight: FontWeight.w600),
                     ),
-                    subtitle: const Text(
+                    subtitle: Text(
                       'Displays live song cover inside the home screen widget',
-                      style: TextStyle(color: Colors.white54, fontSize: 12),
+                      style: TextStyle(color: skin.textMuted, fontSize: 12),
                     ),
                     value: _showArtwork,
                     onChanged: (val) {
@@ -388,12 +388,12 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
+                      Text(
                         'Background Transparency',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                        style: TextStyle(color: skin.fg, fontWeight: FontWeight.w600),
                       ),
                       Text(
-                        '${_opacity}%',
+                        '$_opacity%',
                         style: TextStyle(color: skin.accent, fontWeight: FontWeight.bold),
                       ),
                     ],
@@ -404,7 +404,7 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                     max: 100,
                     divisions: 20,
                     activeColor: skin.accent,
-                    inactiveColor: Colors.white12,
+                    inactiveColor: skin.fg.withValues(alpha: 0.14),
                     onChanged: (val) {
                       setState(() => _opacity = val.toInt());
                     },
@@ -416,9 +416,9 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                   const SizedBox(height: 16),
 
                   // 5. THEME STYLE CHOICES
-                  const Text(
+                  Text(
                     'Widget Theme Style',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                    style: TextStyle(color: skin.fg, fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 10),
                   Wrap(
@@ -441,7 +441,7 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
                     child: ElevatedButton(
                       style: ElevatedButton.styleFrom(
                         backgroundColor: skin.accent,
-                        foregroundColor: Colors.black,
+                        foregroundColor: skin.accentContrast,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),
                       onPressed: () {
@@ -479,9 +479,12 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
       selected: selected,
       selectedColor: skin.accent,
       backgroundColor: skin.bg1,
+      side: BorderSide(
+        color: selected ? skin.accent : skin.fg.withValues(alpha: 0.14),
+      ),
       labelStyle: TextStyle(
-        color: selected ? Colors.black : Colors.white70,
-        fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+        color: selected ? skin.accentContrast : skin.fg,
+        fontWeight: selected ? FontWeight.bold : FontWeight.w500,
         fontSize: 12,
       ),
       onSelected: (val) {
@@ -500,9 +503,12 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
       selected: selected,
       selectedColor: skin.accent,
       backgroundColor: skin.bg1,
+      side: BorderSide(
+        color: selected ? skin.accent : skin.fg.withValues(alpha: 0.14),
+      ),
       labelStyle: TextStyle(
-        color: selected ? Colors.black : Colors.white70,
-        fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+        color: selected ? skin.accentContrast : skin.fg,
+        fontWeight: selected ? FontWeight.bold : FontWeight.w500,
         fontSize: 12,
       ),
       onSelected: (val) {
@@ -515,18 +521,23 @@ class _HomeWidgetCustomizerSheetState extends State<HomeWidgetCustomizerSheet> {
   }
 
   Widget _buildPreviewBtn(IconData icon, double size, {bool isPlay = false, Color? accent}) {
+    final bg = isPlay ? (accent ?? Colors.white) : Colors.white.withValues(alpha: 0.15);
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: isPlay ? (accent ?? Colors.white) : Colors.white.withValues(alpha: 0.15),
+        color: bg,
       ),
       child: Center(
         child: Icon(
           icon,
           size: size * 0.55,
-          color: isPlay ? Colors.black : Colors.white,
+          color: isPlay
+              ? (accent != null && accent.computeLuminance() <= 0.179
+                  ? Colors.white
+                  : Colors.black)
+              : Colors.white,
         ),
       ),
     );

@@ -362,9 +362,9 @@ class _WaveformPainter extends CustomPainter {
       ..style = PaintingStyle.fill;
 
     final activeGlowPaint = Paint()
-      ..color = activeColor.withValues(alpha: 0.35)
+      ..color = activeColor.withValues(alpha: 0.24)
       ..strokeCap = StrokeCap.round
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
+      ..style = PaintingStyle.fill;
 
     for (int i = 0; i < samples.length; i++) {
       final x = i * totalBarStep + (barWidth / 2);
@@ -379,7 +379,7 @@ class _WaveformPainter extends CustomPainter {
 
       if (x <= currentProgressX) {
         if (isDragging) {
-          canvas.drawRRect(rect, activeGlowPaint);
+          canvas.drawRRect(rect.inflate(1.2), activeGlowPaint);
         }
         canvas.drawRRect(rect, activePaint);
       } else {
@@ -387,24 +387,25 @@ class _WaveformPainter extends CustomPainter {
       }
     }
 
-    // Draw scrubber playhead indicator
+    // Draw scrubber playhead indicator (zero blur)
     if (progress > 0) {
       final playheadPaint = Paint()
         ..color = Colors.white
         ..style = PaintingStyle.fill;
 
-      final glowPaint = Paint()
-        ..color = activeColor.withValues(alpha: 0.8)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
-
       canvas.drawCircle(
         Offset(currentProgressX, centerY),
-        isDragging ? 7.0 : 4.5,
-        glowPaint,
+        isDragging ? 10.5 : 7.0,
+        Paint()..color = activeColor.withValues(alpha: isDragging ? 0.30 : 0.20),
       );
       canvas.drawCircle(
         Offset(currentProgressX, centerY),
-        isDragging ? 5.0 : 3.0,
+        isDragging ? 7.0 : 4.8,
+        Paint()..color = activeColor.withValues(alpha: 0.85),
+      );
+      canvas.drawCircle(
+        Offset(currentProgressX, centerY),
+        isDragging ? 4.8 : 3.0,
         playheadPaint,
       );
     }

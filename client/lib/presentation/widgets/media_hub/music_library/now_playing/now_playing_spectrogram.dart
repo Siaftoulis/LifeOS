@@ -170,19 +170,19 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
 
     // Baseline axis
     final centerAxisPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.12)
+      ..color = _s.fg.withValues(alpha: 0.12)
       ..strokeWidth = 1.2;
     canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), centerAxisPaint);
 
     if (!playing) {
-      // Idle straight neon beam
+      // Idle straight beam (zero blur)
       final idleGlow = Paint()
-        ..color = accentColor.withValues(alpha: 0.3)
-        ..strokeWidth = 4.0
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+        ..color = accentColor.withValues(alpha: 0.22)
+        ..strokeWidth = 5.5
+        ..strokeCap = StrokeCap.round;
       final idleCore = Paint()
         ..color = accentColor
-        ..strokeWidth = 1.5;
+        ..strokeWidth = 1.6;
       canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), idleGlow);
       canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), idleCore);
       return;
@@ -220,13 +220,13 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
       }
     }
 
-    // Outer glow
+    // Outer halo (zero blur)
     final glowPaint = Paint()
-      ..color = glowColor.withValues(alpha: 0.35)
-      ..strokeWidth = 6.0
+      ..color = glowColor.withValues(alpha: 0.20)
+      ..strokeWidth = 7.5
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
+      ..strokeJoin = StrokeJoin.round;
     canvas.drawPath(path, glowPaint);
 
     // Reflection
@@ -463,19 +463,19 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
     textPainter.layout();
     textPainter.paint(canvas, Offset(rect.center.dx - (textPainter.width / 2), rect.top + 8));
 
-    // Peak LED
+    // Peak LED (zero blur)
     final isPeak = fraction > 0.72;
-    final peakLedColor = isPeak ? _s.red : Colors.white10;
+    final peakLedColor = isPeak ? _s.red : _s.fg.withValues(alpha: 0.14);
     final ledCenter = Offset(rect.right - 14, rect.top + 14);
 
     if (isPeak) {
-      final ledGlow = Paint()
-        ..color = peakLedColor.withValues(alpha: 0.5)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4);
-      canvas.drawCircle(ledCenter, 3.5, ledGlow);
+      canvas.drawCircle(
+        ledCenter,
+        5.5,
+        Paint()..color = peakLedColor.withValues(alpha: 0.28),
+      );
     }
-    final ledCore = Paint()..color = peakLedColor;
-    canvas.drawCircle(ledCenter, 2.5, ledCore);
+    canvas.drawCircle(ledCenter, 2.5, Paint()..color = peakLedColor);
   }
 
   @override

@@ -564,8 +564,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                                 t.title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
+                                style: TextStyle(
+                                  color: skin.fg,
                                   fontSize: 14.5,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -587,7 +587,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.62),
+                                    color: skin.textMuted,
                                     fontSize: 12.5,
                                   ),
                                 ),
@@ -598,7 +598,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                         IconButton(
                           icon: Icon(
                             Icons.radio_rounded,
-                            color: Colors.white.withValues(alpha: 0.60),
+                            color: skin.textMuted,
                             size: 20,
                           ),
                           tooltip: 'Start Radio',
@@ -672,8 +672,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                       t.title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: skin.fg,
                         fontWeight: FontWeight.w600,
                         fontSize: 13.5,
                       ),
@@ -684,7 +684,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.60),
+                        color: skin.textMuted,
                         fontSize: 12,
                       ),
                     ),
@@ -851,9 +851,9 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.06),
+          color: skin.bg1,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+          border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
         ),
         child: Column(
           children: [
@@ -886,8 +886,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                         'Similar to $artist',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
+                        style: TextStyle(
+                          color: skin.fg,
                           fontSize: 15.5,
                           fontWeight: FontWeight.w700,
                         ),
@@ -895,7 +895,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                       Text(
                         'Artist Radio',
                         style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.55),
+                          color: skin.textMuted,
                           fontSize: 12,
                         ),
                       ),
@@ -906,8 +906,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                   TextButton.icon(
                     onPressed: () => widget.onPlayTrack(first),
                     style: TextButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: Colors.black,
+                      backgroundColor: skin.accent,
+                      foregroundColor: skin.accentContrast,
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                     ),
@@ -931,8 +931,9 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                       width: 176,
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.28),
+                        color: skin.bg0.withValues(alpha: 0.7),
                         borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: skin.fg.withValues(alpha: 0.06)),
                       ),
                       child: Row(
                         children: [
@@ -954,8 +955,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                                   t.title,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
+                                  style: TextStyle(
+                                    color: skin.fg,
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -965,7 +966,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.58),
+                                    color: skin.textMuted,
                                     fontSize: 11,
                                   ),
                                 ),
@@ -991,18 +992,18 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
       child: Container(
         padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.06),
+          color: skin.bg1,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+          border: Border.all(color: skin.fg.withValues(alpha: 0.10)),
         ),
         child: Column(
           children: [
-            const Icon(Icons.explore_rounded, color: Colors.white70, size: 32),
+            Icon(Icons.explore_rounded, color: skin.accent, size: 32),
             const SizedBox(height: 10),
-            const Text(
+            Text(
               'Explore YouTube Music',
               style: TextStyle(
-                color: Colors.white,
+                color: skin.fg,
                 fontSize: 16,
                 fontWeight: FontWeight.w700,
               ),
@@ -1011,7 +1012,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
             Text(
               'Tap a mood chip above or retry loading live recommendations.',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 13),
+              style: TextStyle(color: skin.textMuted, fontSize: 13),
             ),
             const SizedBox(height: 14),
             OutlinedButton.icon(
@@ -1020,8 +1021,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                 unawaited(_ensureLiveTracksForMood(_activeMood));
               },
               style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white,
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.25)),
+                foregroundColor: skin.fg,
+                side: BorderSide(color: skin.fg.withValues(alpha: 0.22)),
               ),
               icon: const Icon(Icons.refresh_rounded, size: 16),
               label: const Text('Load feed'),

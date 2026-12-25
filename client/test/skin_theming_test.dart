@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lifeos_client/theme/app_skin_registry.dart';
 import 'package:lifeos_client/theme/app_skin_manager.dart';
+import 'package:lifeos_client/theme/life_tokens.dart';
 import 'package:lifeos_client/database/preferences_service.dart';
 
 void main() {
@@ -89,6 +90,38 @@ void main() {
       expect(success, isTrue);
       expect(PreferencesService.activeSkin.value, 'synthwave');
       expect(AppSkinManager.currentSkin.id, 'synthwave');
+    });
+
+    test('All 13 skins satisfy WCAG 2.2 AA (>= 4.5:1) contrast on core roles', () {
+      for (final skin in AppSkinRegistry.allSkins) {
+        final theme = skin.toThemeData();
+        expect(theme.useMaterial3, isTrue, reason: '${skin.id} must use Material 3');
+        expect(
+          LifeTokens.contrastRatio(skin.fg, skin.bg0),
+          greaterThanOrEqualTo(4.5),
+          reason: '${skin.id} fg/bg0 contrast',
+        );
+        expect(
+          LifeTokens.contrastRatio(skin.textMuted, skin.bg0),
+          greaterThanOrEqualTo(4.5),
+          reason: '${skin.id} textMuted/bg0 contrast',
+        );
+        expect(
+          LifeTokens.contrastRatio(skin.textMuted, skin.bg1),
+          greaterThanOrEqualTo(4.5),
+          reason: '${skin.id} textMuted/bg1 contrast',
+        );
+        expect(
+          LifeTokens.contrastRatio(theme.colorScheme.onPrimary, theme.colorScheme.primary),
+          greaterThanOrEqualTo(4.5),
+          reason: '${skin.id} onPrimary/primary contrast',
+        );
+        expect(
+          LifeTokens.contrastRatio(theme.colorScheme.onError, theme.colorScheme.error),
+          greaterThanOrEqualTo(4.5),
+          reason: '${skin.id} onError/error contrast',
+        );
+      }
     });
   });
 }

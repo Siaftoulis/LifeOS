@@ -1,12 +1,16 @@
 import 'package:flutter/material.dart';
+import '../../../../../core/update/ota_update_service.dart';
 import '../../../../../theme/app_skin_manager.dart';
 import '../../../../../theme/app_skin_registry.dart';
+import '../../../../../theme/life_tokens.dart';
+import '../../../common/release_notes_sheet.dart';
 import '../poweramp_equalizer_modal.dart';
 import 'home_widget_customizer_sheet.dart';
 import 'lossless_sources_modal.dart';
 import 'poweramp_motion.dart';
 
-/// 1:1 Poweramp Settings screen matching Screenshot 4.
+/// Clean, skin-reactive LifeOS Music Settings screen with working actions only
+/// and an accessible skin picker (fixes candidate text contrast bug).
 class PowerampSettingsSheet extends StatelessWidget {
   const PowerampSettingsSheet({super.key});
 
@@ -24,295 +28,161 @@ class PowerampSettingsSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
-    final topPadding = MediaQuery.of(context).padding.top;
 
     final settingsItems = [
       (
-        icon: Icons.layers_rounded,
-        iconColor: const Color(0xFF8C9EFF),
-        title: 'Look and Feel',
-        desc: 'Skin, player interface, language, notifications',
-        onTap: () {
-          _showSkinPicker(context, skin);
-        },
+        icon: Icons.palette_rounded,
+        iconColor: skin.accent,
+        title: 'Look & Feel',
+        desc: 'Active skin: ${skin.name} (13 WCAG-tuned themes)',
+        onTap: () => _showSkinPicker(context, skin),
+      ),
+      (
+        icon: Icons.equalizer_rounded,
+        iconColor: skin.green,
+        title: 'Equalizer & Tone DSP',
+        desc: '10-band curve sculpting, Auto-Preamp, Bass/Treble & Limiter',
+        onTap: () => PowerampEqualizerModal.show(context, initialMode: 0),
+      ),
+      (
+        icon: Icons.auto_mode_rounded,
+        iconColor: skin.aqua,
+        title: 'Spatial & Automix Transitions',
+        desc: '3D soundstage, gapless switch, smooth crossfade & DJ blend',
+        onTap: () => PowerampEqualizerModal.show(context, initialMode: 2),
       ),
       (
         icon: Icons.widgets_rounded,
-        iconColor: const Color(0xFF38BDF8),
+        iconColor: skin.blue,
         title: 'Home Screen Widget',
-        desc: 'Artwork preview, transparency, themes, and controls',
-        onTap: () {
-          HomeWidgetCustomizerSheet.show(context);
-        },
-      ),
-      (
-        icon: Icons.volume_up_rounded,
-        iconColor: const Color(0xFFFF80AB),
-        title: 'Audio',
-        desc: 'Crossfade, replay gain, volume, output',
-        onTap: () {
-          PowerampEqualizerModal.show(context, initialMode: 0);
-        },
+        desc: 'Artwork preview, transparency, theme style & tap destination',
+        onTap: () => HomeWidgetCustomizerSheet.show(context),
       ),
       (
         icon: Icons.hub_rounded,
-        iconColor: const Color(0xFF38BDF8),
+        iconColor: skin.yellow,
         title: 'Lossless Sources & Integrations',
-        desc: 'Soulseek (slskd) P2P, Tidal, Deezer HiFi credentials',
-        onTap: () {
-          LosslessSourcesModal.show(context);
+        desc: 'Soulseek (slskd) P2P, Tidal & Deezer HiFi credentials',
+        onTap: () => LosslessSourcesModal.show(context),
+      ),
+      (
+        icon: Icons.new_releases_outlined,
+        iconColor: skin.orange,
+        title: 'About & Changelog',
+        desc: 'View latest LifeOS version and release notes',
+        onTap: () async {
+          final rel = await OtaUpdateService.instance.fetchLatestRelease();
+          if (!context.mounted) return;
+          if (rel != null) {
+            ReleaseNotesSheet.show(context, rel);
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Unable to load release notes right now')),
+            );
+          }
         },
-      ),
-      (
-        icon: Icons.graphic_eq_rounded,
-        iconColor: const Color(0xFFEA80FC),
-        title: 'Visualization',
-        desc: 'Faded controls opacity, preset duration',
-        onTap: () {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Dynamic Spectrogram & VU Meter active'),
-              backgroundColor: skin.bg1,
-            ),
-          );
-        },
-      ),
-      (
-        icon: Icons.wallpaper_rounded,
-        iconColor: const Color(0xFF80CBC4),
-        title: 'Background',
-        desc: 'Blur, details, intensity, saturation',
-        onTap: () {},
-      ),
-      (
-        icon: Icons.image_rounded,
-        iconColor: const Color(0xFFA5D6A7),
-        title: 'Album Art',
-        desc: 'Download, quality, cache cleanup',
-        onTap: () {},
-      ),
-      (
-        icon: Icons.folder_rounded,
-        iconColor: const Color(0xFF90CAF9),
-        title: 'Library',
-        desc: 'Rescan, music folders, list, queue options',
-        onTap: () {},
-      ),
-      (
-        icon: Icons.headphones_rounded,
-        iconColor: const Color(0xFFB0BEC5),
-        title: 'Headset/Bluetooth',
-        desc: 'Pause/resume on connection, headset buttons',
-        onTap: () {},
-      ),
-      (
-        icon: Icons.lock_clock_rounded,
-        iconColor: const Color(0xFFFFB74D),
-        title: 'Lock Screen',
-        desc: 'Poweramp lock screen options',
-        onTap: () {},
-      ),
-      (
-        icon: Icons.more_horiz_rounded,
-        iconColor: const Color(0xFF80DEEA),
-        title: 'Misc',
-        desc: 'Scrobbling, Android Auto, other tweaks',
-        onTap: () {},
-      ),
-      (
-        icon: Icons.show_chart_rounded,
-        iconColor: Colors.white70,
-        title: 'About',
-        desc: 'Version/changelog, translations info',
-        onTap: () {},
       ),
     ];
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.92,
-      decoration: BoxDecoration(
-        color: skin.bg0,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(height: topPadding > 0 ? 12 : 16),
-          // Top Header Bar
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                IconButton(
-                  icon: Icon(Icons.arrow_back_rounded, color: skin.fg, size: 24),
-                  onPressed: () => Navigator.pop(context),
+    return Material(
+      color: skin.bg0,
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Single-row compact header (matches CompactHubTabBar rhythm)
+            Container(
+              height: 52,
+              padding: const EdgeInsets.symmetric(horizontal: LifeTokens.s8),
+              decoration: BoxDecoration(
+                color: skin.bg0,
+                border: Border(
+                  bottom: BorderSide(color: skin.fg.withValues(alpha: 0.08)),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  'Settings',
-                  style: TextStyle(
-                    color: skin.fg,
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const Spacer(),
-                IconButton(
-                  icon: Icon(Icons.search_rounded, color: skin.fg, size: 22),
-                  onPressed: () {},
-                ),
-                IconButton(
-                  icon: Icon(Icons.close_rounded, color: skin.fg, size: 22),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ],
-            ),
-          ),
-
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
-            child: Text(
-              'Settings',
-              style: TextStyle(
-                color: skin.textMuted,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
               ),
-            ),
-          ),
-
-          const SizedBox(height: 4),
-
-          // List of items
-          Expanded(
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              itemCount: settingsItems.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 2),
-              itemBuilder: (context, i) {
-                final item = settingsItems[i];
-                return ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                  leading: Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: item.iconColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(item.icon, color: item.iconColor, size: 22),
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Back',
+                    icon: Icon(Icons.arrow_back_rounded, color: skin.fg),
+                    onPressed: () => Navigator.pop(context),
                   ),
-                  title: Text(
-                    item.title,
-                    style: TextStyle(
-                      color: skin.fg,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 2),
+                  const SizedBox(width: LifeTokens.s4),
+                  Expanded(
                     child: Text(
-                      item.desc,
+                      'Music Settings',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: skin.textMuted,
-                        fontSize: 13,
+                        color: skin.fg,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.2,
                       ),
                     ),
                   ),
-                  onTap: item.onTap,
-                );
-              },
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: Icon(Icons.close_rounded, color: skin.textMuted),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
 
-  void _showSkinPicker(BuildContext context, AppSkin activeSkin) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        height: MediaQuery.of(context).size.height * 0.75,
-        decoration: BoxDecoration(
-          color: activeSkin.bg0,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
-        ),
-        child: Column(
-          children: [
-            const SizedBox(height: 12),
-            Container(
-              width: 38,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Select Poweramp Skin',
-              style: TextStyle(
-                color: activeSkin.fg,
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 12),
             Expanded(
-              child: ListView.builder(
-                itemCount: AppSkinRegistry.allSkins.length,
+              child: ListView.separated(
+                padding: const EdgeInsets.all(LifeTokens.s12),
+                itemCount: settingsItems.length,
+                separatorBuilder: (_, __) => const SizedBox(height: LifeTokens.s6),
                 itemBuilder: (context, i) {
-                  final skin = AppSkinRegistry.allSkins[i];
-                  final isCurrent = skin.id == activeSkin.id;
-                  return ListTile(
-                    leading: Container(
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        color: skin.bg0,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: isCurrent ? skin.accent : Colors.white24,
-                          width: isCurrent ? 2.5 : 1,
+                  final item = settingsItems[i];
+                  return Material(
+                    color: skin.bg1,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(LifeTokens.r16),
+                      side: BorderSide(color: skin.fg.withValues(alpha: 0.07)),
+                    ),
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: LifeTokens.s16,
+                        vertical: LifeTokens.s6,
+                      ),
+                      leading: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: item.iconColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(LifeTokens.r12),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(item.icon, color: item.iconColor, size: 22),
+                      ),
+                      title: Text(
+                        item.title,
+                        style: TextStyle(
+                          color: skin.fg,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      child: Center(
-                        child: Container(
-                          width: 14,
-                          height: 14,
-                          decoration: BoxDecoration(
-                            color: skin.accent,
-                            shape: BoxShape.circle,
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          item.desc,
+                          style: TextStyle(
+                            color: skin.textMuted,
+                            fontSize: 12.5,
                           ),
                         ),
                       ),
-                    ),
-                    title: Text(
-                      skin.name,
-                      style: TextStyle(
-                        color: skin.fg,
-                        fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        color: skin.textMuted,
+                        size: 20,
                       ),
+                      onTap: item.onTap,
                     ),
-                    subtitle: Text(
-                      skin.description,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: skin.textMuted, fontSize: 12),
-                    ),
-                    trailing: isCurrent
-                        ? Icon(Icons.check_circle_rounded, color: skin.accent)
-                        : null,
-                    onTap: () async {
-                      await AppSkinManager.setSkin(skin.id);
-                      if (context.mounted) Navigator.pop(context);
-                    },
                   );
                 },
               ),
@@ -322,5 +192,113 @@ class PowerampSettingsSheet extends StatelessWidget {
       ),
     );
   }
-}
 
+  void _showSkinPicker(BuildContext context, AppSkin activeSkin) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Container(
+          height: MediaQuery.sizeOf(ctx).height * 0.75,
+          decoration: BoxDecoration(
+            color: activeSkin.bg0,
+            borderRadius: const BorderRadius.vertical(
+              top: Radius.circular(LifeTokens.r28),
+            ),
+            border: Border.all(color: activeSkin.fg.withValues(alpha: 0.10)),
+          ),
+          child: Column(
+            children: [
+              const SizedBox(height: LifeTokens.s12),
+              Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: activeSkin.fg.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: LifeTokens.s16),
+              Text(
+                'Select LifeOS Skin',
+                style: TextStyle(
+                  color: activeSkin.fg,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: LifeTokens.s8),
+              Divider(color: activeSkin.fg.withValues(alpha: 0.08)),
+              Expanded(
+                child: ListView.builder(
+                  padding: const EdgeInsets.symmetric(vertical: LifeTokens.s6),
+                  itemCount: AppSkinRegistry.allSkins.length,
+                  itemBuilder: (context, i) {
+                    final candidate = AppSkinRegistry.allSkins[i];
+                    final isCurrent = candidate.id == activeSkin.id;
+                    // Use activeSkin text colors against activeSkin.bg0 so
+                    // light skins never become invisible on dark sheets (or vice versa).
+                    return ListTile(
+                      leading: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: candidate.bg0,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: isCurrent
+                                ? activeSkin.accent
+                                : activeSkin.fg.withValues(alpha: 0.22),
+                            width: isCurrent ? 2.4 : 1.0,
+                          ),
+                        ),
+                        child: Center(
+                          child: Container(
+                            width: 14,
+                            height: 14,
+                            decoration: BoxDecoration(
+                              color: candidate.accent,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                      ),
+                      title: Text(
+                        candidate.name,
+                        style: TextStyle(
+                          color: isCurrent ? activeSkin.accent : activeSkin.fg,
+                          fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                      subtitle: Text(
+                        candidate.description,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: activeSkin.textMuted,
+                          fontSize: 12,
+                        ),
+                      ),
+                      trailing: isCurrent
+                          ? Icon(
+                              Icons.check_circle_rounded,
+                              color: activeSkin.accent,
+                            )
+                          : null,
+                      onTap: () async {
+                        await AppSkinManager.setSkin(candidate.id);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

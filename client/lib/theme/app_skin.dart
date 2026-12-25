@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'life_tokens.dart';
 
 /// Represents a cohesive visual skin/theme across the LifeOS ecosystem.
 class AppSkin {
@@ -18,7 +19,7 @@ class AppSkin {
   final Color textMuted; // Secondary / muted labels
 
   // Accent & Brand Colors
-  final Color accent; // Signature highlight (e.g. neon cyan, emerald, purple)
+  final Color accent; // Signature highlight
   final Color accentSecondary; // Companion highlight
 
   // Semantic & Syntax Palette
@@ -58,57 +59,186 @@ class AppSkin {
 
   bool get isDark => brightness == Brightness.dark;
   bool get isOled => id == 'oled';
-  Color get accentContrast => (accent.computeLuminance() > 0.5 || isOled) ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
+  Color get accentContrast => LifeTokens.contrastOn(accent);
 
-  /// Generates a matching Flutter [ThemeData]
+  /// Generates a cohesive Material 3 [ThemeData] backed by exact WCAG contrast pairs.
   ThemeData toThemeData() {
-    final base = isDark ? ThemeData.dark() : ThemeData.light();
+    final base = isDark
+        ? ThemeData.dark(useMaterial3: true)
+        : ThemeData.light(useMaterial3: true);
+    final onPrimary = LifeTokens.contrastOn(accent);
+    final onSecondary = LifeTokens.contrastOn(accentSecondary);
+    final onError = LifeTokens.contrastOn(red);
+
+    final textTheme = base.textTheme.copyWith(
+      headlineSmall: TextStyle(color: fg, fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.4),
+      titleLarge: TextStyle(color: fg, fontSize: 18, fontWeight: FontWeight.w700, letterSpacing: -0.3),
+      titleMedium: TextStyle(color: fg, fontSize: 15, fontWeight: FontWeight.w600, letterSpacing: -0.1),
+      titleSmall: TextStyle(color: fg, fontSize: 13.5, fontWeight: FontWeight.w600),
+      bodyLarge: TextStyle(color: fg, fontSize: 15, height: 1.38),
+      bodyMedium: TextStyle(color: fg, fontSize: 13.5, height: 1.35),
+      bodySmall: TextStyle(color: textMuted, fontSize: 12, height: 1.3),
+      labelLarge: TextStyle(color: fg, fontSize: 13, fontWeight: FontWeight.w600),
+      labelMedium: TextStyle(color: textMuted, fontSize: 11.5, fontWeight: FontWeight.w600),
+      labelSmall: TextStyle(color: textMuted, fontSize: 11, fontWeight: FontWeight.w500),
+    );
+
     return base.copyWith(
       scaffoldBackgroundColor: bg0,
       canvasColor: bg0,
       cardColor: bg1,
       dividerColor: bg2,
+      textTheme: textTheme,
       colorScheme: ColorScheme(
         brightness: brightness,
         primary: accent,
-        onPrimary: isDark ? const Color(0xFF000000) : const Color(0xFFFFFFFF),
+        onPrimary: onPrimary,
         secondary: accentSecondary,
-        onSecondary: isDark ? const Color(0xFF000000) : const Color(0xFFFFFFFF),
+        onSecondary: onSecondary,
         error: red,
-        onError: Colors.white,
+        onError: onError,
         surface: bg1,
         onSurface: fg,
+        onSurfaceVariant: textMuted,
+        outline: bg2,
+        outlineVariant: fg.withValues(alpha: 0.08),
+        surfaceContainerLowest: bg0,
+        surfaceContainerLow: bg0,
+        surfaceContainer: bg1,
+        surfaceContainerHigh: Color.lerp(bg1, bg2, 0.5)!,
+        surfaceContainerHighest: bg2,
       ),
       appBarTheme: AppBarTheme(
         backgroundColor: bg0,
+        foregroundColor: fg,
         elevation: 0,
+        scrolledUnderElevation: 0,
         centerTitle: true,
-        iconTheme: IconThemeData(color: accent),
+        iconTheme: IconThemeData(color: fg),
         titleTextStyle: TextStyle(
           color: fg,
-          fontSize: 18,
+          fontSize: 17,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.3,
+          letterSpacing: -0.25,
+        ),
+      ),
+      cardTheme: CardThemeData(
+        color: bg1,
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LifeTokens.r16),
+          side: BorderSide(color: fg.withValues(alpha: 0.08)),
+        ),
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: bg1,
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(LifeTokens.r28)),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: bg1,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LifeTokens.r16),
+          side: BorderSide(color: fg.withValues(alpha: 0.10)),
+        ),
+        textStyle: TextStyle(color: fg, fontSize: 13.5),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: bg1,
+        contentTextStyle: TextStyle(color: fg, fontSize: 13),
+        actionTextColor: accent,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LifeTokens.r12),
+          side: BorderSide(color: bg2),
+        ),
+      ),
+      dividerTheme: DividerThemeData(
+        color: fg.withValues(alpha: 0.08),
+        thickness: 0.8,
+        space: 1,
+      ),
+      listTileTheme: ListTileThemeData(
+        iconColor: fg,
+        textColor: fg,
+        subtitleTextStyle: TextStyle(color: textMuted, fontSize: 12),
+        minVerticalPadding: 8,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LifeTokens.r12),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: accent,
+          foregroundColor: onPrimary,
+          minimumSize: const Size(0, LifeTokens.minTouchTarget),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(LifeTokens.r12),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: fg,
+          minimumSize: const Size(0, LifeTokens.minTouchTarget),
+          side: BorderSide(color: fg.withValues(alpha: 0.18)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(LifeTokens.r12),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: accent,
+          minimumSize: const Size(0, LifeTokens.minTouchTarget),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(LifeTokens.r12),
+          ),
+        ),
+      ),
+      chipTheme: base.chipTheme.copyWith(
+        backgroundColor: bg1,
+        selectedColor: accent.withValues(alpha: 0.20),
+        labelStyle: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w500),
+        secondaryLabelStyle: TextStyle(color: onPrimary, fontSize: 12, fontWeight: FontWeight.w700),
+        side: BorderSide(color: fg.withValues(alpha: 0.12)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LifeTokens.r16),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: bg0,
         elevation: 0,
-        indicatorColor: accent.withValues(alpha: 0.15),
+        indicatorColor: accent.withValues(alpha: 0.16),
         iconTheme: WidgetStateProperty.resolveWith((s) =>
             s.contains(WidgetState.selected)
-                ? IconThemeData(color: accent, size: 26)
-                : IconThemeData(color: textMuted, size: 24)),
+                ? IconThemeData(color: accent, size: 24)
+                : IconThemeData(color: textMuted, size: 22)),
         labelTextStyle: WidgetStateProperty.resolveWith((s) =>
             s.contains(WidgetState.selected)
-                ? TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.w600)
-                : TextStyle(color: textMuted, fontSize: 11)),
+                ? TextStyle(color: accent, fontSize: 11.5, fontWeight: FontWeight.w600)
+                : TextStyle(color: textMuted, fontSize: 11.5)),
+      ),
+      tabBarTheme: TabBarThemeData(
+        labelColor: fg,
+        unselectedLabelColor: textMuted,
+        indicatorColor: accent,
+        dividerColor: Colors.transparent,
+      ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: accent,
+        linearTrackColor: bg2,
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: bg1,
-        elevation: 8,
+        surfaceTintColor: Colors.transparent,
+        elevation: 4,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(LifeTokens.r20),
           side: BorderSide(color: bg2),
         ),
       ),
@@ -118,29 +248,29 @@ class AppSkin {
         hintStyle: TextStyle(color: textMuted),
         labelStyle: TextStyle(color: textMuted),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(LifeTokens.r12),
           borderSide: BorderSide(color: bg2),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(LifeTokens.r12),
           borderSide: BorderSide(color: bg2),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: BorderSide(color: accent, width: 2),
+          borderRadius: BorderRadius.circular(LifeTokens.r12),
+          borderSide: BorderSide(color: accent, width: 1.8),
         ),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((s) =>
-            s.contains(WidgetState.selected) ? accent : grey),
+            s.contains(WidgetState.selected) ? accent : textMuted),
         trackColor: WidgetStateProperty.resolveWith((s) =>
             s.contains(WidgetState.selected)
-                ? accent.withValues(alpha: 0.3)
+                ? accent.withValues(alpha: 0.30)
                 : bg2),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: accent,
-        inactiveTrackColor: bg2,
+        inactiveTrackColor: fg.withValues(alpha: 0.14),
         thumbColor: accent,
       ),
       extensions: [
