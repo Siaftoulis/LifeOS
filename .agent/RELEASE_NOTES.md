@@ -1,3 +1,17 @@
+## LifeOS v2.2.8 (Build #105)
+
+### YouTube Video Playback Fixes
+* **Native Windows Video Playback (`media_kit`)**: Replaced `media_kit_libs_windows_audio` with `media_kit_libs_windows_video` (`1.0.11`) and added `media_kit_video` (`2.0.1`) so Windows desktop plays MP4 (H.264, VP9, AV1), WebM, MKV, and live HLS (`.m3u8`) natively via a single `libmpv-2.dll`, while Android/iOS/Web continue using native `video_player` with zero extra APK size.
+* **Cross-Platform Playback Adapter**: Added `YoutubePlaybackAdapter` (`MediaKitYoutubePlaybackAdapter` on desktop, `VideoPlayerYoutubePlaybackAdapter` on mobile/web) unifying position, duration, buffer, volume, speed, looping, and error reporting.
+* **H.264/AAC Preference & Stream Diagnostics**: Updated `backend/host-daemon/internal/youtube/bridge.go` to honor `YTDLP_PATH`, prefer H.264/AAC progressive MP4 (`avc1`), and aggregate `bridge`/`yt-dlp`/`hls` error details including stderr summaries. Added `writeJSONError` in `router.go` and an `error` field on `YoutubeStreamMeta` so playback failures surface the real reason with Retry and Open on YouTube actions instead of failing silently.
+
+### ReVanced-Style Playback Controls
+* **Interactive Gesture Overlay**: Added `RevancedVideoControls` with double-tap left/right seeking (`-10s`/`+10s`, cumulative on rapid taps) with ripple badge, long-press `2x` temporary speed boost with top indicator pill, vertical brightness scrim swipe (left half, cross-platform `0.15-1.0`) and volume swipe (right half, `0-100%`) with side-aware vertical HUD bars, and horizontal swipe-to-seek with floating `mm:ss (+-s)` preview chip.
+* **Full Player Chrome & Keyboard Shortcuts**: Added screen lock mode (`Tap to unlock`), playback speed picker (`0.25x-2x`), loop toggle, buffered YouTube-red seekbar, clickable elapsed/remaining timer, `Fit`/`Fill` aspect toggle, fullscreen/orientation toggle with cleanup on dispose, compact mobile overflow menu, playlist Previous/Next navigation with auto-advance, and desktop keyboard shortcuts (`Space`/`K`, Left/Right `+-5s`, `J`/`L` `+-10s`, Up/Down volume, `M`, `F`, `<`/`>` speed, `Esc`).
+* **Tests**: Added `TestYouTubeStreamsReturnsJSONDiagnosticOnFailure` in `google_account_test.go`, expanded `youtube_models_test.dart`, and added `client/test/youtube_revanced_controls_test.dart`.
+
+---
+
 ## LifeOS v2.2.8-b (Build #104)
 
 ### Hybrid Smart Automix & Audio Playback
