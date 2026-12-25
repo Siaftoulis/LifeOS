@@ -486,6 +486,22 @@
       "breaking": false,
       "summary": "Music API security hardening (JWT/HMAC signed streams, rate limiting, ID/path/redirect validation, strict CORS, scoped client Bearer headers), keyboard popup fix on artist navigation, split-per-abi Android APKs with self-hosted LDP1 binary delta updater, ambient Library hub & mini-player fix, fluid drag/carousel/slide motions, and YouTube Music Home Feed.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.3",
+      "tag": "v2.2.3",
+      "commit_sha": "12e01441afdf59b908a3ca0c8db22487315bc323",
+      "release_date": "2026-12-25",
+      "channel": "stable",
+      "build_number": 99,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "OTA installer hardening (read-only FileProvider grants, double-tap/concurrent guards, SnackBar error reporting), secure storage Keystore retry/dirty guards and mutex-deduplicated JWT auto-refresh across ApiClient, removed full-screen/overlay blur shaders in MusicAmbientBackdrop/MusicMiniPlayer/AlbumDetailPage, DPR-downscaled cover decoding, isolated RepaintBoundary layers, shrinkWrap GridView removal, throttled staggered animations, zero-rebuild Now Playing drag transform, and single-pass base APK hashing for delta patching.",
+      "artifacts": {}
     }
   ]
 }
