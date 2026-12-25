@@ -61,24 +61,25 @@ class MusicMiniPlayer extends StatelessWidget {
         }
       },
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(18),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 25, sigmaY: 25),
+          filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
           child: Container(
             decoration: BoxDecoration(
-              color: skin.bg1.withValues(alpha: 0.92),
-              borderRadius: BorderRadius.circular(20),
+              color: (skin.isOled ? Colors.black : const Color(0xFF15191F))
+                  .withValues(alpha: 0.74),
+              borderRadius: BorderRadius.circular(18),
               border: Border.all(
                 color: playbackController.isCrossfading
                     ? skin.accent.withValues(alpha: 0.55)
-                    : Colors.white.withValues(alpha: 0.12),
-                width: playbackController.isCrossfading ? 1.2 : 1.0,
+                    : Colors.white.withValues(alpha: 0.10),
+                width: playbackController.isCrossfading ? 1.2 : 0.8,
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: skin.isOled ? 0.7 : 0.45),
-                  blurRadius: 20,
-                  offset: const Offset(0, 8),
+                  color: Colors.black.withValues(alpha: 0.42),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
                 )
               ],
             ),
@@ -300,38 +301,61 @@ class MusicMiniPlayer extends StatelessWidget {
                         ],
                       ),
                     ),
-                    // Poweramp 1:1 Progress Scrubber Track
+                    // Inset smooth progress bar (prevents thumb clipping over rounded pill corners)
                     StreamBuilder<Duration>(
                       stream: player.positionStream,
                       builder: (context, posSnap) {
                         final pos = posSnap.data ?? Duration.zero;
                         final dur = player.duration ?? Duration.zero;
                         final totalMs = dur.inMilliseconds.toDouble();
-                        final currentMs = pos.inMilliseconds.toDouble().clamp(0.0, totalMs > 0 ? totalMs : 1.0);
-                        return SizedBox(
-                          height: 16,
-                          child: SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              trackHeight: 3.0,
-                              activeTrackColor: skin.fg.withValues(alpha: 0.75),
-                              inactiveTrackColor: Colors.white12,
-                              thumbColor: skin.fg,
-                              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4.5),
-                              overlayShape: const RoundSliderOverlayShape(overlayRadius: 8),
-                            ),
-                            child: Slider(
-                              value: currentMs,
-                              min: 0.0,
-                              max: totalMs > 0 ? totalMs : 1.0,
-                              onChanged: (v) {
-                                playbackController.seek(Duration(milliseconds: v.round()));
-                              },
-                            ),
+                        final ratio = totalMs > 0
+                            ? (pos.inMilliseconds.toDouble() / totalMs).clamp(0.0, 1.0)
+                            : 0.0;
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 7),
+                          child: LayoutBuilder(
+                            builder: (ctx, constraints) {
+                              void seekAt(double dx) {
+                                if (totalMs <= 0 || constraints.maxWidth <= 0) return;
+                                final pct = (dx / constraints.maxWidth).clamp(0.0, 1.0);
+                                playbackController.seek(
+                                  Duration(milliseconds: (pct * totalMs).round()),
+                                );
+                              }
+
+                              return GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTapDown: (d) => seekAt(d.localPosition.dx),
+                                onHorizontalDragUpdate: (d) => seekAt(d.localPosition.dx),
+                                child: SizedBox(
+                                  height: 10,
+                                  child: Center(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(2),
+                                      child: SizedBox(
+                                        height: 2.8,
+                                        width: double.infinity,
+                                        child: Stack(
+                                          children: [
+                                            Container(color: Colors.white.withValues(alpha: 0.14)),
+                                            FractionallySizedBox(
+                                              widthFactor: ratio,
+                                              child: Container(
+                                                color: Colors.white.withValues(alpha: 0.90),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         );
                       },
                     ),
-                    const SizedBox(height: 2),
                   ],
                 );
               },

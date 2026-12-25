@@ -337,7 +337,7 @@ func resolveViaNewPipeBridge(ctx context.Context, videoID string) (StreamCacheIt
 		return StreamCacheItem{}, fmt.Errorf("bridge unavailable: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bridgeURL+"/streams?id="+videoID, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bridgeURL+"/streams?id="+url.QueryEscape(videoID), nil)
 	if err != nil {
 		return StreamCacheItem{}, err
 	}

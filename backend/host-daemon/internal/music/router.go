@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"lifeos/host-daemon/internal/bus"
@@ -87,9 +86,6 @@ type Track struct {
 }
 
 func HandleGetTracks(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -132,9 +128,6 @@ func HandleGetTracks(w http.ResponseWriter, r *http.Request) {
 
 // HandleGetTrack serves a single track by id (embed card render).
 func HandleGetTrack(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -157,9 +150,6 @@ func HandleGetTrack(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleGetStream(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -170,22 +160,19 @@ func HandleGetStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	trackID := strings.TrimSpace(r.URL.Query().Get("id"))
-	if trackID == "" {
-		// Back-compat: accept path-style /api/v1/music/stream/<id>[.ext]
-		pathID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/music/stream/"), "/")
-		if pathID != "" {
-			for _, ext := range []string{".mp3", ".m4a", ".webm", ".opus", ".ogg", ".flac", ".wav", ".mp4"} {
-				if strings.HasSuffix(strings.ToLower(pathID), ext) {
-					pathID = pathID[:len(pathID)-len(ext)]
-					break
-				}
-			}
-			trackID = strings.TrimSpace(pathID)
-		}
+	if !streamRateLimiter.allow(clientIP(r)) {
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "Too many requests", http.StatusTooManyRequests)
+		return
 	}
+
+	trackID := extractStreamTrackID(r)
 	if trackID == "" {
 		http.Error(w, "Missing track ID", http.StatusBadRequest)
+		return
+	}
+	if !isValidMediaID(trackID) {
+		http.Error(w, "Invalid track ID", http.StatusBadRequest)
 		return
 	}
 
@@ -198,9 +185,6 @@ func HandleGetStream(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleDeleteTrack(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -223,9 +207,10 @@ func HandleDeleteTrack(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(filePath)
 	}
 
-	// Also remove cache file if any
-	cachePath := filepath.Join(getCacheDir(), id+".mp4")
-	_ = os.Remove(cachePath)
+	// Also remove cache file if any (guarded against traversal).
+	if cachePath, err := safeCacheFilePath(getCacheDir(), id); err == nil {
+		_ = os.Remove(cachePath)
+	}
 
 	_, err := DB.Exec("DELETE FROM music_tracks WHERE id = ?", id)
 	if err != nil {
@@ -250,12 +235,9 @@ func HandleDeleteTrack(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]any{"status": "deleted", "id": id})
 }
 
-// HandleMusicOptions satisfies CORS preflight requests for music endpoints.
+// HandleMusicOptions satisfies preflight requests for music endpoints.
+// Origin allowlisting is enforced by the outer withCORS middleware.
 func HandleMusicOptions(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Origin, Range, X-Requested-With, Cache-Control")
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type")
-	w.Header().Set("Access-Control-Max-Age", "86400")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(http.StatusNoContent)
 }

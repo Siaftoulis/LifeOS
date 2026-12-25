@@ -1285,9 +1285,6 @@ func extractReleaseType(s string) string {
 
 // HandleSearchRich serves GET /api/v1/music/search/rich?q=...
 func HandleSearchRich(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
@@ -1311,9 +1308,6 @@ func HandleSearchRich(w http.ResponseWriter, r *http.Request) {
 
 // HandleGetArtist serves GET /api/v1/music/artist?id=<browseId>&name=<name> and /api/v1/music/artist/{id}
 func HandleGetArtist(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
@@ -1353,9 +1347,6 @@ func HandleGetArtist(w http.ResponseWriter, r *http.Request) {
 
 // HandleGetAlbum serves GET /api/v1/music/album?id=<browseId> and /api/v1/music/album/{id}
 func HandleGetAlbum(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)

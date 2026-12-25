@@ -104,5 +104,48 @@ void main() {
       expect(ota.isNewer(newerMajor, currentTag: 'v1.5.7', currentBuild: 45), isTrue);
       expect(ota.isNewer(newerBuildSameTag, currentTag: 'v1.5.7', currentBuild: 45), isTrue);
     });
+
+    test('parses split-per-abi APKs and delta assets cleanly', () {
+      final mockJson = {
+        'tag_name': 'v2.2.3',
+        'name': 'LifeOS v2.2.3 (Build #99)',
+        'published_at': '2026-12-24T22:00:00Z',
+        'assets': [
+          {
+            'name': 'app-armeabi-v7a-release.apk',
+            'browser_download_url': 'https://example/app-armeabi-v7a-release.apk',
+          },
+          {
+            'name': 'app-x86_64-release.apk',
+            'browser_download_url': 'https://example/app-x86_64-release.apk',
+          },
+          {
+            'name': 'app-arm64-v8a-release.apk',
+            'browser_download_url': 'https://example/app-arm64-v8a-release.apk',
+          },
+          {
+            'name': 'delta-manifest.json',
+            'browser_download_url': 'https://example/delta-manifest.json',
+          },
+          {
+            'name': 'lifeos-patch-v2.2.2-to-v2.2.3-arm64-v8a.ldp',
+            'browser_download_url': 'https://example/patch.ldp',
+          },
+        ],
+      };
+
+      final rel = LifeOSRelease.fromJson(mockJson);
+      final ota = OtaUpdateService.instance;
+      expect(rel.abiApkUrls.length, 3);
+      expect(rel.apkUrl, 'https://example/app-arm64-v8a-release.apk');
+      expect(ota.selectApkUrlForAbi(rel, 'armeabi-v7a'), 'https://example/app-armeabi-v7a-release.apk');
+      expect(ota.selectApkUrlForAbi(rel, 'x86_64'), 'https://example/app-x86_64-release.apk');
+      expect(ota.selectApkUrlForAbi(rel, 'mips'), 'https://example/app-arm64-v8a-release.apk');
+      expect(rel.deltaManifestUrl, 'https://example/delta-manifest.json');
+      expect(rel.deltaPatchUrls['lifeos-patch-v2.2.2-to-v2.2.3-arm64-v8a.ldp'], 'https://example/patch.ldp');
+      expect(OtaUpdateService.normalizeAbi('aarch64'), 'arm64-v8a');
+      expect(OtaUpdateService.normalizeAbi('arm32'), 'armeabi-v7a');
+      expect(OtaUpdateService.normalizeAbi('mips'), isNull);
+    });
   });
 }

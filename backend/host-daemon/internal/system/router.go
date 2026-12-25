@@ -347,11 +347,13 @@ func RegisterRoutes(mux *http.ServeMux) {
 			return
 		}
 
-		assetType := strings.ToLower(r.URL.Query().Get("asset"))
+		assetType := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("asset")))
 		if assetType == "" {
 			assetType = "apk"
 		}
 		requestedVersion := strings.TrimSpace(r.URL.Query().Get("version"))
+		requestedABI := strings.TrimSpace(r.URL.Query().Get("abi"))
+		requestedFile := strings.TrimSpace(r.URL.Query().Get("file"))
 
 		var rel *ReleaseInfo
 		var err error
@@ -365,17 +367,40 @@ func RegisterRoutes(mux *http.ServeMux) {
 			return
 		}
 
-		cachedPath, err := DownloadAndCacheAsset(rel, assetType)
+		var cachedPath string
+		switch assetType {
+		case "delta":
+			cachedPath, err = DownloadAndCacheDeltaFile(rel, requestedFile)
+		case "delta-manifest":
+			cachedPath, err = DownloadAndCacheDeltaManifest(rel)
+		case "apk":
+			if requestedABI != "" {
+				cachedPath, err = DownloadAndCacheAbiApk(rel, requestedABI)
+			} else {
+				cachedPath, err = DownloadAndCacheAsset(rel, assetType)
+			}
+		default:
+			cachedPath, err = DownloadAndCacheAsset(rel, assetType)
+		}
 		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to download asset: %v", err), http.StatusInternalServerError)
+			status := http.StatusInternalServerError
+			if strings.Contains(err.Error(), "invalid") || strings.Contains(err.Error(), "not found") {
+				status = http.StatusBadRequest
+			}
+			http.Error(w, fmt.Sprintf("Failed to download asset: %v", err), status)
 			return
 		}
 
 		filename := filepath.Base(cachedPath)
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
-		if strings.HasSuffix(filename, ".apk") {
+		switch {
+		case strings.HasSuffix(filename, ".apk"):
 			w.Header().Set("Content-Type", "application/vnd.android.package-archive")
-		} else {
+		case strings.HasSuffix(filename, ".json"):
+			w.Header().Set("Content-Type", "application/json")
+		case strings.HasSuffix(filename, ".ldp"):
+			w.Header().Set("Content-Type", "application/octet-stream")
+		default:
 			w.Header().Set("Content-Type", "application/zip")
 		}
 

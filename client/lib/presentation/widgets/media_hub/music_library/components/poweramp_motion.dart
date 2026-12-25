@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 /// Smooth Poweramp-style cascading entrance for track rows and cards.
 /// Rows glide gently downward into place with staggered timing capped so long
@@ -128,6 +129,11 @@ class MusicNavigation {
     String? thumbnailHint,
   })? onOpenAlbum;
 
+  static void dismissKeyboard() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide').catchError((_) {});
+  }
+
   static void openArtist(
     BuildContext context, {
     String? artistId,
@@ -136,6 +142,7 @@ class MusicNavigation {
   }) {
     final clean = artistName.trim();
     if (clean.isEmpty && (artistId == null || artistId.trim().isEmpty)) return;
+    dismissKeyboard();
     if (onOpenArtist != null) {
       onOpenArtist!(
         artistId: artistId,
@@ -154,6 +161,7 @@ class MusicNavigation {
     String? thumbnailHint,
   }) {
     if (albumId.trim().isEmpty && albumTitle.trim().isEmpty) return;
+    dismissKeyboard();
     if (onOpenAlbum != null) {
       onOpenAlbum!(
         albumId: albumId,
@@ -163,5 +171,76 @@ class MusicNavigation {
         thumbnailHint: thumbnailHint,
       );
     }
+  }
+}
+
+/// Shared fluid route transitions matching the recorded Poweramp-style feel:
+/// 1. Spring rise + subtle scale/fade for Now Playing expansion/dismissal.
+/// 2. Crisp right-edge horizontal slide for Settings & drill-down panels.
+class MusicMotionRoutes {
+  static Route<T> nowPlayingRoute<T>(Widget child) {
+    return PageRouteBuilder<T>(
+      opaque: false,
+      barrierDismissible: true,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      transitionDuration: const Duration(milliseconds: 340),
+      reverseTransitionDuration: const Duration(milliseconds: 260),
+      pageBuilder: (_, __, ___) => SafeArea(
+        bottom: false,
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: child,
+        ),
+      ),
+      transitionsBuilder: (_, animation, secondaryAnimation, page) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.22),
+              end: Offset.zero,
+            ).animate(curved),
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+              alignment: Alignment.bottomCenter,
+              child: page,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  static Route<T> slideFromRightRoute<T>(Widget child) {
+    return PageRouteBuilder<T>(
+      opaque: false,
+      barrierDismissible: true,
+      barrierColor: Colors.black.withValues(alpha: 0.45),
+      transitionDuration: const Duration(milliseconds: 300),
+      reverseTransitionDuration: const Duration(milliseconds: 240),
+      pageBuilder: (_, __, ___) => child,
+      transitionsBuilder: (_, animation, __, page) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(1.0, 0),
+              end: Offset.zero,
+            ).animate(curved),
+            child: page,
+          ),
+        );
+      },
+    );
   }
 }

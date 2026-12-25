@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import '../../api_client.dart';
+import '../../database/preferences_service.dart';
 import '../audio_dsp_service.dart';
 import '../lifeos_just_audio_media_kit.dart';
 import 'playback_models.dart';
@@ -110,6 +111,51 @@ class PlaybackEngine {
     onPlayerChanged?.call(_playerA!);
   }
 
+  /// Merges the LifeOS Bearer token only when [url] targets the configured
+  /// daemon's `/api/` routes. External hosts (e.g. googlevideo.com) never
+  /// receive LifeOS credentials.
+  @visibleForTesting
+  static Map<String, String>? headersForUrl(
+    String url,
+    Map<String, String>? headers, {
+    String? daemonUrl,
+    String? authToken,
+  }) {
+    final token = (authToken ?? PreferencesService.authToken.value).trim();
+    final isRelativeApi = url.startsWith('/api/');
+    bool isDaemonApi = isRelativeApi;
+    if (!isDaemonApi) {
+      final base = daemonUrl ??
+          (ApiClient.hasInstance ? ApiClient.instance.daemonUrl : '');
+      final target = Uri.tryParse(url);
+      final daemon = base.isNotEmpty ? Uri.tryParse(base) : null;
+      if (target != null &&
+          daemon != null &&
+          target.hasScheme &&
+          daemon.hasScheme &&
+          target.scheme == daemon.scheme &&
+          target.host.toLowerCase() == daemon.host.toLowerCase() &&
+          target.port == daemon.port &&
+          target.path.startsWith('/api/')) {
+        isDaemonApi = true;
+      }
+    }
+
+    if (!isDaemonApi || token.isEmpty) {
+      return headers;
+    }
+
+    final merged = <String, String>{
+      if (headers != null) ...headers,
+    };
+    final hasAuth =
+        merged.keys.any((k) => k.toLowerCase() == 'authorization');
+    if (!hasAuth) {
+      merged['Authorization'] = 'Bearer $token';
+    }
+    return merged;
+  }
+
   Future<void> _loadSource(
     AudioPlayer p,
     String url, {
@@ -118,7 +164,7 @@ class PlaybackEngine {
     if (url.startsWith('content://')) {
       await p.setAudioSource(AudioSource.uri(Uri.parse(url)));
     } else if (url.startsWith('http://') || url.startsWith('https://')) {
-      await p.setUrl(url, headers: headers);
+      await p.setUrl(url, headers: headersForUrl(url, headers));
     } else if (url.startsWith('file://')) {
       final filePath = Uri.parse(url).toFilePath();
       await p.setFilePath(filePath);
@@ -130,7 +176,7 @@ class PlaybackEngine {
       final resolved = (url.startsWith('/') && ApiClient.hasInstance)
           ? '${ApiClient.instance.daemonUrl}$url'
           : url;
-      await p.setUrl(resolved, headers: headers);
+      await p.setUrl(resolved, headers: headersForUrl(resolved, headers));
     }
   }
 

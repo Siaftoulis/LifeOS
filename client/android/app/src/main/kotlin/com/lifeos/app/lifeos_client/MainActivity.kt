@@ -202,6 +202,13 @@ class MainActivity : FlutterActivity() {
                         result.error("INVALID_ARGUMENT", "filePath cannot be null", null)
                     }
                 }
+                "getDeviceAbi" -> {
+                    val primary = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+                    result.success(primary)
+                }
+                "getInstalledApkPath" -> {
+                    result.success(applicationInfo.sourceDir)
+                }
                 else -> result.notImplemented()
             }
         }

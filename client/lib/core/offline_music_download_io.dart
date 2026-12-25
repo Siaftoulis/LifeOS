@@ -9,6 +9,7 @@ Future<String> downloadToDevice(
   String url,
   String trackId, {
   void Function(int received, int total)? onProgress,
+  Map<String, String>? headers,
 }) async {
   final docDir = await getApplicationDocumentsDirectory();
   final musicDir = Directory('${docDir.path}${Platform.pathSeparator}music_offline');
@@ -16,7 +17,9 @@ Future<String> downloadToDevice(
     await musicDir.create(recursive: true);
   }
 
-  final res = await http.Client().get(Uri.parse(url)).timeout(const Duration(minutes: 10));
+  final res = await http.Client()
+      .get(Uri.parse(url), headers: headers)
+      .timeout(const Duration(minutes: 10));
   if (res.statusCode != 200) {
     throw Exception('Download failed with status ${res.statusCode}');
   }

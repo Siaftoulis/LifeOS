@@ -17,6 +17,7 @@ import '../services/local_audio_metadata_service.dart';
 import '../telemetry/telemetry_reporter.dart';
 import 'base_daemon_repository.dart';
 import 'models/music_models.dart';
+import '../../database/preferences_service.dart';
 import '../../auth_service.dart';
 
 /// Music library (tracks from `GET /api/v1/music/tracks`).
@@ -241,8 +242,12 @@ class MusicRepository extends DaemonRepository {
   Future<bool> downloadOffline(MusicTrack track) async {
     try {
       final url =
-          '${ApiClient.instance.daemonUrl}/api/v1/music/stream/?id=${track.id}';
-      final path = await downloadToDevice(url, track.id);
+          '${ApiClient.instance.daemonUrl}/api/v1/music/stream/?id=${Uri.encodeComponent(track.id)}';
+      final token = PreferencesService.authToken.value;
+      final headers = token.isNotEmpty
+          ? {'Authorization': 'Bearer $token'}
+          : null;
+      final path = await downloadToDevice(url, track.id, headers: headers);
       final dao = MusicDao(AppDatabase.instance);
       await dao.insertOfflineTrack(
         OfflineMusicTracksCompanion.insert(

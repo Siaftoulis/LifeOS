@@ -249,15 +249,16 @@ jobs:
         working-directory: ./client
         run: python3 tool/patch_appflowy.py
 
-      - name: Build Universal APK
+      - name: Build Split-per-ABI APKs
         working-directory: ./client
-        run: flutter build apk --release --no-pub
+        run: flutter build apk --release --split-per-abi --no-pub
 
-      - name: Upload Universal APK Artifact
+      - name: Upload Split Android APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: artifact-android-universal
-          path: client/build/app/outputs/flutter-apk/app-release.apk
+          name: artifact-android-splits
+          path: client/build/app/outputs/flutter-apk/app-*-release.apk
+          if-no-files-found: error
           retention-days: 2
 
   build-windows-exec:
@@ -331,29 +332,107 @@ jobs:
   # VERIFICATION & AUDIT
   # ==========================================
   verify-checksums:
-    name: "Checksums"
+    name: "Checksums & Deltas"
     needs: [build-android, build-windows-exec]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/host-daemon/go.mod
+          cache-dependency-path: backend/host-daemon/go.sum
+
       - name: Download All Artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
+      - name: Build LDP1 Delta Patches & Manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist prev-apks
+          find artifacts -type f \( -name "*.apk" -o -name "*.zip" \) -exec mv {} dist/ \;
+
+          go build -C backend/host-daemon -o /tmp/lifeos-delta ./cmd/lifeos-delta
+
+          TARGET_SHAS='{}'
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            apk="dist/app-${abi}-release.apk"
+            if [ -f "$apk" ]; then
+              sha=$(/tmp/lifeos-delta sha256 "$apk")
+              TARGET_SHAS=$(echo "$TARGET_SHAS" | jq --arg abi "$abi" --arg sha "$sha" '. + {($abi): $sha}')
+            fi
+          done
+
+          PREV_TAG=$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName \
+            | jq -r --arg new_tag "$NEW_TAG" '[.[] | select(.tagName != $new_tag)] | .[0].tagName // empty')
+          echo "Previous release for delta base: ${PREV_TAG:-<none>}"
+
+          PATCHES='[]'
+          if [ -n "$PREV_TAG" ]; then
+            for abi in arm64-v8a armeabi-v7a x86_64; do
+              new_apk="dist/app-${abi}-release.apk"
+              old_apk="prev-apks/app-${abi}-release.apk"
+              [ -f "$new_apk" ] || continue
+              if ! gh release download "$PREV_TAG" --repo "$REPO" -p "app-${abi}-release.apk" -D prev-apks 2>/dev/null; then
+                echo "Skipping delta for $abi (no split APK on $PREV_TAG)"
+                continue
+              fi
+              patch_name="lifeos-patch-${PREV_TAG}-to-${NEW_TAG}-${abi}.ldp"
+              patch_path="dist/${patch_name}"
+              stats=$(/tmp/lifeos-delta diff "$old_apk" "$new_apk" "$patch_path")
+              patch_size=$(echo "$stats" | jq -r '.patch_size')
+              target_size=$(echo "$stats" | jq -r '.target_size')
+              max_allowed=$(( target_size * 75 / 100 ))
+              if [ "$patch_size" -lt "$max_allowed" ]; then
+                echo "Keeping delta $patch_name: ${patch_size}B vs ${target_size}B full APK"
+                patch_url="https://github.com/${REPO}/releases/download/${NEW_TAG}/${patch_name}"
+                entry=$(echo "$stats" | jq \
+                  --arg from_tag "$PREV_TAG" \
+                  --arg abi "$abi" \
+                  --arg file "$patch_name" \
+                  --arg url "$patch_url" \
+                  '{from_tag: $from_tag, abi: $abi, file: $file, url: $url, size: .patch_size, patch_sha256: .patch_sha256, base_sha256: .base_sha256, target_sha256: .target_sha256}')
+                PATCHES=$(echo "$PATCHES" | jq --argjson e "$entry" '. + [$e]')
+              else
+                echo "Dropping delta $patch_name (${patch_size}B >= 75% of ${target_size}B)"
+                rm -f "$patch_path"
+              fi
+            done
+          fi
+
+          jq -n \
+            --arg target_tag "$NEW_TAG" \
+            --argjson target_sha256 "$TARGET_SHAS" \
+            --argjson patches "$PATCHES" \
+            '{format: "LDP1", target_tag: $target_tag, target_sha256: $target_sha256, patches: $patches}' \
+            > dist/delta-manifest.json
+          cat dist/delta-manifest.json
+
       - name: Generate Checksums
         run: |
-          mkdir -p dist
-          find artifacts -type f \( -name "*.apk" -o -name "*.zip" \) -exec mv {} dist/ \;
           cd dist
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload Checksums Artifact
+      - name: Upload Checksums & Delta Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: artifact-checksums
-          path: dist/SHA256SUMS.txt
+          name: artifact-deltas-and-checksums
+          path: |
+            dist/SHA256SUMS.txt
+            dist/delta-manifest.json
+            dist/*.ldp
           retention-days: 2
 
   binary-security-scan:
@@ -373,6 +452,9 @@ jobs:
           ls -lhR binaries/
           for f in binaries/*; do
             if [ -f "$f" ]; then
+              case "$f" in
+                *.ldp|*.json|*.txt) continue ;;
+              esac
               size=$(stat -c%s "$f")
               echo "Inspecting $f: size $size bytes"
               if [ "$size" -lt 1000000 ]; then

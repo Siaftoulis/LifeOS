@@ -26,7 +26,6 @@ func HandleLocalRecommendations(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleSmartPlaylist(w http.ResponseWriter, r *http.Request, ptype string) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {

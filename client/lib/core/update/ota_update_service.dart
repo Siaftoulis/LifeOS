@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../api_client.dart';
+import 'delta_patcher.dart';
 import 'semver.dart';
 
 class LifeOSRelease {
@@ -17,6 +18,9 @@ class LifeOSRelease {
   final String body;
   final DateTime publishedAt;
   final String? apkUrl;
+  final Map<String, String> abiApkUrls;
+  final String? deltaManifestUrl;
+  final Map<String, String> deltaPatchUrls;
   final String? zipUrl;
   final String? sha256Apk;
   final String? sha256Zip;
@@ -37,6 +41,9 @@ class LifeOSRelease {
     required this.body,
     required this.publishedAt,
     this.apkUrl,
+    this.abiApkUrls = const {},
+    this.deltaManifestUrl,
+    this.deltaPatchUrls = const {},
     this.zipUrl,
     this.sha256Apk,
     this.sha256Zip,
@@ -56,13 +63,42 @@ class LifeOSRelease {
   factory LifeOSRelease.fromJson(Map<String, dynamic> json) {
     String? apk = json['apk_url'] as String?;
     String? zip = json['zip_url'] as String?;
+    String? deltaManifest = json['delta_manifest_url'] as String?;
+    final abiApks = <String, String>{};
+    final deltaPatches = <String, String>{};
+
+    final rawAbiMap = json['abi_apk_urls'];
+    if (rawAbiMap is Map) {
+      rawAbiMap.forEach((k, v) {
+        final key = k.toString().toLowerCase();
+        final val = v.toString();
+        if (val.isNotEmpty) abiApks[key] = val;
+      });
+    }
+    final rawDeltaMap = json['delta_patch_urls'];
+    if (rawDeltaMap is Map) {
+      rawDeltaMap.forEach((k, v) {
+        final key = k.toString();
+        final val = v.toString();
+        if (val.isNotEmpty) deltaPatches[key] = val;
+      });
+    }
 
     final assets = (json['assets'] as List?) ?? [];
     for (final asset in assets) {
       if (asset is Map<String, dynamic>) {
-        final name = (asset['name'] as String? ?? '').toLowerCase();
+        final rawName = asset['name'] as String? ?? '';
+        final name = rawName.toLowerCase();
         final url = asset['browser_download_url'] as String?;
+        if (url == null || url.isEmpty) continue;
         if (name.endsWith('.apk')) {
+          if (name.contains('arm64-v8a')) {
+            abiApks['arm64-v8a'] = url;
+          } else if (name.contains('armeabi-v7a') || name.contains('arm32')) {
+            abiApks['armeabi-v7a'] = url;
+          } else if (name.contains('x86_64')) {
+            abiApks['x86_64'] = url;
+          }
           if (apk == null || name == 'app-release.apk' || name.contains('universal')) {
             apk = url;
           } else if (!name.contains('v7a') && !name.contains('arm32') && apk.contains('v7a')) {
@@ -70,8 +106,17 @@ class LifeOSRelease {
           }
         } else if (name.endsWith('.zip')) {
           zip = url;
+        } else if (name == 'delta-manifest.json') {
+          deltaManifest = url;
+        } else if (name.endsWith('.ldp')) {
+          deltaPatches[rawName] = url;
         }
       }
+    }
+
+    if ((apk == null || (!apk.toLowerCase().contains('universal') && !apk.toLowerCase().endsWith('/app-release.apk'))) &&
+        abiApks.containsKey('arm64-v8a')) {
+      apk = abiApks['arm64-v8a'];
     }
 
     final tag = json['tag_name'] as String? ?? '';
@@ -108,6 +153,9 @@ class LifeOSRelease {
       body: body,
       publishedAt: DateTime.tryParse(json['published_at'] as String? ?? '') ?? DateTime.now(),
       apkUrl: apk,
+      abiApkUrls: abiApks,
+      deltaManifestUrl: deltaManifest,
+      deltaPatchUrls: deltaPatches,
       zipUrl: zip,
       sha256Apk: json['sha256_apk'] as String?,
       sha256Zip: json['sha256_zip'] as String?,
@@ -598,12 +646,227 @@ class OtaUpdateService {
     return updatesDir;
   }
 
+  String? _deviceAbi;
+
+  /// Normalizes raw Android ABI identifiers to supported Flutter split-per-abi names.
+  static String? normalizeAbi(String? raw) {
+    if (raw == null) return null;
+    switch (raw.trim().toLowerCase()) {
+      case 'arm64-v8a':
+      case 'arm64':
+      case 'aarch64':
+        return 'arm64-v8a';
+      case 'armeabi-v7a':
+      case 'armeabi':
+      case 'arm32':
+      case 'armv7':
+        return 'armeabi-v7a';
+      case 'x86_64':
+      case 'amd64':
+      case 'x64':
+        return 'x86_64';
+      default:
+        return null;
+    }
+  }
+
+  /// Picks the split APK URL matching [abi], falling back to the release's default [apkUrl].
+  String? selectApkUrlForAbi(LifeOSRelease release, String? abi) {
+    final norm = normalizeAbi(abi);
+    if (norm != null) {
+      final exact = release.abiApkUrls[norm];
+      if (exact != null && exact.isNotEmpty) return exact;
+    }
+    return release.apkUrl;
+  }
+
+  Future<String?> getDeviceAbi() async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    if (_deviceAbi != null) return _deviceAbi;
+    try {
+      final raw = await _channel.invokeMethod<String>('getDeviceAbi');
+      _deviceAbi = normalizeAbi(raw) ?? 'arm64-v8a';
+    } catch (_) {
+      _deviceAbi = 'arm64-v8a';
+    }
+    return _deviceAbi;
+  }
+
+  Future<String?> getInstalledApkPath() async {
+    if (kIsWeb || !Platform.isAndroid) return null;
+    try {
+      final path = await _channel.invokeMethod<String>('getInstalledApkPath');
+      if (path != null && path.isNotEmpty) return path;
+    } catch (_) {}
+    return null;
+  }
+
+  Future<DeltaManifest?> fetchDeltaManifest(LifeOSRelease release) async {
+    final candidateUrls = <String>[];
+    String? daemonUrl;
+    try {
+      daemonUrl = ApiClient.instance.daemonUrl;
+    } catch (_) {}
+
+    if (daemonUrl != null && daemonUrl.isNotEmpty) {
+      candidateUrls.add(
+        '$daemonUrl/api/v1/system/updates/download?asset=delta-manifest&version=${Uri.encodeQueryComponent(release.tagName)}',
+      );
+    }
+    if (release.deltaManifestUrl != null && release.deltaManifestUrl!.isNotEmpty) {
+      candidateUrls.add(release.deltaManifestUrl!);
+    }
+
+    for (final url in candidateUrls) {
+      try {
+        final res = await http.get(
+          Uri.parse(url),
+          headers: {'User-Agent': 'LifeOS-Client'},
+        ).timeout(const Duration(seconds: 6));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          if (data is Map<String, dynamic> && data['format'] == 'LDP1') {
+            return DeltaManifest.fromJson(data);
+          }
+        }
+      } catch (e) {
+        debugPrint('[OTA] Delta manifest fetch failed ($url): $e');
+      }
+    }
+    return null;
+  }
+
+  Future<String?> _tryDownloadAndApplyDelta({
+    required LifeOSRelease release,
+    required DeltaManifest manifest,
+    required String abi,
+    required File saveFile,
+  }) async {
+    final baseApkPath = await getInstalledApkPath();
+    if (baseApkPath == null) return null;
+    final baseApk = File(baseApkPath);
+    if (!await baseApk.exists()) return null;
+
+    statusMessage.value = 'Checking delta patch for ${release.tagName}...';
+    final baseDigest = await sha256.bind(baseApk.openRead()).first;
+    final baseSha = baseDigest.toString().toLowerCase();
+
+    final patch = manifest.findMatchingPatch(abi: abi, baseSha256: baseSha);
+    if (patch == null) {
+      debugPrint('[OTA] No matching delta patch for $abi base=${baseSha.substring(0, 12)}');
+      return null;
+    }
+
+    final patchUrls = <String>[];
+    String? daemonUrl;
+    try {
+      daemonUrl = ApiClient.instance.daemonUrl;
+    } catch (_) {}
+    if (daemonUrl != null && daemonUrl.isNotEmpty) {
+      patchUrls.add(
+        '$daemonUrl/api/v1/system/updates/download?asset=delta'
+        '&version=${Uri.encodeQueryComponent(release.tagName)}'
+        '&file=${Uri.encodeQueryComponent(patch.file)}',
+      );
+    }
+    final ghPatchUrl = release.deltaPatchUrls[patch.file] ?? patch.url;
+    if (ghPatchUrl.isNotEmpty && !patchUrls.contains(ghPatchUrl)) {
+      patchUrls.add(ghPatchUrl);
+    }
+    if (patchUrls.isEmpty) return null;
+
+    final updatesDir = await _getUpdatesDirectory();
+    final patchFile = File('${updatesDir.path}/${patch.file}');
+    final patchPart = File('${patchFile.path}.part');
+    if (await patchPart.exists()) {
+      await patchPart.delete().catchError((_) => patchPart);
+    }
+
+    final client = http.Client();
+    try {
+      statusMessage.value = 'Downloading delta update ${release.tagName}...';
+      downloadProgress.value = 0.0;
+
+      http.StreamedResponse? response;
+      for (final url in patchUrls) {
+        try {
+          final req = http.Request('GET', Uri.parse(url));
+          req.headers['User-Agent'] = 'LifeOS-Client';
+          final cand = await client.send(req).timeout(const Duration(seconds: 15));
+          if (cand.statusCode == 200) {
+            response = cand;
+            break;
+          }
+        } catch (e) {
+          debugPrint('[OTA] Delta download attempt failed ($url): $e');
+        }
+      }
+      if (response == null) return null;
+
+      final totalBytes = response.contentLength ?? patch.size;
+      int received = 0;
+      final sink = patchPart.openWrite();
+      try {
+        await response.stream.listen((chunk) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (totalBytes > 0) {
+            downloadProgress.value = (received / totalBytes).clamp(0.0, 0.85);
+          }
+        }).asFuture();
+      } finally {
+        await sink.flush();
+        await sink.close();
+      }
+
+      if (patch.patchSha256.length == 64 && !await verifyFileSha256(patchPart, patch.patchSha256)) {
+        debugPrint('[OTA] Delta patch SHA-256 mismatch; falling back to full APK');
+        return null;
+      }
+
+      if (await patchFile.exists()) {
+        await patchFile.delete().catchError((_) => patchFile);
+      }
+      await patchPart.rename(patchFile.path);
+
+      statusMessage.value = 'Applying delta update ${release.tagName}...';
+      await DeltaPatcher.applyPatch(
+        baseFile: baseApk,
+        patchFile: patchFile,
+        outFile: saveFile,
+        onProgress: (p) {
+          downloadProgress.value = 0.85 + (p.clamp(0.0, 1.0) * 0.15);
+        },
+      );
+
+      if (patch.targetSha256.length == 64 && !await verifyFileSha256(saveFile, patch.targetSha256)) {
+        await saveFile.delete().catchError((_) => saveFile);
+        debugPrint('[OTA] Reconstructed APK SHA-256 mismatch; falling back to full APK');
+        return null;
+      }
+
+      debugPrint('[OTA] Applied delta patch ${patch.file} (${patch.size} bytes) successfully');
+      return saveFile.path;
+    } catch (e) {
+      debugPrint('[OTA] Delta patch failed, falling back to full APK: $e');
+      return null;
+    } finally {
+      client.close();
+      if (await patchPart.exists()) {
+        await patchPart.delete().catchError((_) => patchPart);
+      }
+      if (await patchFile.exists()) {
+        await patchFile.delete().catchError((_) => patchFile);
+      }
+    }
+  }
+
   Future<File?> getCachedUpdateFile(LifeOSRelease release) async {
     try {
       final dir = await _getUpdatesDirectory();
       final ext = Platform.isAndroid ? 'apk' : 'zip';
       final file = File('${dir.path}/lifeos-${release.tagName}.$ext');
-      final minExpectedSize = Platform.isAndroid ? 20000000 : 10000000;
+      const minExpectedSize = 10000000;
       if (await file.exists() && await file.length() > minExpectedSize) {
         final expectedSha = Platform.isAndroid ? release.sha256Apk : release.sha256Zip;
         if (expectedSha != null && expectedSha.isNotEmpty) {
@@ -622,6 +885,7 @@ class OtaUpdateService {
     if (kIsWeb) return false;
     requestedTargetRelease.value = release;
 
+    final deviceAbi = Platform.isAndroid ? await getDeviceAbi() : null;
     final candidateUrls = <String>[];
     String? daemonUrl;
     try {
@@ -630,11 +894,12 @@ class OtaUpdateService {
 
     final assetType = Platform.isAndroid ? 'apk' : 'zip';
     if (daemonUrl != null && daemonUrl.isNotEmpty) {
+      final abiQuery = (Platform.isAndroid && deviceAbi != null) ? '&abi=$deviceAbi' : '';
       candidateUrls.add(
-        '$daemonUrl/api/v1/system/updates/download?asset=$assetType&version=${Uri.encodeQueryComponent(release.tagName)}',
+        '$daemonUrl/api/v1/system/updates/download?asset=$assetType$abiQuery&version=${Uri.encodeQueryComponent(release.tagName)}',
       );
     }
-    final directUrl = Platform.isAndroid ? release.apkUrl : release.zipUrl;
+    final directUrl = Platform.isAndroid ? selectApkUrlForAbi(release, deviceAbi) : release.zipUrl;
     if (directUrl != null && directUrl.isNotEmpty && !candidateUrls.contains(directUrl)) {
       candidateUrls.add(directUrl);
     }
@@ -655,8 +920,8 @@ class OtaUpdateService {
       final saveFile = File('${updatesDir.path}/lifeos-${release.tagName}.$ext');
       final partFile = File('${updatesDir.path}/lifeos-${release.tagName}.$ext.part');
 
-      final minExpectedSize = Platform.isAndroid ? 20000000 : 10000000;
-      final expectedSha = Platform.isAndroid ? release.sha256Apk : release.sha256Zip;
+      const minExpectedSize = 10000000;
+      String? expectedSha = Platform.isAndroid ? release.sha256Apk : release.sha256Zip;
 
       if (await saveFile.exists() && await saveFile.length() > minExpectedSize) {
         final ok = expectedSha == null || expectedSha.isEmpty || await verifyFileSha256(saveFile, expectedSha);
@@ -670,9 +935,37 @@ class OtaUpdateService {
         await saveFile.delete().catchError((_) => saveFile);
       }
 
+      // Fast path on Android: try self-hosted LDP1 binary delta patch first.
+      if (Platform.isAndroid && deviceAbi != null) {
+        final manifest = await fetchDeltaManifest(release);
+        if (manifest != null) {
+          final abiSha = manifest.targetAbiSha256[deviceAbi];
+          if (abiSha != null && abiSha.length == 64) {
+            expectedSha = abiSha;
+          }
+          final deltaPath = await _tryDownloadAndApplyDelta(
+            release: release,
+            manifest: manifest,
+            abi: deviceAbi,
+            saveFile: saveFile,
+          );
+          if (deltaPath != null) {
+            downloadedFilePath.value = deltaPath;
+            updateReadyRelease.value = release;
+            downloadProgress.value = 1.0;
+            statusMessage.value = 'Ready to install ${release.tagName} (delta)';
+            await cleanupOldUpdates(preserveTag: release.tagName);
+            return true;
+          }
+        }
+      }
+
       if (await partFile.exists()) {
         await partFile.delete().catchError((_) => partFile);
       }
+
+      statusMessage.value = 'Downloading ${release.tagName}...';
+      downloadProgress.value = 0.0;
 
       http.StreamedResponse? response;
       for (final downloadUrl in candidateUrls) {

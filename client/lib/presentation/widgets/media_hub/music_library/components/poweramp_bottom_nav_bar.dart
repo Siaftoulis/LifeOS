@@ -24,13 +24,14 @@ class PowerampBottomNavBar extends StatelessWidget {
     ];
 
     return Container(
-      height: 52,
+      height: 56,
       decoration: BoxDecoration(
-        color: skin.bg0,
+        color: (skin.isOled ? Colors.black : const Color(0xFF0E1115))
+            .withValues(alpha: 0.78),
         border: Border(
           top: BorderSide(
-            color: Colors.white.withValues(alpha: 0.05),
-            width: 0.8,
+            color: Colors.white.withValues(alpha: 0.06),
+            width: 0.7,
           ),
         ),
       ),
@@ -47,17 +48,17 @@ class PowerampBottomNavBar extends StatelessWidget {
                 child: Center(
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
                     decoration: BoxDecoration(
                       color: isSelected
-                          ? skin.accent.withValues(alpha: 0.12)
+                          ? Colors.white.withValues(alpha: 0.10)
                           : Colors.transparent,
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(18),
                     ),
                     child: Icon(
                       d.icon,
-                      size: isSelected ? 26 : 24,
-                      color: isSelected ? (skin.isOled ? Colors.white : skin.accent) : skin.textMuted,
+                      size: isSelected ? 25 : 23,
+                      color: isSelected ? Colors.white : skin.textMuted.withValues(alpha: 0.75),
                     ),
                   ),
                 ),

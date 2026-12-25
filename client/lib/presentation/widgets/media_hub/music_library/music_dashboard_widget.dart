@@ -13,6 +13,7 @@ import '../../../../database/database.dart' hide MusicTrack;
 import '../../../../theme/app_skin_manager.dart';
 import 'components/download_quality_dialog.dart';
 import 'components/download_queue_sheet.dart';
+import 'components/music_ambient_backdrop.dart';
 import 'components/music_mini_player.dart';
 import 'components/music_stats_sheet.dart';
 import 'components/poweramp_bottom_nav_bar.dart';
@@ -188,7 +189,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   bool get _hasActivePlayback => _canPlay && _pc.currentItem != null;
   PlaybackController get _pc => PlaybackController.instance;
 
-  int _libraryTab = 0;
+  int _libraryTab = -1; // -1 = Library Hub, 0..8 = category views
   int _bottomNavIndex = 0;
   late final PageController _pageController;
   String? _selectedArtist;
@@ -208,6 +209,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     MusicDashboardWidget.activeInstance = this;
     MusicNavigation.onOpenArtist = ({artistId, required artistName, thumbnailHint}) {
       if (!mounted) return;
+      MusicNavigation.dismissKeyboard();
       setState(() {
         _detailStack.add(_MusicDetailRoute.artist(
           artistId: artistId,
@@ -218,6 +220,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     };
     MusicNavigation.onOpenAlbum = ({required albumId, required albumTitle, artistName, artistId, thumbnailHint}) {
       if (!mounted) return;
+      MusicNavigation.dismissKeyboard();
       setState(() {
         _detailStack.add(_MusicDetailRoute.album(
           albumId: albumId,
@@ -650,42 +653,45 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     );
 
     final isDesktop = MediaQuery.of(context).size.width >= 820;
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      constraints: BoxConstraints(maxWidth: isDesktop ? 1040 : double.infinity),
-      backgroundColor: Colors.transparent,
-      builder: (_) => PowerampNowPlayingSheet(
-        player: _pc.player!,
-        title: title,
-        artist: artist,
-        album: album,
-        trackId: trackId,
-        streamUrl: streamUrl,
-        thumbnailUrl: thumb,
-        isDownloaded: MusicRepository.instance.tracks.value
-            .any((t) => t.id == trackId),
-        isOfflineLocal: MusicRepository.instance.isOffline(trackId),
-        queue: _pc.queue,
-        currentIndex: _pc.currentIndex,
-        onNext: _pc.next,
-        onPrev: _pc.previous,
-        onDownload: () => _download(curTrack),
-        onDownloadOffline: () => _downloadOffline(curTrack),
-        onDelete: () => _confirmDeleteTrack(curTrack),
-        onDownloadTrack: (t) => _download(t),
-        onDownloadOfflineTrack: (t) => _downloadOffline(t),
-        onDeleteTrack: (t) => _confirmDeleteTrack(t),
-        onOpenQueue: _openQueueSheet,
-        onPlayIndex: _pc.playIndex,
-        onRemove: _pc.removeAt,
-        onClearQueue: _pc.clearQueue,
-        onReorder: _pc.reorderQueue,
-        repeat: _pc.repeat,
-        shuffle: _pc.shuffle,
-        onRepeatChanged: (mode) => _pc.setRepeat(mode),
-        onShuffleChanged: (mode) => _pc.setShuffle(mode),
+    Navigator.of(context).push(
+      MusicMotionRoutes.nowPlayingRoute(
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: isDesktop ? 1040 : double.infinity),
+          child: Material(
+            color: Colors.transparent,
+            child: PowerampNowPlayingSheet(
+              player: _pc.player!,
+              title: title,
+              artist: artist,
+              album: album,
+              trackId: trackId,
+              streamUrl: streamUrl,
+              thumbnailUrl: thumb,
+              isDownloaded: MusicRepository.instance.tracks.value
+                  .any((t) => t.id == trackId),
+              isOfflineLocal: MusicRepository.instance.isOffline(trackId),
+              queue: _pc.queue,
+              currentIndex: _pc.currentIndex,
+              onNext: _pc.next,
+              onPrev: _pc.previous,
+              onDownload: () => _download(curTrack),
+              onDownloadOffline: () => _downloadOffline(curTrack),
+              onDelete: () => _confirmDeleteTrack(curTrack),
+              onDownloadTrack: (t) => _download(t),
+              onDownloadOfflineTrack: (t) => _downloadOffline(t),
+              onDeleteTrack: (t) => _confirmDeleteTrack(t),
+              onOpenQueue: _openQueueSheet,
+              onPlayIndex: _pc.playIndex,
+              onRemove: _pc.removeAt,
+              onClearQueue: _pc.clearQueue,
+              onReorder: _pc.reorderQueue,
+              repeat: _pc.repeat,
+              shuffle: _pc.shuffle,
+              onRepeatChanged: (mode) => _pc.setRepeat(mode),
+              onShuffleChanged: (mode) => _pc.setShuffle(mode),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -968,68 +974,193 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     final playlistCount = MusicRepository.instance.playlists.value.length;
 
     final tabs = [
-      ('Feed', Icons.stream_rounded, 0),
-      ('🏛️ Vault ($trackCount)', Icons.account_balance_rounded, 1),
+      ('Feed', Icons.explore_rounded, 0),
+      ('All Songs ($trackCount)', Icons.music_note_rounded, 1),
       ('Liked ($likedCount)', Icons.favorite_rounded, 2),
       ('Playlists ($playlistCount)', Icons.queue_music_rounded, 3),
       ('Artists ($artistCount)', Icons.person_rounded, 4),
-      ('Genres & Styles ($genreCount)', Icons.category_rounded, 5),
-      ('Smart Mixes ($mixCount)', Icons.auto_awesome_rounded, 6),
-      ('💾 Local Storage ($offlineCount)', Icons.download_done_rounded, 7),
+      ('Genres ($genreCount)', Icons.category_rounded, 5),
+      ('Mixes ($mixCount)', Icons.auto_awesome_rounded, 6),
+      ('Offline ($offlineCount)', Icons.download_done_rounded, 7),
       if (!kIsWeb && Platform.isAndroid)
-        ('📱 Phone Storage (${_phoneSongs.length})', Icons.phone_android_rounded, 8),
+        ('Phone (${_phoneSongs.length})', Icons.phone_android_rounded, 8),
     ];
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
-        children: tabs.map((t) {
-          final isSelected = _libraryTab == t.$3;
-          final chipTextColor = isSelected
-              ? (skin.isOled ? Colors.black : skin.bg0)
-              : skin.fg;
-          return Padding(
+        children: [
+          Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: ChoiceChip(
-              avatar: Icon(t.$2,
-                  size: 16,
-                  color: isSelected
-                      ? (skin.isOled ? Colors.black : skin.bg0)
-                      : (t.$3 == 2
-                          ? skin.red
-                          : skin.textMuted)),
-              label: Text(t.$1),
-              selected: isSelected,
-              onSelected: (_) {
+            child: ActionChip(
+              avatar: const Icon(Icons.arrow_back_ios_new_rounded, size: 13, color: Colors.white),
+              label: const Text('Library'),
+              onPressed: () {
                 setState(() {
-                  _libraryTab = t.$3;
+                  _libraryTab = -1;
                   _selectedArtist = null;
                   _selectedGenre = null;
                 });
-                if (t.$3 == 6) {
-                  final currentTracks = MusicRepository.instance.tracks.value;
-                  final mixes = _generateSmartMixes(currentTracks, skin);
-                  for (final mix in mixes.values.take(2)) {
-                    for (final track in mix.list.where((x) => x.duration > 0 && x.duration <= 600).take(1)) {
-                      PlaybackController.instance.precacheTrack(track.id);
-                    }
-                  }
-                }
               },
-              selectedColor: skin.accent,
-              backgroundColor: skin.bg1,
-              labelStyle: TextStyle(
-                color: chipTextColor,
-                fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+              backgroundColor: Colors.white.withValues(alpha: 0.12),
+              labelStyle: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
                 fontSize: 13,
               ),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-              side: BorderSide.none,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
             ),
+          ),
+          ...tabs.map((t) {
+            final isSelected = _libraryTab == t.$3;
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                avatar: Icon(
+                  t.$2,
+                  size: 15,
+                  color: isSelected
+                      ? Colors.black
+                      : (t.$3 == 2 ? skin.red : Colors.white70),
+                ),
+                label: Text(t.$1),
+                selected: isSelected,
+                onSelected: (_) {
+                  setState(() {
+                    _libraryTab = t.$3;
+                    _selectedArtist = null;
+                    _selectedGenre = null;
+                  });
+                  if (t.$3 == 6) {
+                    final currentTracks = MusicRepository.instance.tracks.value;
+                    final mixes = _generateSmartMixes(currentTracks, skin);
+                    for (final mix in mixes.values.take(2)) {
+                      for (final track in mix.list.where((x) => x.duration > 0 && x.duration <= 600).take(1)) {
+                        PlaybackController.instance.precacheTrack(track.id);
+                      }
+                    }
+                  }
+                },
+                selectedColor: skin.accent,
+                backgroundColor: Colors.white.withValues(alpha: 0.08),
+                labelStyle: TextStyle(
+                  color: isSelected ? Colors.black : Colors.white.withValues(alpha: 0.92),
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  fontSize: 13,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                side: BorderSide.none,
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLibraryHubSliver({
+    required int trackCount,
+    required int artistCount,
+    required int genreCount,
+    required int mixCount,
+    required AppSkin skin,
+  }) {
+    final offlineCount = MusicRepository.instance.offlineTracks.value.length;
+    final likedCount = MusicRepository.instance.likedTracks.value.length;
+    final playlistCount = MusicRepository.instance.playlists.value.length;
+    final queueCount = _pc.queue.length;
+
+    final entries = <({
+      String title,
+      String? subtitle,
+      IconData icon,
+      Color color,
+      int tab,
+      int? count,
+    })>[
+      (title: 'All Songs', subtitle: 'Server vault library', icon: Icons.music_note_rounded, color: const Color(0xFF7B8CFF), tab: 1, count: trackCount),
+      if (!kIsWeb && Platform.isAndroid)
+        (title: 'Folders & Phone', subtitle: 'On-device audio files', icon: Icons.folder_rounded, color: const Color(0xFF56A3FF), tab: 8, count: _phoneSongs.length),
+      (title: 'Offline Vault', subtitle: 'Downloaded to this device', icon: Icons.download_done_rounded, color: const Color(0xFF45D0C1), tab: 7, count: offlineCount),
+      (title: 'Artists', subtitle: null, icon: Icons.mic_rounded, color: const Color(0xFFA07BFF), tab: 4, count: artistCount),
+      (title: 'Genres', subtitle: null, icon: Icons.category_rounded, color: const Color(0xFF8C6EFF), tab: 5, count: genreCount),
+      (title: 'Playlists', subtitle: null, icon: Icons.queue_music_rounded, color: const Color(0xFFE07A5F), tab: 3, count: playlistCount),
+      (title: 'Liked Songs', subtitle: null, icon: Icons.favorite_rounded, color: const Color(0xFFFF6B81), tab: 2, count: likedCount),
+      (title: 'Smart Mixes', subtitle: 'Daily Mix & radio seeds', icon: Icons.auto_awesome_rounded, color: const Color(0xFF5CC8A1), tab: 6, count: mixCount),
+      (title: 'Discover Feed', subtitle: 'Moods & recommendations', icon: Icons.explore_rounded, color: const Color(0xFFE9A84C), tab: 0, count: null),
+      (title: 'Queue', subtitle: queueCount == 0 ? 'empty' : null, icon: Icons.playlist_play_rounded, color: const Color(0xFFC2D14F), tab: -2, count: queueCount > 0 ? queueCount : null),
+    ];
+
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      sliver: SliverList.builder(
+        itemCount: entries.length,
+        itemBuilder: (context, idx) {
+          final e = entries[idx];
+          return ListTile(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            leading: Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: e.color.withValues(alpha: 0.22),
+              ),
+              child: Icon(e.icon, color: e.color, size: 21),
+            ),
+            title: Text(
+              e.title,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 16.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.2,
+              ),
+            ),
+            subtitle: e.subtitle != null
+                ? Text(
+                    e.subtitle!,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.50),
+                      fontSize: 12,
+                    ),
+                  )
+                : null,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (e.count != null)
+                  Text(
+                    '${e.count}',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.55),
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                const SizedBox(width: 6),
+                Icon(Icons.chevron_right_rounded,
+                    color: Colors.white.withValues(alpha: 0.30), size: 20),
+              ],
+            ),
+            onTap: () {
+              if (e.tab == -2) {
+                _openQueueSheet();
+                return;
+              }
+              setState(() {
+                _libraryTab = e.tab;
+                _selectedArtist = null;
+                _selectedGenre = null;
+              });
+            },
           );
-        }).toList(),
+        },
       ),
     );
   }
@@ -1054,37 +1185,34 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                    padding: const EdgeInsets.fromLTRB(20, 14, 14, 8),
                     child: Row(
                       children: [
-                        Icon(Icons.library_music_rounded,
-                            color: skin.accent, size: 24),
-                        const SizedBox(width: 10),
                         Text(
-                          'Music Vault',
-                          style: TextStyle(
-                            color: skin.fg,
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: -0.4,
+                          _libraryTab == -1 ? 'Library' : 'Music',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 28,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.6,
                           ),
                         ),
                         const Spacer(),
                         IconButton(
                           icon: Icon(Icons.insights_rounded,
-                              color: skin.purple, size: 22),
+                              color: Colors.white.withValues(alpha: 0.8), size: 21),
                           tooltip: 'Listening Analytics',
                           onPressed: () => MusicStatsSheet.show(context),
                         ),
                         IconButton(
                           icon: Icon(Icons.download_rounded,
-                              color: skin.aqua, size: 22),
+                              color: Colors.white.withValues(alpha: 0.8), size: 21),
                           tooltip: 'Download Manager',
                           onPressed: () => DownloadQueueSheet.show(context),
                         ),
                         IconButton(
                           icon: Icon(Icons.refresh_rounded,
-                              color: skin.textMuted, size: 20),
+                              color: Colors.white.withValues(alpha: 0.7), size: 20),
                           tooltip: 'Refresh Library',
                           onPressed: () =>
                               MusicRepository.instance.refresh(),
@@ -1092,15 +1220,49 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                       ],
                     ),
                   ),
-                  _buildLibraryTabs(list.length, artistGroups.length,
-                      genreGroups.length, smartMixes.length, skin),
-                  const SizedBox(height: 12),
+                  if (_libraryTab != -1) ...[
+                    _buildLibraryTabs(list.length, artistGroups.length,
+                        genreGroups.length, smartMixes.length, skin),
+                    const SizedBox(height: 12),
+                  ],
                 ],
               ),
             ),
-            if (_libraryTab == 0)
+            if (_libraryTab == -1)
+              _buildLibraryHubSliver(
+                trackCount: list.length,
+                artistCount: artistGroups.length,
+                genreCount: genreGroups.length,
+                mixCount: smartMixes.length,
+                skin: skin,
+              )
+            else if (_libraryTab == 0)
               FeedHomeSliver(
-                tracks: downloaded,
+                tracks: [
+                  ...downloaded,
+                  ...MusicRepository.instance.offlineTracks.value.map(
+                    (o) => MusicTrack(
+                      id: o.id,
+                      title: o.title,
+                      artist: o.artist ?? '',
+                      album: o.album ?? '',
+                      thumbnail: o.thumbnail ?? '',
+                      filePath: o.filePath,
+                      duration: o.duration,
+                    ),
+                  ),
+                  ..._phoneSongs.take(30).map(
+                    (s) => MusicTrack(
+                      id: 'phone_${s.id}',
+                      title: s.title,
+                      artist: s.artist ?? 'Unknown Artist',
+                      album: s.album ?? '',
+                      thumbnail: 'phone_${s.id}',
+                      filePath: s.uri ?? s.data,
+                      duration: (s.duration ?? 0) / 1000.0,
+                    ),
+                  ),
+                ],
                 recommendedTracks: _recommendedTracks,
                 dailyMixTracks: _dailyMixTracks,
                 likedTracks: MusicRepository.instance.likedTracks.value,
@@ -1112,11 +1274,16 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                   }
                   final item = PlaybackItem(
                     id: t.id,
-                    url: _streamUrlFor(t.id),
+                    url: t.filePath.isNotEmpty && (t.id.startsWith('phone_') || MusicRepository.instance.isOffline(t.id))
+                        ? t.filePath
+                        : _streamUrlFor(t.id),
+                    filePath: t.filePath,
                     title: t.title,
                     artist: t.artist,
+                    artistId: t.artistId,
                     thumbnail: t.thumbnail,
                     album: t.album,
+                    albumId: t.albumId,
                   );
                   _pc.playTrackAndStartRadio(item);
                   _openNowPlaying(t);
@@ -1245,19 +1412,31 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       listenable: AppSkinManager.currentSkinNotifier,
       builder: (context, _) {
         final skin = AppSkinManager.currentSkin;
+        final activeThumb = _pc.currentItem?.thumbnail.isNotEmpty == true
+            ? _pc.currentItem!.thumbnail
+            : _currentThumbnail;
+        final activeId = _pc.currentItem?.id.isNotEmpty == true
+            ? _pc.currentItem!.id
+            : _currentTrackId;
         return Scaffold(
-          backgroundColor: skin.bg0,
-          body: Stack(
+          backgroundColor: skin.isOled ? Colors.black : const Color(0xFF0E1115),
+          body: MusicAmbientBackdrop(
+            thumbnailUrl: activeThumb,
+            trackId: activeId,
+            filePath: _pc.currentItem?.filePath,
+            child: Stack(
             children: [
               // Main Swipeable Views: 0 = Library, 1 = Equalizer & Tone/Reverb, 2 = 1:1 Poweramp Search
-              PageView(
-                controller: _pageController,
-                onPageChanged: (idx) {
-                  if (_bottomNavIndex != idx) {
-                    setState(() => _bottomNavIndex = idx);
-                  }
-                },
-                children: [
+              ExcludeFocus(
+                excluding: _detailStack.isNotEmpty,
+                child: PageView(
+                  controller: _pageController,
+                  onPageChanged: (idx) {
+                    if (_bottomNavIndex != idx) {
+                      setState(() => _bottomNavIndex = idx);
+                    }
+                  },
+                  children: [
                   // Page 0: Library / Vault
                   _buildLibrary(skin),
 
@@ -1346,6 +1525,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                     ),
                   ),
                 ],
+                ),
               ),
 
               // Persistent Artist / Album Detail Pages (keeps Mini Player & Bottom Nav alive!)
@@ -1360,7 +1540,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                         opacity: anim,
                         child: SlideTransition(
                           position: Tween<Offset>(
-                            begin: const Offset(0, 0.04),
+                            begin: const Offset(0.08, 0),
                             end: Offset.zero,
                           ).animate(anim),
                           child: child,
@@ -1415,6 +1595,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                 ),
               ),
             ],
+            ),
           ),
         );
       },
@@ -1457,6 +1638,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
           }
         },
         onOpenAlbum: (album) {
+          MusicNavigation.dismissKeyboard();
           setState(() {
             _detailStack.add(_MusicDetailRoute.album(
               albumId: album.id,
@@ -1468,6 +1650,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
           });
         },
         onOpenArtist: (artist) {
+          MusicNavigation.dismissKeyboard();
           setState(() {
             _detailStack.add(_MusicDetailRoute.artist(
               artistId: artist.id,
@@ -1498,6 +1681,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
         }
       },
       onOpenArtist: (artistId, artistName) {
+        MusicNavigation.dismissKeyboard();
         setState(() {
           _detailStack.add(_MusicDetailRoute.artist(
             artistId: artistId,

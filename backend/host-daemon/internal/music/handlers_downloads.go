@@ -10,7 +10,6 @@ import (
 )
 
 func HandleGetDownloadQueue(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -68,7 +67,6 @@ func HandleGetDownloadQueue(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleEnqueueDownload(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -116,7 +114,6 @@ func HandleEnqueueDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleUpdateDownload(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -170,7 +167,6 @@ func HandleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleCancelDownload(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -192,7 +188,6 @@ func HandleCancelDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleClearCompletedDownloads(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {

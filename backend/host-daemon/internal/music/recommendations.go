@@ -373,9 +373,6 @@ func GetPersonalizedSeed(ctx context.Context) string {
 
 // HandleRecommendations handles GET /api/v1/music/recommendations and GET /api/v1/music/smart/recommendations
 func HandleRecommendations(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {

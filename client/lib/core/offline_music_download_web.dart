@@ -7,6 +7,7 @@ Future<String> downloadToDevice(
   String url,
   String trackId, {
   void Function(int received, int total)? onProgress,
+  Map<String, String>? headers,
 }) async {
   final a = web.HTMLAnchorElement()
     ..href = url

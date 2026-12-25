@@ -4,17 +4,20 @@ import '../../../../../theme/app_skin_registry.dart';
 import '../poweramp_equalizer_modal.dart';
 import 'home_widget_customizer_sheet.dart';
 import 'lossless_sources_modal.dart';
+import 'poweramp_motion.dart';
 
 /// 1:1 Poweramp Settings screen matching Screenshot 4.
 class PowerampSettingsSheet extends StatelessWidget {
   const PowerampSettingsSheet({super.key});
 
   static void show(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => const PowerampSettingsSheet(),
+    Navigator.of(context).push(
+      MusicMotionRoutes.slideFromRightRoute(
+        const Material(
+          color: Colors.transparent,
+          child: PowerampSettingsSheet(),
+        ),
+      ),
     );
   }
 

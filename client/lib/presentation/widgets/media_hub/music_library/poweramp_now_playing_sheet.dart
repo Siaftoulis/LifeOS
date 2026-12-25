@@ -17,6 +17,7 @@ import 'lyrics_sync_viewer.dart';
 import 'poweramp_equalizer_modal.dart';
 import 'now_playing/now_playing_spectrogram.dart';
 import 'music_formatters.dart';
+import 'components/music_ambient_backdrop.dart';
 import 'components/music_cover_art.dart';
 import 'components/poweramp_motion.dart';
 
@@ -122,41 +123,45 @@ class PowerampNowPlayingSheet extends StatefulWidget {
     ValueChanged<PlaybackRepeat>? onRepeatChanged,
     ValueChanged<bool>? onShuffleChanged,
   }) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width >= 820 ? 1040 : double.infinity),
-      backgroundColor: Colors.transparent,
-      builder: (_) => PowerampNowPlayingSheet(
-        player: player,
-        title: title,
-        artist: artist,
-        album: album,
-        trackId: trackId,
-        streamUrl: streamUrl,
-        thumbnailUrl: thumbnailUrl,
-        onNext: onNext,
-        onPrev: onPrev,
-        onDownload: onDownload,
-        onDelete: onDelete,
-        onOpenQueue: onOpenQueue,
-        isDownloaded: isDownloaded,
-        onDownloadOffline: onDownloadOffline,
-        onDownloadTrack: onDownloadTrack,
-        onDownloadOfflineTrack: onDownloadOfflineTrack,
-        onDeleteTrack: onDeleteTrack,
-        isOfflineLocal: isOfflineLocal,
-        queue: queue,
-        currentIndex: currentIndex,
-        onPlayIndex: onPlayIndex,
-        onReorder: onReorder,
-        onRemove: onRemove,
-        onClearQueue: onClearQueue,
-        repeat: repeat,
-        shuffle: shuffle,
-        onRepeatChanged: onRepeatChanged,
-        onShuffleChanged: onShuffleChanged,
+    final maxW = MediaQuery.of(context).size.width >= 820 ? 1040.0 : double.infinity;
+    Navigator.of(context).push(
+      MusicMotionRoutes.nowPlayingRoute(
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxW),
+          child: Material(
+            color: Colors.transparent,
+            child: PowerampNowPlayingSheet(
+              player: player,
+              title: title,
+              artist: artist,
+              album: album,
+              trackId: trackId,
+              streamUrl: streamUrl,
+              thumbnailUrl: thumbnailUrl,
+              onNext: onNext,
+              onPrev: onPrev,
+              onDownload: onDownload,
+              onDelete: onDelete,
+              onOpenQueue: onOpenQueue,
+              isDownloaded: isDownloaded,
+              onDownloadOffline: onDownloadOffline,
+              onDownloadTrack: onDownloadTrack,
+              onDownloadOfflineTrack: onDownloadOfflineTrack,
+              onDeleteTrack: onDeleteTrack,
+              isOfflineLocal: isOfflineLocal,
+              queue: queue,
+              currentIndex: currentIndex,
+              onPlayIndex: onPlayIndex,
+              onReorder: onReorder,
+              onRemove: onRemove,
+              onClearQueue: onClearQueue,
+              repeat: repeat,
+              shuffle: shuffle,
+              onRepeatChanged: onRepeatChanged,
+              onShuffleChanged: onShuffleChanged,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -186,6 +191,28 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   final List<double> _capVelocities = List.filled(32, 0.0);
   int _lastTickMicros = 0;
   final Stopwatch _visualizerStopwatch = Stopwatch();
+
+  late final PageController _coverPageController;
+  int _lastSyncedQueueIndex = -1;
+  bool _isSyncingCoverPage = false;
+  double _dragOffsetY = 0.0;
+  bool _isDraggingDismiss = false;
+
+  List<PlaybackItem> get _effectiveQueue {
+    final pcQueue = PlaybackController.instance.queue;
+    if (PlaybackController.instance.isAvailable && pcQueue.isNotEmpty) {
+      return pcQueue;
+    }
+    return widget.queue ?? const [];
+  }
+
+  int get _effectiveQueueIndex {
+    if (PlaybackController.instance.isAvailable &&
+        PlaybackController.instance.queue.isNotEmpty) {
+      return PlaybackController.instance.currentIndex;
+    }
+    return widget.currentIndex;
+  }
 
   PlaybackItem? get _activeItem => PlaybackController.instance.currentItem;
   String get _activeTitle =>
@@ -234,6 +261,12 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   void initState() {
     super.initState();
     _focusNode = FocusNode();
+    final initialIdx = _effectiveQueueIndex >= 0 ? _effectiveQueueIndex : 0;
+    _lastSyncedQueueIndex = initialIdx;
+    _coverPageController = PageController(
+      initialPage: initialIdx,
+      viewportFraction: 0.90,
+    );
     _isShuffle = PlaybackController.instance.isAvailable
         ? PlaybackController.instance.shuffle
         : widget.shuffle;
@@ -270,6 +303,24 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       if (_visualizerAnim.isAnimating) _visualizerAnim.stop();
       _visualizerStopwatch.stop();
     }
+    final idx = _effectiveQueueIndex;
+    final qLen = _effectiveQueue.length;
+    if (idx >= 0 && idx < qLen && idx != _lastSyncedQueueIndex) {
+      _lastSyncedQueueIndex = idx;
+      if (_coverPageController.hasClients) {
+        final curPage = (_coverPageController.page ?? _coverPageController.initialPage.toDouble()).round();
+        if (curPage != idx) {
+          _isSyncingCoverPage = true;
+          _coverPageController
+              .animateToPage(
+                idx,
+                duration: const Duration(milliseconds: 340),
+                curve: Curves.easeOutCubic,
+              )
+              .whenComplete(() => _isSyncingCoverPage = false);
+        }
+      }
+    }
     setState(() {
       _isShuffle = PlaybackController.instance.shuffle;
       _repeat = PlaybackController.instance.repeat;
@@ -302,6 +353,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   @override
   void dispose() {
     _focusNode.dispose();
+    _coverPageController.dispose();
     PlaybackController.instance.removeListener(_onPlaybackChanged);
     MusicRepository.instance.tracks.removeListener(_onTracksChanged);
     _playerStateSub?.cancel();
@@ -570,35 +622,72 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     );
   }
 
+  void _handleDismissDragStart(DragStartDetails _) {
+    setState(() => _isDraggingDismiss = true);
+  }
+
+  void _handleDismissDragUpdate(DragUpdateDetails details) {
+    final next = (_dragOffsetY + details.delta.dy).clamp(0.0, 340.0);
+    setState(() => _dragOffsetY = next);
+  }
+
+  void _handleDismissDragEnd(DragEndDetails details) {
+    final vel = details.primaryVelocity ?? 0.0;
+    if (vel > 280 || _dragOffsetY > 120) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() {
+      _isDraggingDismiss = false;
+      _dragOffsetY = 0.0;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
     final size = MediaQuery.of(context).size;
     final isDesktop = size.width >= 820;
+    final dragFrac = (_dragOffsetY / 340.0).clamp(0.0, 1.0);
+    final dragScale = 1.0 - (dragFrac * 0.14);
+    final cornerRadius = 28.0 + (dragFrac * 14.0);
 
     return Focus(
       focusNode: _focusNode,
       autofocus: true,
       onKeyEvent: _handleKeyEvent,
-      child: Container(
+      child: AnimatedContainer(
+        duration: _isDraggingDismiss ? Duration.zero : const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        transformAlignment: Alignment.topCenter,
+        transform: Matrix4.translationValues(0, _dragOffsetY, 0)..scaleByDouble(dragScale, dragScale, 1.0, 1.0),
         width: double.infinity,
-        height: size.height * (isDesktop ? 0.95 : 0.94),
+        height: size.height * (isDesktop ? 0.95 : 0.96),
         decoration: BoxDecoration(
-          color: skin.bg0,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          color: skin.isOled ? Colors.black : const Color(0xFF0E1115),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(cornerRadius),
+            bottom: Radius.circular(dragFrac * 24.0),
+          ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: skin.isOled ? 0.95 : 0.75),
-              blurRadius: 50,
-              spreadRadius: 8,
-              offset: const Offset(0, -10),
+              color: Colors.black.withValues(alpha: (skin.isOled ? 0.9 : 0.72) * (1.0 - dragFrac * 0.5)),
+              blurRadius: 48,
+              spreadRadius: 6,
+              offset: const Offset(0, -8),
             ),
           ],
         ),
         child: ClipRRect(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          child: Container(
-            color: skin.bg0,
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(cornerRadius),
+            bottom: Radius.circular(dragFrac * 24.0),
+          ),
+          child: MusicAmbientBackdrop(
+            thumbnailUrl: _activeThumbnail,
+            trackId: _activeTrackId,
+            filePath: _activeItem?.filePath ?? MusicRepository.instance.offlineFilePath(_activeTrackId),
+            sigma: 52,
             child: SafeArea(
               top: false,
               child: Stack(
@@ -809,6 +898,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                               final artistId = _activeItem?.artistId;
                               final thumb = _activeThumbnail;
                               if (artistName.trim().isEmpty && (artistId == null || artistId.isEmpty)) return;
+                              MusicNavigation.dismissKeyboard();
                               Navigator.pop(context);
                               MusicNavigation.openArtist(
                                 context,
@@ -1342,23 +1432,24 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       child: Column(
         children: [
           const SizedBox(height: 8),
-          // Drag Handle with Fling Down Dismiss
+          // Drag Handle with live 1:1 drag-to-dismiss
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onVerticalDragEnd: (details) {
-              if (details.primaryVelocity != null &&
-                  details.primaryVelocity! > 150) {
-                Navigator.pop(context);
-              }
-            },
+            onVerticalDragStart: _handleDismissDragStart,
+            onVerticalDragUpdate: _handleDismissDragUpdate,
+            onVerticalDragEnd: _handleDismissDragEnd,
+            onVerticalDragCancel: () => setState(() {
+              _isDraggingDismiss = false;
+              _dragOffsetY = 0.0;
+            }),
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 48),
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 48),
               child: Center(
                 child: Container(
                   width: 44,
                   height: 4.5,
                   decoration: BoxDecoration(
-                    color: skin.textMuted.withValues(alpha: 0.35),
+                    color: Colors.white.withValues(alpha: 0.32),
                     borderRadius: BorderRadius.circular(3),
                   ),
                 ),
@@ -1374,17 +1465,17 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 IconButton(
-                  icon: Icon(Icons.keyboard_arrow_down_rounded,
-                      color: skin.fg, size: 28),
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded,
+                      color: Colors.white, size: 28),
                   onPressed: () => Navigator.pop(context),
                   tooltip: 'Dismiss',
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                   decoration: BoxDecoration(
-                    color: skin.bg1,
+                    color: Colors.white.withValues(alpha: 0.10),
                     borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: skin.bg2),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1398,13 +1489,13 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        'POWERAMP DSP',
+                      const Text(
+                        'LIFEOS AUDIO',
                         style: TextStyle(
-                          color: skin.fg,
+                          color: Colors.white,
                           fontSize: 10.5,
                           fontWeight: FontWeight.w700,
-                          letterSpacing: 0.6,
+                          letterSpacing: 0.7,
                         ),
                       ),
                     ],
@@ -1459,7 +1550,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                       ),
                     IconButton(
                       icon: Icon(Icons.info_outline_rounded,
-                          color: skin.textMuted, size: 22),
+                          color: Colors.white.withValues(alpha: 0.75), size: 22),
                       tooltip: 'Audio Specs',
                       onPressed: _openMetadataModal,
                     ),
@@ -1474,15 +1565,12 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
           // Center Hero Area (Adaptive, zero overflow, scales dynamically)
           Expanded(
             child: Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 2),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final maxSide = math.min(constraints.maxWidth, constraints.maxHeight);
-                    final clampedSide = maxSide.clamp(130.0, 275.0);
-                    return _buildHeroCard(cardSize: clampedSide, skin: skin);
-                  },
-                ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxSide = math.min(constraints.maxWidth - 20, constraints.maxHeight);
+                  final clampedSide = maxSide.clamp(150.0, 320.0);
+                  return _buildHeroCard(cardSize: clampedSide, skin: skin);
+                },
               ),
             ),
           ),
@@ -1513,6 +1601,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   Widget _buildHeroCard({required double cardSize, required AppSkin skin}) {
+    final isArtworkMode = _cardMode == NowPlayingCardMode.artwork;
     final isLyricsMode = _cardMode == NowPlayingCardMode.lyrics;
 
     return LayoutBuilder(
@@ -1527,27 +1616,31 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             }
           },
           onLongPress: isLyricsMode ? null : _openMetadataModal,
-          onVerticalDragEnd: (details) {
-            if (details.primaryVelocity != null && details.primaryVelocity! > 200) {
-              Navigator.of(context).pop();
-            }
-          },
-          onHorizontalDragEnd: (details) {
-            if (details.primaryVelocity != null) {
-              if (details.primaryVelocity! < -200) {
-                _handleNext();
-                _showFeedback('Next Track', Icons.skip_next_rounded);
-              } else if (details.primaryVelocity! > 200) {
-                _handlePrev();
-                _showFeedback('Previous Track', Icons.skip_previous_rounded);
-              }
-            }
-          },
+          onVerticalDragStart: _handleDismissDragStart,
+          onVerticalDragUpdate: _handleDismissDragUpdate,
+          onVerticalDragEnd: _handleDismissDragEnd,
+          onVerticalDragCancel: () => setState(() {
+            _isDraggingDismiss = false;
+            _dragOffsetY = 0.0;
+          }),
+          onHorizontalDragEnd: isArtworkMode
+              ? null
+              : (details) {
+                  if (details.primaryVelocity != null) {
+                    if (details.primaryVelocity! < -200) {
+                      _handleNext();
+                      _showFeedback('Next Track', Icons.skip_next_rounded);
+                    } else if (details.primaryVelocity! > 200) {
+                      _handlePrev();
+                      _showFeedback('Previous Track', Icons.skip_previous_rounded);
+                    }
+                  }
+                },
           child: Stack(
             alignment: Alignment.center,
             children: [
               AnimatedSwitcher(
-                duration: const Duration(milliseconds: 350),
+                duration: const Duration(milliseconds: 300),
                 transitionBuilder: (child, anim) => FadeTransition(
                   opacity: anim,
                   child: ScaleTransition(
@@ -1600,23 +1693,79 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   Widget _buildCenterCardContent(double cardSize, AppSkin skin) {
     switch (_cardMode) {
       case NowPlayingCardMode.artwork:
-        return AnimatedSwitcher(
-          duration: const Duration(milliseconds: 300),
-          child: SizedBox(
-            key: ValueKey('artwork_${_activeTrackId}_$_activeThumbnail'),
+        final queue = _effectiveQueue;
+        if (queue.length <= 1) {
+          return SizedBox(
+            key: ValueKey('artwork_single_${_activeTrackId}_$_activeThumbnail'),
             width: cardSize,
             height: cardSize,
-            child: AspectRatio(
-              aspectRatio: 1.0,
-              child: MusicCoverArt(
-                url: _activeThumbnail,
-                trackId: _activeTrackId,
-                filePath: _activeItem?.filePath ?? MusicRepository.instance.offlineFilePath(_activeTrackId),
-                size: cardSize,
-                borderRadius: 22,
-                fallback: _buildFallbackArt(skin),
-              ),
+            child: MusicCoverArt(
+              url: _activeThumbnail,
+              trackId: _activeTrackId,
+              filePath: _activeItem?.filePath ?? MusicRepository.instance.offlineFilePath(_activeTrackId),
+              size: cardSize,
+              borderRadius: 22,
+              fallback: _buildFallbackArt(skin),
             ),
+          );
+        }
+
+        // Real 1:1 scroll-linked horizontal cover carousel with scale & opacity depth.
+        return SizedBox(
+          key: const ValueKey('artwork_carousel'),
+          width: double.infinity,
+          height: cardSize + 8,
+          child: PageView.builder(
+            controller: _coverPageController,
+            physics: const BouncingScrollPhysics(parent: PageScrollPhysics()),
+            itemCount: queue.length,
+            onPageChanged: (idx) {
+              if (_isSyncingCoverPage || idx == _effectiveQueueIndex) return;
+              _lastSyncedQueueIndex = idx;
+              if (widget.onPlayIndex != null) {
+                widget.onPlayIndex!(idx);
+              } else {
+                PlaybackController.instance.playIndex(idx);
+              }
+            },
+            itemBuilder: (context, idx) {
+              final item = queue[idx];
+              return AnimatedBuilder(
+                animation: _coverPageController,
+                builder: (context, child) {
+                  double page = _coverPageController.initialPage.toDouble();
+                  if (_coverPageController.position.haveDimensions) {
+                    page = _coverPageController.page ?? page;
+                  }
+                  final dist = (idx - page).abs().clamp(0.0, 1.0);
+                  final scale = 1.0 - (dist * 0.12);
+                  final opacity = 1.0 - (dist * 0.45);
+                  return Center(
+                    child: Opacity(
+                      opacity: opacity,
+                      child: Transform.scale(
+                        scale: scale,
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
+                child: SizedBox(
+                  width: cardSize,
+                  height: cardSize,
+                  child: MusicCoverArt(
+                    url: item.thumbnail,
+                    trackId: item.id,
+                    filePath: item.filePath.isNotEmpty
+                        ? item.filePath
+                        : MusicRepository.instance.offlineFilePath(item.id),
+                    size: cardSize,
+                    borderRadius: 22,
+                    fallback: _buildFallbackArt(skin),
+                  ),
+                ),
+              );
+            },
           ),
         );
 
@@ -2103,6 +2252,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                       final artistId = _activeItem?.artistId;
                       final thumb = _activeThumbnail;
                       if (artistName.trim().isEmpty && (artistId == null || artistId.isEmpty)) return;
+                      MusicNavigation.dismissKeyboard();
                       Navigator.pop(context);
                       MusicNavigation.openArtist(
                         context,

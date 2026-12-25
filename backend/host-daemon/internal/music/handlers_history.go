@@ -9,7 +9,6 @@ import (
 )
 
 func HandleRecordHistory(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -63,7 +62,6 @@ func HandleRecordHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleGetHistory(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -125,7 +123,6 @@ func HandleGetHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleGetStats(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {

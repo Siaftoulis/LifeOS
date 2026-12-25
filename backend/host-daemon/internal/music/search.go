@@ -88,9 +88,6 @@ func extractThumbnail(rawThumbs []json.RawMessage, id string) string {
 // HandleSearch runs `yt-dlp ytsearchN:<query>` (flat, no download) and returns
 // the song-sized results. Supports both GET ?q= and POST {"query": "..."}.
 func HandleSearch(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {

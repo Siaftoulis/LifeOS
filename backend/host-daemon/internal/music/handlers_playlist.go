@@ -10,7 +10,6 @@ import (
 )
 
 func HandleGetPlaylists(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -69,7 +68,6 @@ func HandleGetPlaylists(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -107,7 +105,6 @@ func HandleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleGetPlaylist(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -142,7 +139,6 @@ func HandleGetPlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleUpdatePlaylist(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -187,7 +183,6 @@ func HandleUpdatePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -210,7 +205,6 @@ func HandleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleGetPlaylistTracks(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -306,7 +300,6 @@ func HandleGetPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleAddPlaylistTrack(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -364,7 +357,6 @@ func HandleAddPlaylistTrack(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleRemovePlaylistTrack(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -395,7 +387,6 @@ func HandleRemovePlaylistTrack(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleReorderPlaylistTracks(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {

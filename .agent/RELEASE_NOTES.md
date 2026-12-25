@@ -1,3 +1,27 @@
+## LifeOS v2.2.2 (Build #98)
+
+### Security
+* **Music API Auth & Short-Lived HMAC Stream Signing**: Removed `/api/v1/music/stream/`, `/api/v1/music/ytstream/`, `/api/v1/music/resolve`, `/api/v1/music/lyrics`, and `/api/v1/music/search` from the anonymous public allowlist in `main.go`. `resolve`, `search`, and `lyrics` now always require a valid JWT session; `stream/` and `ytstream/` accept either a valid JWT session (Bearer header or `HttpOnly` cookie) or a track-scoped HMAC-SHA256 signature (max 6h TTL).
+* **Input Validation, Rate Limiting, & IP Privacy**: Added `backend/host-daemon/internal/music/security.go` with strict media ID validation, cache path containment (`safeCacheFilePath`), HTTPS `googlevideo.com`-only redirect allowlisting, loopback-only proxy header trust for client IPs, and per-IP token-bucket rate limiting (`429` + `Retry-After: 2`). Removed `direct_url` from `/api/v1/music/resolve` responses to prevent leaking the server IP, escaped `videoID` in `stream_cache.go`, and guarded cache file deletion in `router.go`.
+* **Wildcard CORS Removal**: Removed hardcoded `Access-Control-Allow-Origin: *`, `-Methods`, and `-Headers` overrides across `internal/music/` so `main.go`'s strict origin-allowlist `withCORS` middleware is enforced consistently across every music endpoint.
+* **Strictly Scoped Client Bearer Headers**: Added `PlaybackEngine.headersForUrl` (`playback_engine_io.dart`) and updated offline downloads (`music_repository.dart`, `offline_music_download_*.dart`) so `Authorization: Bearer` headers are sent exclusively to the configured daemon's `/api/` routes and never leaked to external hosts such as `googlevideo.com` or `youtube.com`.
+
+### Features & Improvements
+* **Split-per-ABI Android APKs**: Switched `release.yml` to `flutter build apk --release --split-per-abi --no-pub` (`app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`, `app-x86_64-release.apk`), exposed `getDeviceAbi` and `getInstalledApkPath` in `MainActivity.kt`, and added per-ABI selection in both `internal/system/updates.go` and `OtaUpdateService`.
+* **Self-Hosted Binary Delta Updater (`LDP1`)**: Added streaming Go delta engine and CLI (`backend/host-daemon/internal/delta/ldp.go`, `cmd/lifeos-delta`), daemon caching endpoints (`?asset=delta-manifest`, `?asset=delta&file=...`), pure-Dart streaming applier (`delta_patcher.dart`), and CI `delta-manifest.json` generation in `release.yml`. Devices verify base, patch, and reconstructed target SHA-256 checksums locally and fall back automatically to the full split APK on any mismatch or error.
+* **Ambient Library Hub & Mini-Player Polish**: Added `MusicAmbientBackdrop` (soft blurred active artwork crossfade behind Library, EQ, Search, and Dock), redesigned the default Music landing view into a clean vertical `Library` category hub with colored circular icon badges, live counts, and `<- Library` breadcrumb navigation, made `PowerampBottomNavBar` translucent, and replaced the clipping mini-player slider with a clean inset progress bar supporting tap/drag seek.
+* **Fluid Motion Upgrades**: Added `MusicMotionRoutes` (`nowPlayingRoute` rise+scale and `slideFromRightRoute`), live 1:1 vertical drag-to-dismiss with scale and dynamic corner rounding in `PowerampNowPlayingSheet`, a real scroll-linked `PageView.builder` cover carousel with scale/opacity depth synced to queue navigation, and right-edge slide transitions for Settings and Artist/Album detail overlays.
+* **YouTube Music Home Feed**: Upgraded `FeedHomeSliver` with Mood/Activity chips, a 3x3 Speed Dial artwork grid, swipeable 4-row Quick Picks columns, Listen Again carousel, artwork-tinted Mixed For You cards (hiding empty mixes), Artist Radio spotlight, Forgotten Favorites, merged local/offline/phone track sources, and live per-mood YouTube Music discovery via `searchRich`.
+
+### Bug Fixes
+* **Keyboard Popup on Artist Navigation**: Added `MusicNavigation.dismissKeyboard()` before popping `PowerampNowPlayingSheet` (desktop and mobile) and in all artist/album navigation callbacks, and wrapped the dashboard `PageView` in `ExcludeFocus(excluding: _detailStack.isNotEmpty)` so hidden search fields no longer reclaim focus and pop up the keyboard over Artist/Album pages.
+* **Duplicate Tab Icons**: Removed redundant emojis from Library tab chips (`Vault`, `Offline`, `Phone`).
+
+### Tests
+* Added `security_test.go`, `playback_engine_headers_test.dart`, `ldp_test.go`, `delta_patcher_test.dart` (cross-language Go diff to Dart apply), and split-ABI/delta tests in `updates_test.go` and `ota_update_service_test.dart`. Updated `ytstream_local_test.go` for signed stream URLs.
+
+---
+
 ## LifeOS v2.2.1 (Build #97)
 
 ### Improvements

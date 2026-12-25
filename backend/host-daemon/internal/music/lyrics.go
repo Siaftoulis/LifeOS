@@ -41,9 +41,6 @@ func parseLRC(lrc string) []LyricLine {
 // HandleGetLyrics fetches synced lyrics from LRCLIB (free, no key) for the
 // given title/artist and returns timed lines.
 func HandleGetLyrics(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {

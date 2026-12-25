@@ -53,12 +53,15 @@ type ReleaseInfo struct {
 	MinCompatibleFrom    string    `json:"min_compatible_from,omitempty"`
 	ReversibleMigrations bool      `json:"reversible_migrations"`
 	Breaking             bool      `json:"breaking"`
-	ApkURL               string    `json:"apk_url,omitempty"`
-	ZipURL               string    `json:"zip_url,omitempty"`
-	SHA256Apk            string    `json:"sha256_apk,omitempty"`
-	SHA256Zip            string    `json:"sha256_zip,omitempty"`
-	CachedApk            bool      `json:"cached_apk"`
-	CachedZip            bool      `json:"cached_zip"`
+	ApkURL               string            `json:"apk_url,omitempty"`
+	AbiApkURLs           map[string]string `json:"abi_apk_urls,omitempty"`
+	DeltaManifestURL     string            `json:"delta_manifest_url,omitempty"`
+	DeltaPatchURLs       map[string]string `json:"delta_patch_urls,omitempty"`
+	ZipURL               string            `json:"zip_url,omitempty"`
+	SHA256Apk            string            `json:"sha256_apk,omitempty"`
+	SHA256Zip            string            `json:"sha256_zip,omitempty"`
+	CachedApk            bool              `json:"cached_apk"`
+	CachedZip            bool              `json:"cached_zip"`
 }
 
 var (
@@ -159,16 +162,67 @@ func enrichFromLedgerWith(rel *ReleaseInfo, ledger version.Ledger) {
 	}
 }
 
+var validDeltaFilenameRe = regexp.MustCompile(`^lifeos-patch-[A-Za-z0-9._+-]+-to-[A-Za-z0-9._+-]+-(arm64-v8a|armeabi-v7a|x86_64)\.ldp$`)
+
+// NormalizeAbi maps raw ABI strings to supported Flutter Android split-per-abi names.
+func NormalizeAbi(abi string) string {
+	switch strings.ToLower(strings.TrimSpace(abi)) {
+	case "arm64-v8a", "arm64", "aarch64":
+		return "arm64-v8a"
+	case "armeabi-v7a", "armeabi", "arm32", "armv7":
+		return "armeabi-v7a"
+	case "x86_64", "amd64", "x64":
+		return "x86_64"
+	default:
+		return ""
+	}
+}
+
+func safeDeltaFilename(name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || filepath.Base(trimmed) != trimmed || !validDeltaFilenameRe.MatchString(trimmed) {
+		return "", fmt.Errorf("invalid delta patch filename %q", name)
+	}
+	return trimmed, nil
+}
+
 func releaseFromGitHub(ghResp GitHubReleaseResponse) *ReleaseInfo {
-	var apkURL, zipURL string
+	var apkURL, zipURL, deltaManifestURL string
+	abiApkURLs := make(map[string]string)
+	deltaPatchURLs := make(map[string]string)
+
 	for _, asset := range ghResp.Assets {
 		name := strings.ToLower(asset.Name)
-		if strings.HasSuffix(name, ".apk") {
-			if apkURL == "" || name == "app-release.apk" || strings.Contains(name, "universal") {
+		switch {
+		case strings.HasSuffix(name, ".apk"):
+			switch {
+			case strings.Contains(name, "arm64-v8a"):
+				abiApkURLs["arm64-v8a"] = asset.BrowserDownloadURL
+			case strings.Contains(name, "armeabi-v7a") || strings.Contains(name, "arm32"):
+				abiApkURLs["armeabi-v7a"] = asset.BrowserDownloadURL
+			case strings.Contains(name, "x86_64"):
+				abiApkURLs["x86_64"] = asset.BrowserDownloadURL
+			}
+			if name == "app-release.apk" || strings.Contains(name, "universal") {
+				apkURL = asset.BrowserDownloadURL
+			} else if apkURL == "" {
 				apkURL = asset.BrowserDownloadURL
 			}
-		} else if strings.HasSuffix(name, ".zip") {
+		case strings.HasSuffix(name, ".zip"):
 			zipURL = asset.BrowserDownloadURL
+		case name == "delta-manifest.json":
+			deltaManifestURL = asset.BrowserDownloadURL
+		case strings.HasSuffix(name, ".ldp"):
+			if safeName, err := safeDeltaFilename(asset.Name); err == nil {
+				deltaPatchURLs[safeName] = asset.BrowserDownloadURL
+			}
+		}
+	}
+
+	// Prefer arm64-v8a for legacy callers when no universal APK is published.
+	if apkURL == "" || (!strings.Contains(strings.ToLower(apkURL), "universal") && !strings.HasSuffix(strings.ToLower(apkURL), "/app-release.apk")) {
+		if arm64, ok := abiApkURLs["arm64-v8a"]; ok {
+			apkURL = arm64
 		}
 	}
 
@@ -183,15 +237,22 @@ func releaseFromGitHub(ghResp GitHubReleaseResponse) *ReleaseInfo {
 	}
 
 	rel := &ReleaseInfo{
-		TagName:     ghResp.TagName,
-		Title:       title,
-		Body:        ghResp.Body,
-		PublishedAt: pubTime,
-		BuildNumber: extractBuildNumber(ghResp.TagName, title, ghResp.Body),
-		Channel:     "stable",
-		CommitSHA:   ghResp.TargetSHA,
-		ApkURL:      apkURL,
-		ZipURL:      zipURL,
+		TagName:          ghResp.TagName,
+		Title:            title,
+		Body:             ghResp.Body,
+		PublishedAt:      pubTime,
+		BuildNumber:      extractBuildNumber(ghResp.TagName, title, ghResp.Body),
+		Channel:          "stable",
+		CommitSHA:        ghResp.TargetSHA,
+		ApkURL:           apkURL,
+		DeltaManifestURL: deltaManifestURL,
+		ZipURL:           zipURL,
+	}
+	if len(abiApkURLs) > 0 {
+		rel.AbiApkURLs = abiApkURLs
+	}
+	if len(deltaPatchURLs) > 0 {
+		rel.DeltaPatchURLs = deltaPatchURLs
 	}
 	enrichFromLedger(rel)
 	updateCacheFlags(rel)
@@ -476,3 +537,123 @@ func DownloadAndCacheAsset(rel *ReleaseInfo, assetType string) (string, error) {
 	log.Printf("[Updates] Successfully cached %s at %s", assetType, targetPath)
 	return targetPath, nil
 }
+
+// DownloadAndCacheAbiApk downloads and caches the split APK for the requested ABI,
+// falling back to the release's default ApkURL if no ABI-specific APK exists.
+func DownloadAndCacheAbiApk(rel *ReleaseInfo, abi string) (string, error) {
+	if rel == nil {
+		return "", fmt.Errorf("release info is nil")
+	}
+	normABI := NormalizeAbi(abi)
+	if normABI == "" {
+		return DownloadAndCacheAsset(rel, "apk")
+	}
+	abiURL, ok := rel.AbiApkURLs[normABI]
+	if !ok || abiURL == "" {
+		return DownloadAndCacheAsset(rel, "apk")
+	}
+	safeTag, err := safeAssetTag(rel.TagName)
+	if err != nil {
+		return "", err
+	}
+	targetPath := filepath.Join(updatesDataDir, fmt.Sprintf("lifeos-%s-%s.apk", safeTag, normABI))
+	return downloadFileToCache(abiURL, targetPath, 1000000, "")
+}
+
+// DownloadAndCacheDeltaManifest downloads and caches delta-manifest.json for rel.
+func DownloadAndCacheDeltaManifest(rel *ReleaseInfo) (string, error) {
+	if rel == nil {
+		return "", fmt.Errorf("release info is nil")
+	}
+	if rel.DeltaManifestURL == "" {
+		return "", fmt.Errorf("delta manifest not found for release %s", rel.TagName)
+	}
+	safeTag, err := safeAssetTag(rel.TagName)
+	if err != nil {
+		return "", err
+	}
+	targetPath := filepath.Join(updatesDataDir, fmt.Sprintf("delta-manifest-%s.json", safeTag))
+	return downloadFileToCache(rel.DeltaManifestURL, targetPath, 16, "")
+}
+
+// DownloadAndCacheDeltaFile downloads and caches a validated .ldp delta patch for rel.
+func DownloadAndCacheDeltaFile(rel *ReleaseInfo, filename string) (string, error) {
+	if rel == nil {
+		return "", fmt.Errorf("release info is nil")
+	}
+	safeName, err := safeDeltaFilename(filename)
+	if err != nil {
+		return "", err
+	}
+	patchURL, ok := rel.DeltaPatchURLs[safeName]
+	if !ok || patchURL == "" {
+		return "", fmt.Errorf("delta patch %q not found on release %s", safeName, rel.TagName)
+	}
+	targetPath := filepath.Join(updatesDataDir, safeName)
+	return downloadFileToCache(patchURL, targetPath, 88, "")
+}
+
+func downloadFileToCache(downloadURL, targetPath string, minSize int64, expectedSHA string) (string, error) {
+	downloadMutex.Lock()
+	defer downloadMutex.Unlock()
+
+	if err := os.MkdirAll(updatesDataDir, 0755); err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(targetPath); err == nil && info.Size() >= minSize {
+		if expectedSHA == "" || version.VerifyFileSHA256(targetPath, expectedSHA) == nil {
+			return targetPath, nil
+		}
+		_ = os.Remove(targetPath)
+	}
+
+	partPath := targetPath + ".part"
+	_ = os.Remove(partPath)
+
+	log.Printf("[Updates] Downloading update asset: %s", downloadURL)
+	client := &http.Client{Timeout: 10 * time.Minute}
+	req, err := http.NewRequest(http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "LifeOS-HostDaemon")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GitHub download returned status %d", resp.StatusCode)
+	}
+
+	out, err := os.Create(partPath)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(out, resp.Body)
+	_ = out.Close()
+	if err != nil {
+		_ = os.Remove(partPath)
+		return "", err
+	}
+
+	if info, err := os.Stat(partPath); err != nil || info.Size() < minSize {
+		_ = os.Remove(partPath)
+		return "", fmt.Errorf("downloaded file is invalid or too small")
+	}
+	if expectedSHA != "" {
+		if err := version.VerifyFileSHA256(partPath, expectedSHA); err != nil {
+			_ = os.Remove(partPath)
+			return "", fmt.Errorf("artifact integrity check failed: %w", err)
+		}
+	}
+
+	_ = os.Remove(targetPath)
+	if err := os.Rename(partPath, targetPath); err != nil {
+		return "", err
+	}
+	return targetPath, nil
+}
+

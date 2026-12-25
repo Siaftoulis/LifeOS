@@ -8,7 +8,6 @@ import (
 )
 
 func HandleGetLiked(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -64,7 +63,6 @@ func HandleGetLiked(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleToggleLiked(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -130,7 +128,6 @@ func HandleToggleLiked(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleRemoveLiked(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {

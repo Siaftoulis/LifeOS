@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -102,8 +103,16 @@ func TestHandleResolveAndYTStreamServeLocalLibraryFirst(t *testing.T) {
 		if body["stream_type"] != "MP3" {
 			t.Fatalf("resolve(%s) expected stream_type MP3, got %v", queryID, body["stream_type"])
 		}
-		if body["url"] != "/api/v1/music/stream/?id="+queryID {
-			t.Fatalf("resolve(%s) unexpected url: %v", queryID, body["url"])
+		gotURL, _ := body["url"].(string)
+		wantPrefix := "/api/v1/music/stream/?id=" + queryID + "&exp="
+		if !strings.HasPrefix(gotURL, wantPrefix) || !strings.Contains(gotURL, "&sig=") {
+			t.Fatalf("resolve(%s) expected signed url starting with %q, got %q", queryID, wantPrefix, gotURL)
+		}
+		if !VerifySignedStreamRequest(httptest.NewRequest(http.MethodGet, gotURL, nil)) {
+			t.Fatalf("resolve(%s) returned url with invalid signature: %q", queryID, gotURL)
+		}
+		if _, leaked := body["direct_url"]; leaked {
+			t.Fatalf("resolve(%s) leaked direct_url: %+v", queryID, body)
 		}
 	}
 
@@ -169,6 +178,9 @@ func TestHandleResolveFallsBackWhenLocalFileMissing(t *testing.T) {
 	if body["local_library"] == true {
 		t.Fatalf("expected local_library not true for missing file: %+v", body)
 	}
+	if _, leaked := body["direct_url"]; leaked {
+		t.Fatalf("resolve fallback leaked direct_url: %+v", body)
+	}
 }
 
 func TestHandleResolveCacheOnly(t *testing.T) {
@@ -202,7 +214,7 @@ func TestHandleResolveCacheOnly(t *testing.T) {
 		t.Fatalf("cache_only miss must not invoke resolver, got %d calls", resolveCalls)
 	}
 
-	// 2. Warm disk cache hit: must return disk_cached=true and proxy URL with 0 resolve calls.
+	// 2. Warm disk cache hit: must return disk_cached=true and signed proxy URL with 0 resolve calls.
 	cacheDir := getCacheDir()
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
 		t.Fatalf("mkdir cacheDir failed: %v", err)
@@ -226,8 +238,16 @@ func TestHandleResolveCacheOnly(t *testing.T) {
 	if hit["disk_cached"] != true || hit["is_cached"] != true || hit["stream_resolved"] != true {
 		t.Fatalf("unexpected hit payload: %+v", hit)
 	}
-	if hit["url"] != "/api/v1/music/ytstream/stream?id=warmVid1234&proxy=true" {
-		t.Fatalf("unexpected hit url: %v", hit["url"])
+	gotHitURL, _ := hit["url"].(string)
+	wantHitPrefix := "/api/v1/music/ytstream/stream?id=warmVid1234&proxy=true&exp="
+	if !strings.HasPrefix(gotHitURL, wantHitPrefix) || !strings.Contains(gotHitURL, "&sig=") {
+		t.Fatalf("expected signed hit url starting with %q, got %q", wantHitPrefix, gotHitURL)
+	}
+	if !VerifySignedStreamRequest(httptest.NewRequest(http.MethodGet, gotHitURL, nil)) {
+		t.Fatalf("hit url failed signature verification: %q", gotHitURL)
+	}
+	if _, leaked := hit["direct_url"]; leaked {
+		t.Fatalf("cache_only hit leaked direct_url: %+v", hit)
 	}
 	if atomic.LoadInt32(&resolveCalls) != 0 {
 		t.Fatalf("cache_only hit must not invoke resolver, got %d calls", resolveCalls)

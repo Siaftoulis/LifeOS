@@ -56,3 +56,54 @@ func TestEnrichFromLedgerAttachesChecksums(t *testing.T) {
 		t.Errorf("expected 64-char SHA-256 digests for v1.6.8, got apk=%q zip=%q", rel.SHA256Apk, rel.SHA256Zip)
 	}
 }
+
+func TestReleaseFromGitHubSplitAbiAndDeltaAssets(t *testing.T) {
+	gh := GitHubReleaseResponse{
+		TagName:     "v2.2.3",
+		Name:        "LifeOS v2.2.3 (Build #99)",
+		PublishedAt: "2026-12-24T22:00:00Z",
+		Assets: []ReleaseAsset{
+			{Name: "app-armeabi-v7a-release.apk", BrowserDownloadURL: "https://example/v7a.apk"},
+			{Name: "app-x86_64-release.apk", BrowserDownloadURL: "https://example/x64.apk"},
+			{Name: "app-arm64-v8a-release.apk", BrowserDownloadURL: "https://example/arm64.apk"},
+			{Name: "delta-manifest.json", BrowserDownloadURL: "https://example/delta-manifest.json"},
+			{Name: "lifeos-patch-v2.2.2-to-v2.2.3-arm64-v8a.ldp", BrowserDownloadURL: "https://example/p.ldp"},
+			{Name: "../evil.ldp", BrowserDownloadURL: "https://example/evil.ldp"},
+			{Name: "lifeos-windows-release.zip", BrowserDownloadURL: "https://example/win.zip"},
+		},
+	}
+	rel := releaseFromGitHub(gh)
+	if rel.ApkURL != "https://example/arm64.apk" {
+		t.Fatalf("expected default ApkURL to prefer arm64-v8a, got %q", rel.ApkURL)
+	}
+	if len(rel.AbiApkURLs) != 3 {
+		t.Fatalf("expected 3 ABI APKs, got %+v", rel.AbiApkURLs)
+	}
+	if rel.DeltaManifestURL != "https://example/delta-manifest.json" {
+		t.Fatalf("unexpected delta manifest URL: %q", rel.DeltaManifestURL)
+	}
+	if len(rel.DeltaPatchURLs) != 1 || rel.DeltaPatchURLs["lifeos-patch-v2.2.2-to-v2.2.3-arm64-v8a.ldp"] == "" {
+		t.Fatalf("unexpected delta patch URLs: %+v", rel.DeltaPatchURLs)
+	}
+}
+
+func TestNormalizeAbiAndSafeDeltaFilename(t *testing.T) {
+	if NormalizeAbi("arm64-v8a") != "arm64-v8a" || NormalizeAbi("aarch64") != "arm64-v8a" {
+		t.Errorf("arm64 normalization failed")
+	}
+	if NormalizeAbi("armeabi-v7a") != "armeabi-v7a" || NormalizeAbi("x86_64") != "x86_64" {
+		t.Errorf("v7a/x86_64 normalization failed")
+	}
+	if NormalizeAbi("mips") != "" {
+		t.Errorf("expected empty string for unsupported ABI")
+	}
+	if _, err := safeDeltaFilename("lifeos-patch-v2.2.2-to-v2.2.3-arm64-v8a.ldp"); err != nil {
+		t.Errorf("expected valid delta filename, got %v", err)
+	}
+	for _, bad := range []string{"", "../patch.ldp", "lifeos-patch-v1-to-v2-mips.ldp", "a/b.ldp", "patch.apk"} {
+		if _, err := safeDeltaFilename(bad); err == nil {
+			t.Errorf("expected error for invalid delta filename %q", bad)
+		}
+	}
+}
+

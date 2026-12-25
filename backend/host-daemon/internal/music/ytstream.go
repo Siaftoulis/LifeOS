@@ -88,9 +88,6 @@ func serveLocalLibraryTrack(w http.ResponseWriter, r *http.Request, id string) b
 
 // HandleResolveStreamURL returns a JSON response containing the stream endpoint URL and starts caching.
 func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Content-Type", "application/json")
 
 	if r.Method == http.MethodOptions {
@@ -98,9 +95,19 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !resolveRateLimiter.allow(clientIP(r)) {
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, `{"error":"Too many requests"}`, http.StatusTooManyRequests)
+		return
+	}
+
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if id == "" {
 		http.Error(w, `{"error":"Missing video id"}`, http.StatusBadRequest)
+		return
+	}
+	if !isValidMediaID(id) {
+		http.Error(w, `{"error":"Invalid video id"}`, http.StatusBadRequest)
 		return
 	}
 
@@ -116,7 +123,7 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 			).Scan(&enrichedAlbum, &enrichedGenre, &enrichedYear, &enrichedCover)
 		}
 		resp := map[string]any{
-			"url":             fmt.Sprintf("/api/v1/music/stream/?id=%s", id),
+			"url":             SignStreamURL(fmt.Sprintf("/api/v1/music/stream/?id=%s", id), id, 4*time.Hour),
 			"stream_type":     sniffLocalAudioStreamType(localPath),
 			"is_cached":       true,
 			"disk_cached":     true,
@@ -141,12 +148,16 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 
 	// Fast disk-cache check for hybrid clients: returns in ~1ms without invoking
 	// newpipe-bridge or yt-dlp so new songs can stream directly from the device.
-	cacheFilePath := filepath.Join(getCacheDir(), fmt.Sprintf("%s.mp4", id))
+	cacheFilePath, pathErr := safeCacheFilePath(getCacheDir(), id)
+	if pathErr != nil {
+		http.Error(w, `{"error":"Invalid video id"}`, http.StatusBadRequest)
+		return
+	}
 	_, diskCached := cachedStreamFileUsable(cacheFilePath)
 	if r.URL.Query().Get("cache_only") == "1" {
 		if diskCached {
 			json.NewEncoder(w).Encode(map[string]any{
-				"url":             fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id),
+				"url":             SignStreamURL(fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id), id, 4*time.Hour),
 				"is_cached":       true,
 				"disk_cached":     true,
 				"local_library":   false,
@@ -217,8 +228,7 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]any{
-		"url":             fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id),
-		"direct_url":      stream.URL,
+		"url":             SignStreamURL(fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id), id, 4*time.Hour),
 		"stream_type":     stream.StreamType,
 		"bitrate":         stream.Bitrate,
 		"itag":            stream.Itag,
@@ -251,9 +261,6 @@ func HandleYTStream(w http.ResponseWriter, r *http.Request) {
 }
 
 func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Stream-Error")
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
@@ -264,14 +271,20 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
+	if !streamRateLimiter.allow(clientIP(r)) {
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "Too many requests", http.StatusTooManyRequests)
+		return
+	}
+
 	id = strings.TrimSpace(id)
 	if id == "" {
 		http.Error(w, "Missing video id", http.StatusBadRequest)
 		return
 	}
 
-	// Validate YouTube video ID
-	if len(id) > 30 || strings.ContainsAny(id, "/\\?%*:|\"<> ") {
+	// Strictly validate track/video ID against safe identifier characters.
+	if !isValidMediaID(id) {
 		http.Error(w, "Invalid video id", http.StatusBadRequest)
 		return
 	}
@@ -290,7 +303,11 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 
 	cacheDir := getCacheDir()
 	_ = os.MkdirAll(cacheDir, 0755)
-	cacheFilePath := filepath.Join(cacheDir, fmt.Sprintf("%s.mp4", id))
+	cacheFilePath, pathErr := safeCacheFilePath(cacheDir, id)
+	if pathErr != nil {
+		http.Error(w, "Invalid video id", http.StatusBadRequest)
+		return
+	}
 
 	// 1. Serve the on-disk copy only while it is a whole, fresh audio file.
 	// A stale, short or corrupt file would keep the client waiting for audio
@@ -315,8 +332,8 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 	}
 
 	// 3. Default: Always stream through reverse proxy to avoid GoogleVideo IP-binding 403 Forbidden.
-	// Only redirect if client explicitly requests direct redirect via ?redirect=true
-	if r.URL.Query().Get("redirect") == "true" {
+	// Only redirect to verified HTTPS GoogleVideo hosts when explicitly requested.
+	if r.URL.Query().Get("redirect") == "true" && isAllowedRedirectURL(stream.URL) {
 		http.Redirect(w, r, stream.URL, http.StatusTemporaryRedirect)
 		return
 	}
@@ -509,10 +526,7 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 
 	copyUpstreamAudioHeaders(w.Header(), resp.Header)
 
-	// Explicitly ensure CORS & byte-range streaming headers are set for web browsers
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
+	// Expose byte-range streaming headers (origin allowlist is enforced by withCORS middleware)
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Stream-Error")
 	w.Header().Set("Accept-Ranges", "bytes")
 

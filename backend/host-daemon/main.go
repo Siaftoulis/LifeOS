@@ -237,11 +237,6 @@ func main() {
 		"/api/markdown/collab", // WS: validates ?token= / Bearer / cookie itself
 		"/api/v1/events",       // WS: validates ?token= / Bearer / cookie itself
 		"/api/v1/radar/live",   // WS: radar live coordinates
-		"/api/v1/music/stream/",
-		"/api/v1/music/ytstream/",
-		"/api/v1/music/resolve",
-		"/api/v1/music/lyrics",
-		"/api/v1/music/search",
 		"/api/v1/prayers/daily",
 		"/api/v1/prayers/categories",
 		"/api/v1/prayers/service",
@@ -279,8 +274,19 @@ func main() {
 		"/api/v1/system/updates/download",
 	}, mux)
 
+	// Allow music stream/ytstream routes with either a valid JWT session (Bearer header /
+	// HttpOnly cookie) OR a short-lived HMAC signature scoped strictly to the track ID.
+	// Resolve, search, and lyrics always require full JWT auth via authGated.
+	musicProtected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if music.VerifySignedStreamRequest(r) {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		authGated.ServeHTTP(w, r)
+	})
+
 	// Security headers + strict origin-allowlist CORS middleware
-	handler := withSecurityHeaders(withCORS(authGated))
+	handler := withSecurityHeaders(withCORS(musicProtected))
 
 	// Funnel upstream: public traffic arrives here via Tailscale Funnel, so
 	// password auth and self-registration are explicitly denied on this path.
