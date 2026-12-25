@@ -923,10 +923,18 @@ class MusicRepository extends DaemonRepository {
   }
 
   // --- Listening History ---
-  Future<bool> recordListening(ListeningEvent event, {String? artist, String? genre}) async {
+  Future<bool> recordListening(ListeningEvent event, {String? artist, String? genre, String? title, String? album, String? thumbnail}) async {
     try {
       final jsonMap = event.toJson();
-      if (artist != null && artist.isNotEmpty) jsonMap['artist'] = artist;
+      final meta = getTrackMetadata(event.trackId);
+      final effectiveTitle = title ?? (event.title.isNotEmpty ? event.title : meta?.title);
+      final effectiveArtist = artist ?? (event.artist.isNotEmpty ? event.artist : meta?.artist);
+      final effectiveAlbum = album ?? (event.album.isNotEmpty ? event.album : meta?.album);
+      final effectiveThumb = thumbnail ?? (event.thumbnailUrl.isNotEmpty ? event.thumbnailUrl : (meta?.thumbnail.isNotEmpty == true ? meta!.thumbnail : meta?.thumbnailUrl));
+      if (effectiveTitle != null && effectiveTitle.isNotEmpty) jsonMap['title'] = effectiveTitle;
+      if (effectiveArtist != null && effectiveArtist.isNotEmpty) jsonMap['artist'] = effectiveArtist;
+      if (effectiveAlbum != null && effectiveAlbum.isNotEmpty) jsonMap['album'] = effectiveAlbum;
+      if (effectiveThumb != null && effectiveThumb.isNotEmpty) jsonMap['thumbnail'] = effectiveThumb;
       if (genre != null && genre.isNotEmpty) jsonMap['genre'] = genre;
       await ApiClient.instance.postDaemon('/api/v1/music/history', jsonMap);
       return true;
@@ -936,7 +944,7 @@ class MusicRepository extends DaemonRepository {
     }
   }
 
-  Future<List<ListeningEvent>> getListeningHistory({int limit = 200}) async {
+  Future<List<ListeningEvent>> getListeningHistory({int limit = 500}) async {
     try {
       final res = await ApiClient.instance.getDaemon('/api/v1/music/history?limit=$limit');
       if (res is List) {
@@ -1161,7 +1169,7 @@ class MusicRepository extends DaemonRepository {
     return (status: null, error: 'Sync failed');
   }
 
-  Future<void> loadHistory({int limit = 200}) async {
+  Future<void> loadHistory({int limit = 500}) async {
     final list = await getListeningHistory(limit: limit);
     listeningHistory.value = list;
     for (final ev in list) {

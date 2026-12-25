@@ -229,23 +229,29 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
           if (t.id.isNotEmpty && seen.add(t.id)) pool.add(t);
         }
 
+        // Prefer titled tracks over legacy "Track <ytId>" placeholders in home shelves.
+        final titledPool = pool.where((t) => !HistorySliver.isPlaceholderTrack(t)).toList();
+        final displayPool = titledPool.length >= 6 ? titledPool : pool;
+
         // 1. Speed Dial (up to 9 covers in a 3x3 YouTube Music grid)
-        final speedDial = pool.take(9).toList();
+        final speedDial = displayPool.take(9).toList();
 
         // 2. Quick Picks (up to 12 tracks -> 3 swipeable columns of 4 rows)
-        final quickPicks = pool.take(12).toList();
+        final quickPicks = displayPool.take(12).toList();
 
         // 3. Listen Again (prefer real listening history, then liked/played tracks)
         final likedIds = {
           ...widget.likedTracks.map((l) => l.id),
           ...MusicRepository.instance.likedTracks.value.map((l) => l.id),
         };
-        final played = pool
+        final titledHistory = historyTracks.where((t) => !HistorySliver.isPlaceholderTrack(t)).toList();
+        final historyDisplay = titledHistory.length >= 4 ? titledHistory : historyTracks;
+        final played = displayPool
             .where((t) => t.playCount > 0 || likedIds.contains(t.id))
             .toList();
-        final listenAgain = (_activeMood == 'All' && historyTracks.isNotEmpty
-                ? historyTracks
-                : (played.length >= 4 ? played : pool.reversed.toList()))
+        final listenAgain = (_activeMood == 'All' && historyDisplay.isNotEmpty
+                ? historyDisplay
+                : (played.length >= 4 ? played : displayPool.reversed.toList()))
             .take(12)
             .toList();
 
@@ -525,43 +531,51 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
   }
 
   Widget _buildMoodFilterBar(AppSkin skin) {
-    final onAccent = skin.accent.computeLuminance() > 0.45 ? Colors.black : Colors.white;
+    final isDark = skin.isDark;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: _moods.map((m) {
           final isSelected = _activeMood == m.$1;
+          final bg = isSelected
+              ? (isDark ? Colors.white : skin.fg)
+              : (isDark ? Colors.white.withValues(alpha: 0.10) : skin.bg1);
+          final fg = isSelected
+              ? (isDark ? Colors.black : skin.bg0)
+              : (isDark ? Colors.white : skin.fg);
           return Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: FilterChip(
-              avatar: Icon(
-                m.$3,
-                size: 15,
-                color: isSelected ? onAccent : skin.textMuted,
-              ),
-              label: Text(m.$2),
-              selected: isSelected,
-              onSelected: (_) {
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () {
                 setState(() => _activeMood = m.$1);
                 unawaited(_ensureLiveTracksForMood(m.$1));
               },
-              selectedColor: skin.accent,
-              backgroundColor: skin.bg1,
-              labelStyle: TextStyle(
-                color: isSelected ? onAccent : skin.fg,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                fontSize: 12.5,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: BorderSide(
-                  color: isSelected ? skin.accent : skin.bg2,
-                  width: 0.9,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isSelected
+                        ? Colors.transparent
+                        : (isDark
+                            ? Colors.white.withValues(alpha: 0.12)
+                            : skin.bg2),
+                    width: 0.8,
+                  ),
+                ),
+                child: Text(
+                  m.$2,
+                  style: TextStyle(
+                    color: fg,
+                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                    fontSize: 13,
+                  ),
                 ),
               ),
-              showCheckmark: false,
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             ),
           );
         }).toList(),
@@ -1054,15 +1068,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
     final first = tracks.first;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: skin.bg1,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
-        ),
-        child: Column(
-          children: [
+      child: Column(
+        children: [
             Row(
               children: [
                 GestureDetector(
@@ -1187,7 +1194,6 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
               ),
             ),
           ],
-        ),
       ),
     );
   }

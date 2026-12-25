@@ -18,8 +18,11 @@ func HandleRecordHistory(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		TrackID        string  `json:"track_id"`
+		Title          string  `json:"title,omitempty"`
 		Artist         string  `json:"artist,omitempty"`
+		Album          string  `json:"album,omitempty"`
 		Genre          string  `json:"genre,omitempty"`
+		Thumbnail      string  `json:"thumbnail,omitempty"`
 		PositionMs     int64   `json:"position_ms"`
 		DurationMs     int64   `json:"duration_ms"`
 		CompletionRate float64 `json:"completion_rate"`
@@ -33,6 +36,16 @@ func HandleRecordHistory(w http.ResponseWriter, r *http.Request) {
 
 	id := "lh-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	now := time.Now().UnixMilli()
+	if req.Title != "" || req.Artist != "" || req.Thumbnail != "" {
+		upsertSyncedTrackMetadata(ytmTrackItem{
+			VideoID:   req.TrackID,
+			Title:     req.Title,
+			Artist:    req.Artist,
+			Album:     req.Album,
+			Thumbnail: req.Thumbnail,
+			Duration:  float64(req.DurationMs) / 1000.0,
+		}, now)
+	}
 	_, err := DB.Exec(`INSERT INTO listening_history (id, track_id, played_at, position_ms, duration_ms, completion_rate, skipped, source)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, req.TrackID, now, req.PositionMs, req.DurationMs, req.CompletionRate, req.Skipped, req.Source)
@@ -70,9 +83,9 @@ func HandleGetHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit := 200
+	limit := 500
 	if l := r.URL.Query().Get("limit"); l != "" {
-		if v, err := strconv.Atoi(l); err == nil {
+		if v, err := strconv.Atoi(l); err == nil && v > 0 {
 			limit = v
 		}
 	}
@@ -114,6 +127,9 @@ func HandleGetHistory(w http.ResponseWriter, r *http.Request) {
 			item.Artist = artist.String
 			item.Album = album.String
 			item.ThumbnailURL = thumb.String
+			if item.ThumbnailURL == "" && isYouTubeVideoID(item.TrackID) {
+				item.ThumbnailURL = "https://i.ytimg.com/vi/" + item.TrackID + "/hqdefault.jpg"
+			}
 			items = append(items, item)
 		}
 	}

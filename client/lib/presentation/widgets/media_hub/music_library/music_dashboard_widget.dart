@@ -11,11 +11,11 @@ import '../../../../core/music_playback/playback_models.dart';
 import '../../../../core/telemetry/telemetry_reporter.dart';
 import '../../../../database/database.dart' hide MusicTrack, Playlist;
 import '../../../../theme/app_skin_manager.dart';
+import '../../common/google_account_sheet.dart';
 import 'components/download_quality_dialog.dart';
-import 'components/download_queue_sheet.dart';
 import 'components/music_ambient_backdrop.dart';
+import 'components/music_cover_art.dart';
 import 'components/music_mini_player.dart';
-import 'components/music_stats_sheet.dart';
 import 'components/poweramp_bottom_nav_bar.dart';
 import 'components/poweramp_menu_sheet.dart';
 import 'components/poweramp_motion.dart';
@@ -172,6 +172,8 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   final List<_MusicDetailRoute> _detailStack = [];
   List<SongModel> _phoneSongs = [];
   bool _isSearching = false;
+  bool _showSearchOverlay = false;
+  YoutubeAccountStatus _account = const YoutubeAccountStatus();
   String? _searchError;
   Timer? _debounceTimer;
   // Answers arrive out of order when the user types fast. Only the newest
@@ -192,8 +194,8 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   bool get _hasActivePlayback => _canPlay && _pc.currentItem != null;
   PlaybackController get _pc => PlaybackController.instance;
 
-  int _libraryTab = -1; // -1 = Library Hub, 0..8 = category views
-  int _bottomNavIndex = 0;
+  int _libraryTab = -1; // -1 = All Library, 1..9 = filtered category
+  int _bottomNavIndex = 0; // 0 = Home, 1 = Explore, 2 = Library, 3 = EQ
   late final PageController _pageController;
   String? _selectedArtist;
   String? _selectedGenre;
@@ -237,6 +239,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     _pageController = PageController(initialPage: 0);
     unawaited(AudioDspService.instance.init());
     unawaited(_pc.ensureInitialized());
+    unawaited(_loadAccountStatus());
     _loadPhoneSongs();
     MusicRepository.instance.refresh();
     MusicRepository.instance.loadOffline();
@@ -245,6 +248,18 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     _pc.addListener(_playbackChanged);
     _playbackChanged();
     _triggerSmartMixesPrecache(MusicRepository.instance.tracks.value);
+  }
+
+  Future<void> _loadAccountStatus() async {
+    final st = await YoutubeRepository.instance.accountStatus();
+    if (mounted) setState(() => _account = st);
+  }
+
+  Future<void> _openGoogleAccount() async {
+    await GoogleAccountSheet.show(context);
+    if (!mounted) return;
+    await _loadAccountStatus();
+    await MusicRepository.instance.refresh();
   }
 
   void _playbackChanged() {
@@ -431,19 +446,16 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   }
 
   void _onBottomNavTap(int index) {
-    if (index == 3) {
-      PowerampMenuSheet.show(context);
-    } else {
-      setState(() {
-        _detailStack.clear();
-        _bottomNavIndex = index;
-      });
-      _pageController.animateToPage(
-        index,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeInOutCubic,
-      );
-    }
+    setState(() {
+      _showSearchOverlay = false;
+      _detailStack.clear();
+      _bottomNavIndex = index;
+    });
+    _pageController.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   Future<void> _loadPhoneSongs() async {
@@ -1020,212 +1032,155 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     );
   }
 
-  Widget _buildLibraryTabs(
-      int trackCount, int artistCount, int genreCount, int mixCount, AppSkin skin) {
-    final offlineCount =
-        MusicRepository.instance.offlineTracks.value.length;
-    final likedCount = MusicRepository.instance.likedTracks.value.length;
-    final playlistCount = MusicRepository.instance.playlists.value.length;
-    final historyCount = MusicRepository.instance.listeningHistory.value.length;
+  Widget _buildYtmTopBar(
+    AppSkin skin, {
+    required bool isHome,
+    String title = 'Music',
+  }) {
+    final accountActive = _account.connected && _account.authValid;
+    final accountExpired = _account.connected && !_account.authValid;
+    final isDark = skin.isDark;
 
-    final tabs = [
-      ('Feed', Icons.explore_rounded, 0),
-      ('All Songs ($trackCount)', Icons.music_note_rounded, 1),
-      ('Liked ($likedCount)', Icons.favorite_rounded, 2),
-      ('History ($historyCount)', Icons.history_rounded, 9),
-      ('Playlists ($playlistCount)', Icons.queue_music_rounded, 3),
-      ('Artists ($artistCount)', Icons.person_rounded, 4),
-      ('Genres ($genreCount)', Icons.category_rounded, 5),
-      ('Mixes ($mixCount)', Icons.auto_awesome_rounded, 6),
-      ('Offline ($offlineCount)', Icons.download_done_rounded, 7),
-      if (!kIsWeb && Platform.isAndroid)
-        ('Phone (${_phoneSongs.length})', Icons.phone_android_rounded, 8),
-    ];
-
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
       child: Row(
         children: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: ActionChip(
-              avatar: const Icon(Icons.arrow_back_ios_new_rounded, size: 13, color: Colors.white),
-              label: const Text('Library'),
-              onPressed: () {
-                setState(() {
-                  _libraryTab = -1;
-                  _selectedArtist = null;
-                  _selectedGenre = null;
-                });
-              },
-              backgroundColor: Colors.white.withValues(alpha: 0.12),
-              labelStyle: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-                fontSize: 13,
+          if (isHome) ...[
+            // YouTube Music iconic red circle + white inner ring + play triangle
+            Container(
+              width: 26,
+              height: 26,
+              decoration: const BoxDecoration(
+                color: Color(0xFFFF0000),
+                shape: BoxShape.circle,
               ),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-              side: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
+              alignment: Alignment.center,
+              child: Container(
+                width: 17,
+                height: 17,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 1.5),
+                ),
+                alignment: Alignment.center,
+                child: const Icon(
+                  Icons.play_arrow_rounded,
+                  color: Colors.white,
+                  size: 11,
+                ),
+              ),
             ),
-          ),
-          ...tabs.map((t) {
-            final isSelected = _libraryTab == t.$3;
-            return Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                avatar: Icon(
-                  t.$2,
-                  size: 15,
-                  color: isSelected
-                      ? Colors.black
-                      : (t.$3 == 2 ? skin.red : Colors.white70),
-                ),
-                label: Text(t.$1),
-                selected: isSelected,
-                onSelected: (_) {
-                  setState(() {
-                    _libraryTab = t.$3;
-                    _selectedArtist = null;
-                    _selectedGenre = null;
-                  });
-                  if (t.$3 == 6) {
-                    final currentTracks = MusicRepository.instance.tracks.value;
-                    final mixes = _generateSmartMixes(currentTracks, skin);
-                    for (final mix in mixes.values.take(2)) {
-                      for (final track in mix.list.where((x) => x.duration > 0 && x.duration <= 600).take(1)) {
-                        PlaybackController.instance.precacheTrack(track.id);
-                      }
-                    }
-                  }
-                },
-                selectedColor: skin.accent,
-                backgroundColor: Colors.white.withValues(alpha: 0.08),
-                labelStyle: TextStyle(
-                  color: isSelected ? Colors.black : Colors.white.withValues(alpha: 0.92),
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                  fontSize: 13,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                side: BorderSide.none,
+            const SizedBox(width: 8),
+            Text(
+              'Music',
+              style: TextStyle(
+                color: isDark ? Colors.white : skin.fg,
+                fontSize: 21,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.7,
               ),
-            );
-          }),
+            ),
+          ] else
+            Text(
+              title,
+              style: TextStyle(
+                color: isDark ? Colors.white : skin.fg,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+              ),
+            ),
+          const Spacer(),
+          IconButton(
+            tooltip: 'Search',
+            icon: Icon(
+              Icons.search_rounded,
+              color: isDark ? Colors.white : skin.fg,
+              size: 24,
+            ),
+            onPressed: () {
+              setState(() {
+                _showSearchOverlay = true;
+              });
+            },
+          ),
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              IconButton(
+                tooltip: accountActive
+                    ? 'Google Account (${_account.accountLabel})'
+                    : 'Connect Google Account',
+                icon: Icon(
+                  accountActive
+                      ? Icons.account_circle_rounded
+                      : Icons.account_circle_outlined,
+                  color: accountActive
+                      ? (isDark ? Colors.white : skin.fg)
+                      : (accountExpired ? skin.orange : skin.textMuted),
+                  size: 24,
+                ),
+                onPressed: _openGoogleAccount,
+              ),
+              if (accountActive || accountExpired)
+                Positioned(
+                  right: 9,
+                  top: 9,
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: accountActive ? skin.green : skin.orange,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: skin.bg0, width: 1.5),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          IconButton(
+            tooltip: 'More',
+            icon: Icon(
+              Icons.more_vert_rounded,
+              color: isDark ? Colors.white : skin.fg,
+              size: 22,
+            ),
+            onPressed: () => PowerampMenuSheet.show(context),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildLibraryHubSliver({
-    required int trackCount,
-    required int artistCount,
-    required int genreCount,
-    required int mixCount,
-    required AppSkin skin,
-  }) {
-    final offlineCount = MusicRepository.instance.offlineTracks.value.length;
-    final likedCount = MusicRepository.instance.likedTracks.value.length;
-    final playlistCount = MusicRepository.instance.playlists.value.length;
-    final historyCount = MusicRepository.instance.listeningHistory.value.length;
-    final queueCount = _pc.queue.length;
-
-    final entries = <({
-      String title,
-      String? subtitle,
-      IconData icon,
-      Color color,
-      int tab,
-      int? count,
-    })>[
-      (title: 'All Songs', subtitle: 'Server vault library', icon: Icons.music_note_rounded, color: const Color(0xFF7B8CFF), tab: 1, count: trackCount),
-      if (!kIsWeb && Platform.isAndroid)
-        (title: 'Folders & Phone', subtitle: 'On-device audio files', icon: Icons.folder_rounded, color: const Color(0xFF56A3FF), tab: 8, count: _phoneSongs.length),
-      (title: 'Offline Vault', subtitle: 'Downloaded to this device', icon: Icons.download_done_rounded, color: const Color(0xFF45D0C1), tab: 7, count: offlineCount),
-      (title: 'Artists', subtitle: 'Library & YouTube Music', icon: Icons.mic_rounded, color: const Color(0xFFA07BFF), tab: 4, count: artistCount),
-      (title: 'Genres', subtitle: null, icon: Icons.category_rounded, color: const Color(0xFF8C6EFF), tab: 5, count: genreCount),
-      (title: 'Playlists', subtitle: 'Synced with YouTube Music', icon: Icons.queue_music_rounded, color: const Color(0xFFE07A5F), tab: 3, count: playlistCount),
-      (title: 'Liked Songs', subtitle: 'Synced with YouTube Music', icon: Icons.favorite_rounded, color: const Color(0xFFFF6B81), tab: 2, count: likedCount),
-      (title: 'History', subtitle: 'YouTube Music & recent plays', icon: Icons.history_rounded, color: const Color(0xFF6EA8FE), tab: 9, count: historyCount),
-      (title: 'Smart Mixes', subtitle: 'Daily Mix & radio seeds', icon: Icons.auto_awesome_rounded, color: const Color(0xFF5CC8A1), tab: 6, count: mixCount),
-      (title: 'Discover Feed', subtitle: 'Your playlists, likes & moods', icon: Icons.explore_rounded, color: const Color(0xFFE9A84C), tab: 0, count: null),
-      (title: 'Queue', subtitle: queueCount == 0 ? 'empty' : null, icon: Icons.playlist_play_rounded, color: const Color(0xFFC2D14F), tab: -2, count: queueCount > 0 ? queueCount : null),
-    ];
-
-    return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(10, 2, 10, 4),
-      sliver: SliverList.builder(
-        itemCount: entries.length,
-        itemBuilder: (context, idx) {
-          final e = entries[idx];
-          return ListTile(
-            dense: true,
-            visualDensity: const VisualDensity(vertical: -2),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
-            leading: Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: e.color.withValues(alpha: 0.18),
-              ),
-              child: Icon(e.icon, color: e.color, size: 18),
-            ),
-            title: Text(
-              e.title,
-              style: TextStyle(
-                color: skin.fg,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.2,
-              ),
-            ),
-            subtitle: e.subtitle != null
-                ? Text(
-                    e.subtitle!,
-                    style: TextStyle(
-                      color: skin.textMuted,
-                      fontSize: 11.5,
-                    ),
-                  )
-                : null,
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (e.count != null)
-                  Text(
-                    '${e.count}',
-                    style: TextStyle(
-                      color: skin.textMuted,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                const SizedBox(width: 4),
-                Icon(Icons.chevron_right_rounded,
-                    color: skin.textMuted.withValues(alpha: 0.55), size: 18),
-              ],
-            ),
-            onTap: () {
-              if (e.tab == -2) {
-                _openQueueSheet();
-                return;
-              }
-              setState(() {
-                _libraryTab = e.tab;
-                _selectedArtist = null;
-                _selectedGenre = null;
-              });
-            },
-          );
-        },
+  List<MusicTrack> _homeTracksSource(List<MusicTrack> downloaded) {
+    return [
+      ...downloaded,
+      ...MusicRepository.instance.offlineTracks.value.map(
+        (o) => MusicTrack(
+          id: o.id,
+          title: o.title,
+          artist: o.artist ?? '',
+          album: o.album ?? '',
+          thumbnail: o.thumbnail ?? '',
+          filePath: o.filePath,
+          duration: o.duration,
+        ),
       ),
-    );
+      ..._phoneSongs.take(30).map(
+        (s) => MusicTrack(
+          id: 'phone_${s.id}',
+          title: s.title,
+          artist: s.artist ?? 'Unknown Artist',
+          album: s.album ?? '',
+          thumbnail: 'phone_${s.id}',
+          filePath: s.uri ?? s.data,
+          duration: (s.duration ?? 0) / 1000.0,
+        ),
+      ),
+    ];
   }
 
-  Widget _buildLibrary(AppSkin skin) {
+  Widget _buildHomePage(AppSkin skin) {
     return ListenableBuilder(
       listenable: Listenable.merge([
         MusicRepository.instance.tracks,
@@ -1233,112 +1188,33 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
         MusicRepository.instance.playlists,
         MusicRepository.instance.listeningHistory,
         MusicRepository.instance.ytmArtists,
+        MusicRepository.instance.offlineTracks,
       ]),
       builder: (context, _) {
         final tracks = MusicRepository.instance.tracks.value;
-        final subscribedArtists = MusicRepository.instance.ytmArtists.value;
         final downloaded = tracks
             .where((t) => t.album.isNotEmpty || t.duration > 0)
             .toList();
-        final list = downloaded.isNotEmpty ? downloaded : tracks;
-
-        final artistGroups = _groupTracksByArtist(list);
-        final localArtistNames = artistGroups.keys.map((n) => n.toLowerCase()).toSet();
-        final totalArtistCount = artistGroups.length +
-            subscribedArtists
-                .where((a) => a.name.trim().isNotEmpty && !localArtistNames.contains(a.name.trim().toLowerCase()))
-                .length;
-        final genreGroups = _groupTracksByGenre(list);
-        final smartMixes = _generateSmartMixes(list, skin);
-
-        return CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 6, 8, 2),
-                    child: Row(
-                      children: [
-                        Text(
-                          _libraryTab == -1 ? 'Library' : 'Music',
-                          style: TextStyle(
-                            color: skin.fg,
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: -0.4,
-                          ),
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.insights_rounded,
-                              color: skin.textMuted, size: 20),
-                          tooltip: 'Listening Analytics',
-                          onPressed: () => MusicStatsSheet.show(context),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.download_rounded,
-                              color: skin.textMuted, size: 20),
-                          tooltip: 'Download Manager',
-                          onPressed: () => DownloadQueueSheet.show(context),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: Icon(Icons.refresh_rounded,
-                              color: skin.textMuted, size: 19),
-                          tooltip: 'Refresh Library',
-                          onPressed: () =>
-                              MusicRepository.instance.refresh(),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (_libraryTab != -1) ...[
-                    _buildLibraryTabs(list.length, totalArtistCount,
-                        genreGroups.length, smartMixes.length, skin),
-                    const SizedBox(height: 8),
-                  ],
-                ],
-              ),
+        return RefreshIndicator(
+          color: skin.isDark ? Colors.white : skin.accent,
+          backgroundColor: skin.bg1,
+          onRefresh: () async {
+            await MusicRepository.instance.refresh();
+            await _loadAccountStatus();
+          },
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(
+              parent: BouncingScrollPhysics(),
             ),
-            if (_libraryTab == -1)
-              _buildLibraryHubSliver(
-                trackCount: list.length,
-                artistCount: totalArtistCount,
-                genreCount: genreGroups.length,
-                mixCount: smartMixes.length,
-                skin: skin,
-              )
-            else if (_libraryTab == 0)
+            slivers: [
+              SliverToBoxAdapter(
+                child: SafeArea(
+                  bottom: false,
+                  child: _buildYtmTopBar(skin, isHome: true),
+                ),
+              ),
               FeedHomeSliver(
-                tracks: [
-                  ...downloaded,
-                  ...MusicRepository.instance.offlineTracks.value.map(
-                    (o) => MusicTrack(
-                      id: o.id,
-                      title: o.title,
-                      artist: o.artist ?? '',
-                      album: o.album ?? '',
-                      thumbnail: o.thumbnail ?? '',
-                      filePath: o.filePath,
-                      duration: o.duration,
-                    ),
-                  ),
-                  ..._phoneSongs.take(30).map(
-                    (s) => MusicTrack(
-                      id: 'phone_${s.id}',
-                      title: s.title,
-                      artist: s.artist ?? 'Unknown Artist',
-                      album: s.album ?? '',
-                      thumbnail: 'phone_${s.id}',
-                      filePath: s.uri ?? s.data,
-                      duration: (s.duration ?? 0) / 1000.0,
-                    ),
-                  ),
-                ],
+                tracks: _homeTracksSource(downloaded),
                 recommendedTracks: _recommendedTracks,
                 dailyMixTracks: _dailyMixTracks,
                 likedTracks: MusicRepository.instance.likedTracks.value,
@@ -1350,7 +1226,9 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                   }
                   final item = PlaybackItem(
                     id: t.id,
-                    url: t.filePath.isNotEmpty && (t.id.startsWith('phone_') || MusicRepository.instance.isOffline(t.id))
+                    url: t.filePath.isNotEmpty &&
+                            (t.id.startsWith('phone_') ||
+                                MusicRepository.instance.isOffline(t.id))
                         ? t.filePath
                         : _streamUrlFor(t.id),
                     filePath: t.filePath,
@@ -1373,122 +1251,229 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                 onDownloadTrack: (t) => _download(t),
                 onAddToPlaylist: _addToPlaylist,
                 onOpenPlaylist: _openPlaylistDetail,
-              )
-            else if (_libraryTab == 1) ...[
+              ),
               SliverToBoxAdapter(
-                child: AllTracksFilterBar(
-                  controller: _localFilterCtrl,
-                  sortOption: _trackSortOption,
-                  onQueryChanged: (q) => setState(() => _localTrackFilter = q),
-                  onSortOptionChanged: (opt) =>
-                      setState(() => _trackSortOption = opt),
-                  totalCount: list.length,
-                  filteredCount: filterAndSortTracks(list,
-                          query: _localTrackFilter,
-                          sortOption: _trackSortOption)
-                      .length,
-                  onClearQuery: () {
-                    _localFilterCtrl.clear();
-                    setState(() => _localTrackFilter = '');
-                  },
+                child: SizedBox(
+                  height: (_hasActivePlayback ? 136 : 74) +
+                      MediaQuery.paddingOf(context).bottom,
                 ),
               ),
-              AllTracksSliver(
-                tracks: filterAndSortTracks(list,
-                    query: _localTrackFilter, sortOption: _trackSortOption),
-                offlineDownloading: _offlineDownloading,
-                canPlay: _canPlay,
-                onDownloadOffline: _downloadOffline,
-                onDeleteTrack: _confirmDeleteTrack,
-                onPlay: _playTrackList,
-                onWebNotice: _webPlaybackNotice,
-                onAddToPlaylist: _addToPlaylist,
-                emptyMessage: _localTrackFilter.trim().isNotEmpty
-                    ? 'No tracks match "$_localTrackFilter".\nTry clearing or adjusting your search.'
-                    : null,
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildExplorePage(AppSkin skin) {
+    final isDark = skin.isDark;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        MusicRepository.instance.tracks,
+        MusicRepository.instance.listeningHistory,
+        MusicRepository.instance.offlineTracks,
+      ]),
+      builder: (context, _) {
+        final tracks = MusicRepository.instance.tracks.value;
+        final downloaded = tracks
+            .where((t) => t.album.isNotEmpty || t.duration > 0)
+            .toList();
+        final list = downloaded.isNotEmpty ? downloaded : tracks;
+        final genreGroups = _groupTracksByGenre(list);
+        final smartMixes = _generateSmartMixes(list, skin);
+
+        final quickTiles = <({String label, IconData icon, int targetTab})>[
+          (label: 'History', icon: Icons.history_rounded, targetTab: 9),
+          (label: 'Mixes', icon: Icons.auto_awesome_rounded, targetTab: 6),
+          (label: 'Offline', icon: Icons.download_done_rounded, targetTab: 7),
+        ];
+
+        final genreColors = <Color>[
+          const Color(0xFF4285F4),
+          const Color(0xFFEA4335),
+          const Color(0xFFFBBC04),
+          const Color(0xFF34A853),
+          const Color(0xFFA142F4),
+          const Color(0xFFFF6D00),
+          const Color(0xFF24C1E0),
+        ];
+        final genres = genreGroups.keys.toList();
+
+        return CustomScrollView(
+          physics: const BouncingScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: SafeArea(
+                bottom: false,
+                child: _buildYtmTopBar(skin, isHome: false, title: 'Explore'),
               ),
-            ]
-            else if (_libraryTab == 2)
-              LikedSongsSliver(
-                canPlay: _canPlay,
-                offlineDownloading: _offlineDownloading,
-                onDownloadOffline: _downloadOffline,
-                onDeleteTrack: _confirmDeleteTrack,
-                onPlayTrackList: _playTrackList,
-                onWebNotice: _webPlaybackNotice,
-                onAddToPlaylist: _addToPlaylist,
-              )
-            else if (_libraryTab == 3)
-              PlaylistsTabSliver(
-                canPlay: _canPlay,
-                playbackController: _pc,
-                onWebNotice: _webPlaybackNotice,
-                streamUrlFor: _streamUrlFor,
-              )
-            else if (_libraryTab == 4)
-              ArtistsSliver(
-                artistGroups: artistGroups,
-                subscribedArtists: subscribedArtists,
-                selectedArtist: _selectedArtist,
-                canPlay: _canPlay,
-                offlineDownloading: _offlineDownloading,
-                onSelectArtist: (artist) =>
-                    setState(() => _selectedArtist = artist),
-                onClearArtist: () =>
-                    setState(() => _selectedArtist = null),
-                onPlayTrackList: _playTrackList,
-                onDownloadOffline: _downloadOffline,
-                onDeleteTrack: _confirmDeleteTrack,
-                onWebNotice: _webPlaybackNotice,
-              )
-            else if (_libraryTab == 5)
-              GenresSliver(
-                genreGroups: genreGroups,
-                selectedGenre: _selectedGenre,
-                canPlay: _canPlay,
-                offlineDownloading: _offlineDownloading,
-                onSelectGenre: (genre) =>
-                    setState(() => _selectedGenre = genre),
-                onClearGenre: () =>
-                    setState(() => _selectedGenre = null),
-                onPlayTrackList: _playTrackList,
-                onDownloadOffline: _downloadOffline,
-                onDeleteTrack: _confirmDeleteTrack,
-                onWebNotice: _webPlaybackNotice,
-              )
-            else if (_libraryTab == 6)
-              SmartMixesSliver(
-                smartMixes: smartMixes,
-                canPlay: _canPlay,
-                onPlayTrackList: _playTrackList,
-              )
-            else if (_libraryTab == 7)
-              OfflineTracksSliver(
-                currentTrackId: _currentTrackId,
-                canPlay: _canPlay,
-                playbackController: _pc,
-                onDeleteOffline: _confirmDeleteOffline,
-                onWebNotice: _webPlaybackNotice,
-                streamUrlFor: _streamUrlFor,
-              )
-            else if (_libraryTab == 8)
-              PhoneSongsSliver(
-                phoneSongs: _phoneSongs,
-                playbackController: _pc,
-              )
-            else if (_libraryTab == 9)
-              HistorySliver(
-                canPlay: _canPlay,
-                offlineDownloading: _offlineDownloading,
-                onDownloadOffline: _downloadOffline,
-                onDeleteTrack: _confirmDeleteTrack,
-                onPlayTrackList: _playTrackList,
-                onWebNotice: _webPlaybackNotice,
-                onAddToPlaylist: _addToPlaylist,
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                child: Row(
+                  children: List.generate(quickTiles.length, (i) {
+                    final q = quickTiles[i];
+                    return Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.only(left: i > 0 ? 10 : 0),
+                        child: Material(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : skin.bg1,
+                          borderRadius: BorderRadius.circular(10),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () {
+                              setState(() {
+                                _libraryTab = q.targetTab;
+                                _selectedArtist = null;
+                                _selectedGenre = null;
+                              });
+                              _onBottomNavTap(2);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 14,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(q.icon, color: skin.fg, size: 22),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    q.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: skin.fg,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
               ),
+            ),
+            if (genres.isNotEmpty) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Text(
+                    'Moods & genres',
+                    style: TextStyle(
+                      color: skin.fg,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.4,
+                    ),
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                sliver: SliverGrid(
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    childAspectRatio: 2.8,
+                  ),
+                  delegate: SliverChildBuilderDelegate(
+                    (context, idx) {
+                      final g = genres[idx];
+                      final count = genreGroups[g]?.length ?? 0;
+                      final stripe = genreColors[idx % genreColors.length];
+                      final cleanName = g.replaceFirst(RegExp(r'^[^\w\u0370-\u03FF]+\s*'), '');
+                      return Material(
+                        color: isDark
+                            ? const Color(0xFF1F1F1F)
+                            : skin.bg1,
+                        borderRadius: BorderRadius.circular(8),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () {
+                            setState(() {
+                              _libraryTab = 5;
+                              _selectedGenre = g;
+                              _selectedArtist = null;
+                            });
+                            _onBottomNavTap(2);
+                          },
+                          child: Row(
+                            children: [
+                              Container(width: 5, color: stripe),
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 8,
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        cleanName.isNotEmpty ? cleanName : g,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: skin.fg,
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      Text(
+                                        '$count tracks',
+                                        style: TextStyle(
+                                          color: skin.textMuted,
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                    childCount: genres.length,
+                  ),
+                ),
+              ),
+            ],
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Text(
+                  'Mixes for you',
+                  style: TextStyle(
+                    color: skin.fg,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.4,
+                  ),
+                ),
+              ),
+            ),
+            SmartMixesSliver(
+              smartMixes: smartMixes,
+              canPlay: _canPlay,
+              onPlayTrackList: _playTrackList,
+            ),
             SliverToBoxAdapter(
               child: SizedBox(
-                height: (_hasActivePlayback ? 156 : 72) +
+                height: (_hasActivePlayback ? 136 : 74) +
                     MediaQuery.paddingOf(context).bottom,
               ),
             ),
@@ -1498,179 +1483,653 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     );
   }
 
+  Widget _buildLibraryTabs(
+    int trackCount,
+    int artistCount,
+    int genreCount,
+    int mixCount,
+    AppSkin skin,
+  ) {
+    final isDark = skin.isDark;
+    final chips = <(String label, int tab)>[
+      ('Playlists', 3),
+      ('Songs', 1),
+      ('Likes', 2),
+      ('History', 9),
+      ('Artists', 4),
+      ('Offline', 7),
+      if (!kIsWeb && Platform.isAndroid) ('Phone', 8),
+      ('Genres', 5),
+      ('Mixes', 6),
+    ];
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: chips.map((c) {
+          final isSelected = _libraryTab == c.$2;
+          final bg = isSelected
+              ? (isDark ? Colors.white : skin.fg)
+              : (isDark ? Colors.white.withValues(alpha: 0.10) : skin.bg1);
+          final fg = isSelected
+              ? (isDark ? Colors.black : skin.bg0)
+              : (isDark ? Colors.white : skin.fg);
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () {
+                setState(() {
+                  _libraryTab = isSelected ? -1 : c.$2;
+                  _selectedArtist = null;
+                  _selectedGenre = null;
+                });
+                if (c.$2 == 6 && !isSelected) {
+                  final currentTracks = MusicRepository.instance.tracks.value;
+                  final mixes = _generateSmartMixes(currentTracks, skin);
+                  for (final mix in mixes.values.take(2)) {
+                    for (final track
+                        in mix.list.where((x) => x.duration > 0 && x.duration <= 600).take(1)) {
+                      PlaybackController.instance.precacheTrack(track.id);
+                    }
+                  }
+                }
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: isSelected
+                        ? Colors.transparent
+                        : (isDark
+                            ? Colors.white.withValues(alpha: 0.12)
+                            : skin.bg2),
+                    width: 0.8,
+                  ),
+                ),
+                child: Text(
+                  c.$1,
+                  style: TextStyle(
+                    color: fg,
+                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
+  Widget _buildLibraryHubSliver({
+    required int trackCount,
+    required int artistCount,
+    required int genreCount,
+    required int mixCount,
+    required AppSkin skin,
+  }) {
+    final offlineCount = MusicRepository.instance.offlineTracks.value.length;
+    final likedCount = MusicRepository.instance.likedTracks.value.length;
+    final playlists = MusicRepository.instance.playlists.value;
+    final historyCount = MusicRepository.instance.listeningHistory.value.length;
+    final isDark = skin.isDark;
+    final tileBg = isDark ? const Color(0xFF1E1E1E) : skin.bg2;
+
+    Widget leadingSquare(Widget child, {Gradient? gradient, Color? bg}) {
+      return Container(
+        width: 52,
+        height: 52,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(4),
+          color: bg ?? tileBg,
+          gradient: gradient,
+        ),
+        alignment: Alignment.center,
+        child: child,
+      );
+    }
+
+    Widget libraryRow({
+      required Widget leading,
+      required String title,
+      required String subtitle,
+      required VoidCallback onTap,
+    }) {
+      return InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+          child: Row(
+            children: [
+              leading,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: skin.fg,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: skin.textMuted,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: skin.textMuted.withValues(alpha: 0.45),
+                size: 20,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SliverList(
+      delegate: SliverChildListDelegate([
+        const SizedBox(height: 6),
+        libraryRow(
+          leading: leadingSquare(
+            const Icon(Icons.thumb_up_rounded, color: Colors.white, size: 22),
+            gradient: const LinearGradient(
+              colors: [Color(0xFF450AF5), Color(0xFFC4EFD9)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+          title: 'Liked Music',
+          subtitle: 'Auto playlist · $likedCount songs',
+          onTap: () => setState(() => _libraryTab = 2),
+        ),
+        libraryRow(
+          leading: leadingSquare(
+            Icon(Icons.history_rounded, color: skin.fg, size: 24),
+          ),
+          title: 'History',
+          subtitle: 'Recently played · $historyCount items',
+          onTap: () => setState(() => _libraryTab = 9),
+        ),
+        libraryRow(
+          leading: leadingSquare(
+            Icon(Icons.download_done_rounded, color: skin.fg, size: 24),
+          ),
+          title: 'Downloads',
+          subtitle: 'Offline on device · $offlineCount songs',
+          onTap: () => setState(() => _libraryTab = 7),
+        ),
+        libraryRow(
+          leading: leadingSquare(
+            Icon(Icons.music_note_rounded, color: skin.fg, size: 24),
+          ),
+          title: 'Songs',
+          subtitle: 'Library vault · $trackCount songs',
+          onTap: () => setState(() => _libraryTab = 1),
+        ),
+        if (!kIsWeb && Platform.isAndroid)
+          libraryRow(
+            leading: leadingSquare(
+              Icon(Icons.smartphone_rounded, color: skin.fg, size: 24),
+            ),
+            title: 'Device files',
+            subtitle: 'Phone audio · ${_phoneSongs.length} songs',
+            onTap: () => setState(() => _libraryTab = 8),
+          ),
+        if (playlists.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 6),
+            child: Text(
+              'Playlists',
+              style: TextStyle(
+                color: skin.textMuted,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          for (final pl in playlists)
+            libraryRow(
+              leading: pl.coverArtUrl.isNotEmpty
+                  ? MusicCoverArt(
+                      url: pl.coverArtUrl,
+                      size: 52,
+                      borderRadius: 4,
+                      showShadow: false,
+                    )
+                  : leadingSquare(
+                      Icon(Icons.queue_music_rounded, color: skin.fg, size: 24),
+                    ),
+              title: pl.name,
+              subtitle: 'Playlist · ${pl.trackCount} track${pl.trackCount == 1 ? '' : 's'}',
+              onTap: () => _openPlaylistDetail(pl),
+            ),
+        ],
+      ]),
+    );
+  }
+
+  Widget _buildLibrary(AppSkin skin) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        MusicRepository.instance.tracks,
+        MusicRepository.instance.likedTracks,
+        MusicRepository.instance.playlists,
+        MusicRepository.instance.listeningHistory,
+        MusicRepository.instance.ytmArtists,
+        MusicRepository.instance.offlineTracks,
+      ]),
+      builder: (context, _) {
+        final tracks = MusicRepository.instance.tracks.value;
+        final subscribedArtists = MusicRepository.instance.ytmArtists.value;
+        final downloaded = tracks
+            .where((t) => t.album.isNotEmpty || t.duration > 0)
+            .toList();
+        final list = downloaded.isNotEmpty ? downloaded : tracks;
+
+        final artistGroups = _groupTracksByArtist(list);
+        final localArtistNames = artistGroups.keys.map((n) => n.toLowerCase()).toSet();
+        final totalArtistCount = artistGroups.length +
+            subscribedArtists
+                .where((a) =>
+                    a.name.trim().isNotEmpty &&
+                    !localArtistNames.contains(a.name.trim().toLowerCase()))
+                .length;
+        final genreGroups = _groupTracksByGenre(list);
+        final smartMixes = _generateSmartMixes(list, skin);
+
+        return RefreshIndicator(
+          color: skin.isDark ? Colors.white : skin.accent,
+          backgroundColor: skin.bg1,
+          onRefresh: () => MusicRepository.instance.refresh(),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(
+              parent: BouncingScrollPhysics(),
+            ),
+            slivers: [
+              SliverToBoxAdapter(
+                child: SafeArea(
+                  bottom: false,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildYtmTopBar(skin, isHome: false, title: 'Library'),
+                      const SizedBox(height: 2),
+                      _buildLibraryTabs(
+                        list.length,
+                        totalArtistCount,
+                        genreGroups.length,
+                        smartMixes.length,
+                        skin,
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                  ),
+                ),
+              ),
+              if (_libraryTab == -1)
+                _buildLibraryHubSliver(
+                  trackCount: list.length,
+                  artistCount: totalArtistCount,
+                  genreCount: genreGroups.length,
+                  mixCount: smartMixes.length,
+                  skin: skin,
+                )
+              else if (_libraryTab == 1) ...[
+                SliverToBoxAdapter(
+                  child: AllTracksFilterBar(
+                    controller: _localFilterCtrl,
+                    sortOption: _trackSortOption,
+                    onQueryChanged: (q) => setState(() => _localTrackFilter = q),
+                    onSortOptionChanged: (opt) =>
+                        setState(() => _trackSortOption = opt),
+                    totalCount: list.length,
+                    filteredCount: filterAndSortTracks(
+                      list,
+                      query: _localTrackFilter,
+                      sortOption: _trackSortOption,
+                    ).length,
+                    onClearQuery: () {
+                      _localFilterCtrl.clear();
+                      setState(() => _localTrackFilter = '');
+                    },
+                  ),
+                ),
+                AllTracksSliver(
+                  tracks: filterAndSortTracks(
+                    list,
+                    query: _localTrackFilter,
+                    sortOption: _trackSortOption,
+                  ),
+                  offlineDownloading: _offlineDownloading,
+                  canPlay: _canPlay,
+                  onDownloadOffline: _downloadOffline,
+                  onDeleteTrack: _confirmDeleteTrack,
+                  onPlay: _playTrackList,
+                  onWebNotice: _webPlaybackNotice,
+                  onAddToPlaylist: _addToPlaylist,
+                  emptyMessage: _localTrackFilter.trim().isNotEmpty
+                      ? 'No tracks match "$_localTrackFilter".\nTry clearing or adjusting your search.'
+                      : null,
+                ),
+              ] else if (_libraryTab == 2)
+                LikedSongsSliver(
+                  canPlay: _canPlay,
+                  offlineDownloading: _offlineDownloading,
+                  onDownloadOffline: _downloadOffline,
+                  onDeleteTrack: _confirmDeleteTrack,
+                  onPlayTrackList: _playTrackList,
+                  onWebNotice: _webPlaybackNotice,
+                  onAddToPlaylist: _addToPlaylist,
+                )
+              else if (_libraryTab == 3)
+                PlaylistsTabSliver(
+                  canPlay: _canPlay,
+                  playbackController: _pc,
+                  onWebNotice: _webPlaybackNotice,
+                  streamUrlFor: _streamUrlFor,
+                )
+              else if (_libraryTab == 4)
+                ArtistsSliver(
+                  artistGroups: artistGroups,
+                  subscribedArtists: subscribedArtists,
+                  selectedArtist: _selectedArtist,
+                  canPlay: _canPlay,
+                  offlineDownloading: _offlineDownloading,
+                  onSelectArtist: (artist) =>
+                      setState(() => _selectedArtist = artist),
+                  onClearArtist: () => setState(() => _selectedArtist = null),
+                  onPlayTrackList: _playTrackList,
+                  onDownloadOffline: _downloadOffline,
+                  onDeleteTrack: _confirmDeleteTrack,
+                  onWebNotice: _webPlaybackNotice,
+                )
+              else if (_libraryTab == 5)
+                GenresSliver(
+                  genreGroups: genreGroups,
+                  selectedGenre: _selectedGenre,
+                  canPlay: _canPlay,
+                  offlineDownloading: _offlineDownloading,
+                  onSelectGenre: (genre) =>
+                      setState(() => _selectedGenre = genre),
+                  onClearGenre: () => setState(() => _selectedGenre = null),
+                  onPlayTrackList: _playTrackList,
+                  onDownloadOffline: _downloadOffline,
+                  onDeleteTrack: _confirmDeleteTrack,
+                  onWebNotice: _webPlaybackNotice,
+                )
+              else if (_libraryTab == 6)
+                SmartMixesSliver(
+                  smartMixes: smartMixes,
+                  canPlay: _canPlay,
+                  onPlayTrackList: _playTrackList,
+                )
+              else if (_libraryTab == 7)
+                OfflineTracksSliver(
+                  currentTrackId: _currentTrackId,
+                  canPlay: _canPlay,
+                  playbackController: _pc,
+                  onDeleteOffline: _confirmDeleteOffline,
+                  onWebNotice: _webPlaybackNotice,
+                  streamUrlFor: _streamUrlFor,
+                )
+              else if (_libraryTab == 8)
+                PhoneSongsSliver(
+                  phoneSongs: _phoneSongs,
+                  playbackController: _pc,
+                )
+              else if (_libraryTab == 9)
+                HistorySliver(
+                  canPlay: _canPlay,
+                  offlineDownloading: _offlineDownloading,
+                  onDownloadOffline: _downloadOffline,
+                  onDeleteTrack: _confirmDeleteTrack,
+                  onPlayTrackList: _playTrackList,
+                  onWebNotice: _webPlaybackNotice,
+                  onAddToPlaylist: _addToPlaylist,
+                ),
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: (_hasActivePlayback ? 136 : 74) +
+                      MediaQuery.paddingOf(context).bottom,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSearchOverlay(AppSkin skin) {
+    return ColoredBox(
+      color: skin.isDark ? const Color(0xFF030303) : skin.bg0,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: (_hasActivePlayback ? 118.0 : 58.0) +
+                MediaQuery.paddingOf(context).bottom,
+          ),
+          child: PowerampSearchView(
+            controller: _searchCtrl,
+            remoteResults: _results,
+            richArtists: _richArtists,
+            richAlbums: _richAlbums,
+            richTopHit: _richTopHit,
+            isSearching: _isSearching,
+            searchError: _searchError,
+            onBack: () {
+              setState(() {
+                _showSearchOverlay = false;
+                _searchCtrl.clear();
+                _onSearchChanged('');
+              });
+            },
+            onQueryChanged: _onSearchChanged,
+            onRetrySearch: () => _search(_searchCtrl.text.trim()),
+            onClear: () {
+              _searchCtrl.clear();
+              _onSearchChanged('');
+            },
+            onPlayTrack: (t) {
+              if (!_canPlay) {
+                _webPlaybackNotice(t);
+                return;
+              }
+              final item = PlaybackItem(
+                id: t.id,
+                url: _streamUrlFor(t.id),
+                title: t.title,
+                artist: t.artist,
+                artistId: t.artistId,
+                thumbnail: t.thumbnail,
+                album: t.album,
+                albumId: t.albumId,
+              );
+              _pc.playTrackAndStartRadio(item);
+              _openNowPlaying(t);
+            },
+            onPlayTrackList: (list, index) {
+              if (_searchCtrl.text.trim().isNotEmpty && _results.isNotEmpty) {
+                final target = (index >= 0 && index < list.length)
+                    ? list[index]
+                    : list.first;
+                if (!_canPlay) {
+                  _webPlaybackNotice(target);
+                  return;
+                }
+                final item = PlaybackItem(
+                  id: target.id,
+                  url: _streamUrlFor(target.id),
+                  title: target.title,
+                  artist: target.artist,
+                  artistId: target.artistId,
+                  thumbnail: target.thumbnail,
+                  album: target.album,
+                  albumId: target.albumId,
+                );
+                _pc.playTrackAndStartRadio(item);
+                _openNowPlaying(target);
+                return;
+              }
+              _playTrackList(list, index);
+              if (_canPlay && index >= 0 && index < list.length) {
+                _openNowPlaying(list[index]);
+              }
+            },
+            recommendedTracks: _recommendedTracks,
+            dailyMixTracks: _dailyMixTracks,
+            onDownloadTrack: _download,
+            onAddToPlaylist: _addToPlaylist,
+            onOpenPlaylist: _openPlaylistDetail,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: AppSkinManager.currentSkinNotifier,
       builder: (context, _) {
         final skin = AppSkinManager.currentSkin;
-        return Scaffold(
-          backgroundColor: skin.bg0,
-          body: Stack(
-            children: [
-              // Isolated ambient artwork backdrop (zero full-screen blur shader).
-              Positioned.fill(
-                child: ListenableBuilder(
-                  listenable: _pc,
-                  builder: (context, _) {
-                    final activeThumb = _pc.currentItem?.thumbnail.isNotEmpty == true
-                        ? _pc.currentItem!.thumbnail
-                        : _currentThumbnail;
-                    final activeId = _pc.currentItem?.id.isNotEmpty == true
-                        ? _pc.currentItem!.id
-                        : _currentTrackId;
-                    return MusicAmbientBackdrop(
-                      thumbnailUrl: activeThumb,
-                      trackId: activeId,
-                      filePath: _pc.currentItem?.filePath,
-                    );
-                  },
-                ),
-              ),
-              // Main Swipeable Views: 0 = Library, 1 = Equalizer & Tone/Reverb, 2 = 1:1 Poweramp Search
-              RepaintBoundary(
-                child: ExcludeFocus(
-                  excluding: _detailStack.isNotEmpty,
-                  child: PageView(
-                  controller: _pageController,
-                  onPageChanged: (idx) {
-                    if (_bottomNavIndex != idx) {
-                      setState(() => _bottomNavIndex = idx);
-                    }
-                  },
-                  children: [
-                  // Page 0: Library / Vault
-                  _buildLibrary(skin),
-
-                  // Page 1: Equalizer & Tone/Reverb (Embedded 1:1 Poweramp Mode)
-                  SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        bottom: _hasActivePlayback ? 140 : 70,
-                      ),
-                      child: const PowerampEqualizerModal(
-                        isEmbedded: true,
-                        initialMode: 0,
-                      ),
-                    ),
-                  ),
-
-                  // Page 2: 1:1 Poweramp Search & Categories (Screenshots 2 & 3)
-                  SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        bottom: _hasActivePlayback ? 140 : 70,
-                      ),
-                      child: PowerampSearchView(
-                        controller: _searchCtrl,
-                        remoteResults: _results,
-                        richArtists: _richArtists,
-                        richAlbums: _richAlbums,
-                        richTopHit: _richTopHit,
-                        isSearching: _isSearching,
-                        searchError: _searchError,
-                        onQueryChanged: _onSearchChanged,
-                        onRetrySearch: () => _search(_searchCtrl.text.trim()),
-                        onClear: () {
-                          _searchCtrl.clear();
-                          _onSearchChanged('');
-                        },
-                        onPlayTrack: (t) {
-                          if (!_canPlay) {
-                            _webPlaybackNotice(t);
-                            return;
-                          }
-                          final item = PlaybackItem(
-                            id: t.id,
-                            url: _streamUrlFor(t.id),
-                            title: t.title,
-                            artist: t.artist,
-                            artistId: t.artistId,
-                            thumbnail: t.thumbnail,
-                            album: t.album,
-                            albumId: t.albumId,
-                          );
-                          _pc.playTrackAndStartRadio(item);
-                          _openNowPlaying(t);
-                        },
-                        onPlayTrackList: (list, index) {
-                          if (_searchCtrl.text.trim().isNotEmpty && _results.isNotEmpty) {
-                            final target = (index >= 0 && index < list.length) ? list[index] : list.first;
-                            if (!_canPlay) {
-                              _webPlaybackNotice(target);
-                              return;
-                            }
-                            final item = PlaybackItem(
-                              id: target.id,
-                              url: _streamUrlFor(target.id),
-                              title: target.title,
-                              artist: target.artist,
-                              artistId: target.artistId,
-                              thumbnail: target.thumbnail,
-                              album: target.album,
-                              albumId: target.albumId,
-                            );
-                            _pc.playTrackAndStartRadio(item);
-                            _openNowPlaying(target);
-                            return;
-                          }
-                          _playTrackList(list, index);
-                          if (_canPlay && index >= 0 && index < list.length) {
-                            _openNowPlaying(list[index]);
-                          }
-                        },
-                        recommendedTracks: _recommendedTracks,
-                        dailyMixTracks: _dailyMixTracks,
-                        onDownloadTrack: _download,
-                        onAddToPlaylist: _addToPlaylist,
-                        onOpenPlaylist: _openPlaylistDetail,
-                      ),
-                    ),
-                  ),
-                ],
-                ),
-                ),
-              ),
-
-              // Persistent Artist / Album Detail Pages (keeps Mini Player & Bottom Nav alive!)
-              if (_detailStack.isNotEmpty)
+        final bgCanvas = skin.isDark ? const Color(0xFF030303) : skin.bg0;
+        return PopScope(
+          canPop: !_showSearchOverlay && _detailStack.isEmpty,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (_detailStack.isNotEmpty) {
+              setState(() => _detailStack.removeLast());
+            } else if (_showSearchOverlay) {
+              setState(() {
+                _showSearchOverlay = false;
+                _searchCtrl.clear();
+                _onSearchChanged('');
+              });
+            }
+          },
+          child: Scaffold(
+            backgroundColor: bgCanvas,
+            body: Stack(
+              children: [
+                // Subtle ambient tint behind YouTube Music dark canvas
                 Positioned.fill(
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 260),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, anim) {
-                      return FadeTransition(
-                        opacity: anim,
-                        child: SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0.08, 0),
-                            end: Offset.zero,
-                          ).animate(anim),
-                          child: child,
+                  child: ListenableBuilder(
+                    listenable: _pc,
+                    builder: (context, _) {
+                      final activeThumb = _pc.currentItem?.thumbnail.isNotEmpty == true
+                          ? _pc.currentItem!.thumbnail
+                          : _currentThumbnail;
+                      final activeId = _pc.currentItem?.id.isNotEmpty == true
+                          ? _pc.currentItem!.id
+                          : _currentTrackId;
+                      return Opacity(
+                        opacity: 0.45,
+                        child: MusicAmbientBackdrop(
+                          thumbnailUrl: activeThumb,
+                          trackId: activeId,
+                          filePath: _pc.currentItem?.filePath,
                         ),
                       );
                     },
-                    child: _buildDetailRoute(_detailStack.last),
                   ),
                 ),
 
-              // Persistent Bottom Dock: Poweramp Mini Player + 4-Destination Bottom Nav Bar
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_hasActivePlayback)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
-                        child: GestureDetector(
+                // Main 4 YouTube Music pages: 0 = Home, 1 = Explore, 2 = Library, 3 = EQ
+                RepaintBoundary(
+                  child: ExcludeFocus(
+                    excluding: _detailStack.isNotEmpty || _showSearchOverlay,
+                    child: PageView(
+                      controller: _pageController,
+                      onPageChanged: (idx) {
+                        if (_bottomNavIndex != idx) {
+                          setState(() => _bottomNavIndex = idx);
+                        }
+                      },
+                      children: [
+                        _buildHomePage(skin),
+                        _buildExplorePage(skin),
+                        _buildLibrary(skin),
+                        SafeArea(
+                          bottom: false,
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                              bottom: (_hasActivePlayback ? 118.0 : 58.0) +
+                                  MediaQuery.paddingOf(context).bottom,
+                            ),
+                            child: const PowerampEqualizerModal(
+                              isEmbedded: true,
+                              initialMode: 0,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Full-screen Search Overlay (keeps Mini Player + Bottom Nav alive)
+                if (_showSearchOverlay)
+                  Positioned.fill(child: _buildSearchOverlay(skin)),
+
+                // Persistent Artist / Album Detail Pages
+                if (_detailStack.isNotEmpty)
+                  Positioned.fill(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 240),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, anim) {
+                        return FadeTransition(
+                          opacity: anim,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0.06, 0),
+                              end: Offset.zero,
+                            ).animate(anim),
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: _buildDetailRoute(_detailStack.last),
+                    ),
+                  ),
+
+                // Edge-to-edge YouTube Music bottom dock: Mini Player + 4-tab Bottom Nav
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_hasActivePlayback)
+                        GestureDetector(
                           onVerticalDragEnd: (details) {
-                            if (details.primaryVelocity != null && details.primaryVelocity! < -200) {
+                            if (details.primaryVelocity != null &&
+                                details.primaryVelocity! < -200) {
                               _openNowPlaying();
                             }
                           },
@@ -1685,22 +2144,23 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                             currentArtist: _pc.currentItem?.artist.isNotEmpty == true
                                 ? _pc.currentItem!.artist
                                 : _currentArtist,
-                            currentThumbnail: _pc.currentItem?.thumbnail.isNotEmpty == true
-                                ? _pc.currentItem!.thumbnail
-                                : _currentThumbnail,
+                            currentThumbnail:
+                                _pc.currentItem?.thumbnail.isNotEmpty == true
+                                    ? _pc.currentItem!.thumbnail
+                                    : _currentThumbnail,
                             onTap: _openNowPlaying,
                             onOpenLyrics: _openLyrics,
                           ),
                         ),
+                      PowerampBottomNavBar(
+                        currentIndex: _bottomNavIndex,
+                        onTap: _onBottomNavTap,
                       ),
-                    PowerampBottomNavBar(
-                      currentIndex: _bottomNavIndex,
-                      onTap: _onBottomNavTap,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },

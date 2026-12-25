@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../../../../theme/app_skin_manager.dart';
-import '../../../../../theme/life_tokens.dart';
 
-/// Compact opaque skin-matched 4-destination bottom navigation bar for Music
-/// with wired tooltips and accessible semantic labels.
+/// YouTube Music-style labeled 4-destination bottom navigation bar
+/// (Home, Explore, Library, EQ). Keeps the historical class name for
+/// backwards compatibility with existing imports.
 class PowerampBottomNavBar extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
@@ -17,65 +17,87 @@ class PowerampBottomNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
-    final animDuration = LifeTokens.motionDuration(context, LifeTokens.fast);
+    final barBg = skin.isDark ? const Color(0xFF0F0F0F) : skin.bg1;
+    final activeColor = skin.isDark ? Colors.white : skin.fg;
+    final inactiveColor = skin.isDark ? const Color(0xFFAAAAAA) : skin.textMuted;
 
-    final destinations = [
-      (icon: Icons.grid_view_rounded, tooltip: 'Library Hub'),
-      (icon: Icons.equalizer_rounded, tooltip: 'Equalizer & Tone'),
-      (icon: Icons.search_rounded, tooltip: 'Search Library'),
-      (icon: Icons.menu_rounded, tooltip: 'Music Menu'),
+    const destinations = [
+      (
+        icon: Icons.home_outlined,
+        activeIcon: Icons.home_filled,
+        label: 'Home',
+      ),
+      (
+        icon: Icons.explore_outlined,
+        activeIcon: Icons.explore_rounded,
+        label: 'Explore',
+      ),
+      (
+        icon: Icons.library_music_outlined,
+        activeIcon: Icons.library_music_rounded,
+        label: 'Library',
+      ),
+      (
+        icon: Icons.equalizer_outlined,
+        activeIcon: Icons.equalizer_rounded,
+        label: 'EQ',
+      ),
     ];
 
     return Material(
-      color: skin.bg1,
+      color: barBg,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: skin.bg1,
+          color: barBg,
           border: Border(
             top: BorderSide(
-              color: skin.bg2.withValues(alpha: 0.9),
-              width: 0.8,
+              color: skin.isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : skin.bg2,
+              width: 0.6,
             ),
           ),
         ),
         child: SafeArea(
           top: false,
           child: SizedBox(
-            height: 50,
+            height: 58,
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
               children: List.generate(destinations.length, (i) {
                 final isSelected = currentIndex == i;
                 final d = destinations[i];
+                final color = isSelected ? activeColor : inactiveColor;
                 return Expanded(
                   child: Semantics(
                     button: true,
                     selected: isSelected,
-                    label: d.tooltip,
-                    child: Tooltip(
-                      message: d.tooltip,
-                      child: InkWell(
-                        onTap: () => onTap(i),
-                        child: Center(
-                          child: AnimatedContainer(
-                            duration: animDuration,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? skin.accent.withValues(alpha: 0.16)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(LifeTokens.r16),
-                            ),
-                            child: Icon(
-                              d.icon,
-                              size: isSelected ? 23 : 21,
-                              color: isSelected ? skin.accent : skin.textMuted,
+                    label: d.label,
+                    child: InkWell(
+                      onTap: () => onTap(i),
+                      splashColor: Colors.white.withValues(alpha: 0.08),
+                      highlightColor: Colors.transparent,
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            isSelected ? d.activeIcon : d.icon,
+                            size: 24,
+                            color: color,
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            d.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: color,
+                              fontSize: 10.5,
+                              fontWeight:
+                                  isSelected ? FontWeight.w600 : FontWeight.w400,
+                              letterSpacing: 0.1,
                             ),
                           ),
-                        ),
+                        ],
                       ),
                     ),
                   ),

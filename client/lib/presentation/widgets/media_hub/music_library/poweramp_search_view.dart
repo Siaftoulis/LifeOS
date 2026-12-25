@@ -9,8 +9,8 @@ import 'components/poweramp_track_context_sheet.dart';
 import 'music_formatters.dart';
 import 'tabs/feed_home_sliver.dart';
 
-/// 1:1 Poweramp Search & Grouped Categories Screen matching Screenshots 2 & 3,
-/// enhanced with YouTube Music Top Hit, Artists, and Albums navigation.
+/// YouTube Music-style Search screen with Top Hit, Artists, Albums, and Songs.
+/// Retains the historical class name for compatibility with existing callers.
 class PowerampSearchView extends StatefulWidget {
   final TextEditingController controller;
   final ValueChanged<String> onQueryChanged;
@@ -28,6 +28,7 @@ class PowerampSearchView extends StatefulWidget {
   final void Function(MusicTrack track)? onAddToPlaylist;
   final void Function(Playlist playlist)? onOpenPlaylist;
   final VoidCallback? onRetrySearch;
+  final VoidCallback? onBack;
 
   const PowerampSearchView({
     super.key,
@@ -48,6 +49,7 @@ class PowerampSearchView extends StatefulWidget {
     this.onAddToPlaylist,
     this.onOpenPlaylist,
     this.onRetrySearch,
+    this.onBack,
   });
 
   final void Function(List<MusicTrack> tracks, int index)? onPlayTrackList;
@@ -57,18 +59,16 @@ class PowerampSearchView extends StatefulWidget {
 }
 
 class _PowerampSearchViewState extends State<PowerampSearchView> {
-  int _selectedFilterIndex = 0; // 0: All, 1: Albums, 2: Artists, 3: Album Artists, 4: Folders, 5: Genres
+  int _selectedFilterIndex = 0; // 0: All, 1: YouTube Music, 2: Albums, 3: Artists, ...
   bool _selectionMode = false;
   final Set<String> _selectedTrackIds = {};
 
   final List<String> _categories = [
     'All',
-    'YouTube Music',
+    'Songs',
     'Albums',
     'Artists',
-    'Album Artists',
-    'Folders',
-    'Genres',
+    'Local',
   ];
 
   @override
@@ -110,67 +110,88 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
           artistsMap.putIfAbsent(art, () => []).add(t);
         }
 
+        final isDark = skin.isDark;
+        final barBg = isDark ? const Color(0xFF212121) : skin.bg1;
+
         return Column(
           children: [
-            // Top Search Input Box (matching Screenshots 2 & 3)
+            // YouTube Music Top Search Input Bar
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              child: Container(
-                height: 46,
-                decoration: BoxDecoration(
-                  color: skin.bg1,
-                  borderRadius: BorderRadius.circular(23),
-                  border: Border.all(color: skin.bg2),
-                ),
-                child: Row(
-                  children: [
-                    const SizedBox(width: 14),
-                    Icon(Icons.search_rounded, color: skin.fg, size: 22),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: widget.controller,
-                        style: TextStyle(
-                          color: skin.fg,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        decoration: InputDecoration(
-                          hintText: 'Search songs, albums, artists...',
-                          hintStyle: TextStyle(color: skin.textMuted, fontSize: 15),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          disabledBorder: InputBorder.none,
-                          errorBorder: InputBorder.none,
-                          focusedErrorBorder: InputBorder.none,
-                          filled: false,
-                          isDense: true,
-                        ),
-                        onChanged: (val) {
-                          setState(() {});
-                          widget.onQueryChanged(val);
-                        },
-                        onSubmitted: (val) {
-                          setState(() {});
-                          widget.onQueryChanged(val);
-                        },
+              padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+              child: Row(
+                children: [
+                  if (widget.onBack != null)
+                    IconButton(
+                      icon: Icon(Icons.arrow_back_rounded, color: skin.fg, size: 24),
+                      tooltip: 'Back',
+                      onPressed: widget.onBack,
+                    )
+                  else
+                    const SizedBox(width: 8),
+                  Expanded(
+                    child: Container(
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: barBg,
+                        borderRadius: BorderRadius.circular(22),
+                      ),
+                      child: Row(
+                        children: [
+                          const SizedBox(width: 14),
+                          Icon(Icons.search_rounded, color: skin.textMuted, size: 20),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: widget.controller,
+                              autofocus: widget.onBack != null,
+                              style: TextStyle(
+                                color: skin.fg,
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                              decoration: InputDecoration(
+                                hintText: 'Search songs, albums, artists',
+                                hintStyle: TextStyle(color: skin.textMuted, fontSize: 14.5),
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                disabledBorder: InputBorder.none,
+                                errorBorder: InputBorder.none,
+                                focusedErrorBorder: InputBorder.none,
+                                filled: false,
+                                isDense: true,
+                              ),
+                              onChanged: (val) {
+                                setState(() {});
+                                widget.onQueryChanged(val);
+                              },
+                              onSubmitted: (val) {
+                                setState(() {});
+                                widget.onQueryChanged(val);
+                              },
+                            ),
+                          ),
+                          if (widget.controller.text.isNotEmpty)
+                            IconButton(
+                              icon: Icon(Icons.close_rounded, color: skin.textMuted, size: 20),
+                              onPressed: () {
+                                widget.onClear();
+                                setState(() {});
+                              },
+                            ),
+                        ],
                       ),
                     ),
-                    if (widget.controller.text.isNotEmpty)
-                      IconButton(
-                        icon: Icon(Icons.close_rounded, color: skin.textMuted, size: 20),
-                        onPressed: () {
-                          widget.onClear();
-                          setState(() {});
-                        },
-                      ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
             if (widget.isSearching)
-              const LinearProgressIndicator(minHeight: 2),
+              LinearProgressIndicator(
+                minHeight: 2,
+                color: isDark ? Colors.white : skin.accent,
+                backgroundColor: Colors.transparent,
+              ),
 
             if (query.isEmpty)
               Expanded(
@@ -741,44 +762,23 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
             fontSize: 14,
           ),
         ),
-        subtitle: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-              decoration: BoxDecoration(
-                color: skin.accent.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: skin.accent.withValues(alpha: 0.3)),
-              ),
-              child: Text(
-                'YTM ONLINE',
-                style: TextStyle(color: skin.accent, fontSize: 9, fontWeight: FontWeight.bold),
-              ),
+        subtitle: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => MusicNavigation.openArtist(
+            context,
+            artistId: t.artistId,
+            artistName: t.artist,
+            thumbnailHint: t.thumbnail,
+          ),
+          child: Text(
+            '${t.artist.isNotEmpty ? t.artist : "YouTube Music"}${t.duration > 0 ? " · ${formatTrackDuration(t.duration)}" : ""}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: skin.textMuted,
+              fontSize: 12.5,
             ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => MusicNavigation.openArtist(
-                  context,
-                  artistId: t.artistId,
-                  artistName: t.artist,
-                  thumbnailHint: t.thumbnail,
-                ),
-                child: Text(
-                  '${t.artist.isNotEmpty ? t.artist : "YouTube Music"}${t.duration > 0 ? " · ${formatTrackDuration(t.duration)}" : ""}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: skin.textMuted,
-                    fontSize: 11.5,
-                    decoration: TextDecoration.underline,
-                    decorationColor: skin.textMuted.withValues(alpha: 0.25),
-                  ),
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
         trailing: IconButton(
           icon: const Icon(Icons.download_rounded, size: 20),

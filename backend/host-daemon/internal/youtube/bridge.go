@@ -27,8 +27,10 @@ type cachedStreamEntry struct {
 }
 
 var (
-	bridgeMu  sync.Mutex
-	bridgeCmd *exec.Cmd
+	bridgeMu       sync.Mutex
+	bridgeCmd      *exec.Cmd
+	bridgeFailedAt time.Time
+	bridgeCooldown = 45 * time.Second
 
 	ytStreamCacheMu sync.RWMutex
 	ytStreamCache   = make(map[string]cachedStreamEntry)
@@ -81,11 +83,15 @@ func ensureBridge() error {
 	if bridgeHealthy() {
 		return nil
 	}
+	if !bridgeFailedAt.IsZero() && time.Since(bridgeFailedAt) < bridgeCooldown {
+		return fmt.Errorf("newpipe-bridge: cooling down after previous failure")
+	}
 	jar := os.Getenv("NEWPIPE_BRIDGE_JAR")
 	if jar == "" {
 		jar = "newpipe-bridge.jar"
 	}
 	if _, err := os.Stat(jar); err != nil {
+		bridgeFailedAt = time.Now()
 		return fmt.Errorf("newpipe-bridge: jar not found at %s (set NEWPIPE_BRIDGE_JAR)", jar)
 	}
 	log.Printf("Starting newpipe-bridge: java -jar %s", jar)
@@ -93,15 +99,18 @@ func ensureBridge() error {
 	cmd.Stdout = log.Writer()
 	cmd.Stderr = log.Writer()
 	if err := cmd.Start(); err != nil {
+		bridgeFailedAt = time.Now()
 		return fmt.Errorf("newpipe-bridge: spawn failed: %v", err)
 	}
 	bridgeCmd = cmd
 	for i := 0; i < 60; i++ {
 		time.Sleep(500 * time.Millisecond)
 		if bridgeHealthy() {
+			bridgeFailedAt = time.Time{}
 			return nil
 		}
 	}
+	bridgeFailedAt = time.Now()
 	return fmt.Errorf("newpipe-bridge: not healthy after 30s")
 }
 
@@ -267,22 +276,104 @@ func summarizeStderr(raw string) string {
 	return last
 }
 
-// ytDlpResolveStream resolves a direct progressive MP4 or live HLS URL with a strict 15s timeout.
-func ytDlpResolveStream(ctx context.Context, id string) (*streamMeta, error) {
-	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+// writeTempNetscapeCookies writes a Cookie HTTP header into a 0600 Netscape
+// cookies.txt temp file suitable for yt-dlp --cookies. Callers must os.Remove
+// the returned path.
+func writeTempNetscapeCookies(cookieHeader string) (string, error) {
+	cookieHeader = strings.TrimSpace(cookieHeader)
+	if cookieHeader == "" {
+		return "", fmt.Errorf("empty cookie header")
+	}
+	f, err := os.CreateTemp("", "lifeos-yt-cookies-*.txt")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(path)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+
+	var b strings.Builder
+	b.WriteString("# Netscape HTTP Cookie File\n")
+	expiry := time.Now().Add(365 * 24 * time.Hour).Unix()
+	written := 0
+	for _, part := range strings.Split(cookieHeader, ";") {
+		part = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(part, "\r", ""), "\n", ""))
+		if part == "" {
+			continue
+		}
+		eq := strings.IndexByte(part, '=')
+		if eq <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(part[:eq])
+		val := strings.TrimSpace(part[eq+1:])
+		if name == "" || strings.ContainsAny(name, " \t\r\n") || strings.ContainsAny(val, "\t\r\n") {
+			continue
+		}
+		secure := "TRUE"
+		b.WriteString(fmt.Sprintf(".youtube.com\tTRUE\t/\t%s\t%d\t%s\t%s\n", secure, expiry, name, val))
+		written++
+	}
+	if written == 0 {
+		_ = f.Close()
+		return "", fmt.Errorf("no valid cookie pairs found")
+	}
+	if _, err := f.WriteString(b.String()); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return path, nil
+}
+
+func activeGoogleCookiePath() (string, func()) {
+	prov := getGoogleAuthProvider()
+	if prov == nil || prov.GetSession == nil {
+		return "", func() {}
+	}
+	cookie, _, _, _, authValid, ok := prov.GetSession()
+	if !ok || !authValid || strings.TrimSpace(cookie) == "" {
+		return "", func() {}
+	}
+	path, err := writeTempNetscapeCookies(cookie)
+	if err != nil {
+		log.Printf("youtube yt-dlp: failed to prepare temp cookies file: %v", err)
+		return "", func() {}
+	}
+	return path, func() { _ = os.Remove(path) }
+}
+
+func runYtDlpResolveStream(ctx context.Context, id, cookiePath string) (*streamMeta, error) {
+	runCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(
-		runCtx,
-		resolveYtDlpPath(),
+	args := []string{
 		"--no-playlist",
 		"--no-warnings",
-		// Prefer H.264/AAC progressive MP4 first so ExoPlayer, Web, and Windows decode reliably.
+	}
+	if cookiePath != "" {
+		args = append(args, "--cookies", cookiePath)
+	}
+	// Prefer H.264/AAC progressive MP4 first so ExoPlayer, Web, and Windows decode reliably.
+	args = append(args,
 		"-f", "best[ext=mp4][vcodec^=avc1][acodec!=none]/best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
 		"--print", "%(is_live)s\t%(title)s\t%(url)s",
 		"https://www.youtube.com/watch?v="+id,
 	)
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(runCtx, resolveYtDlpPath(), args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -315,21 +406,44 @@ func ytDlpResolveStream(ctx context.Context, id string) (*streamMeta, error) {
 	return m, nil
 }
 
-// liveHlsFallback resolves the HLS manifest for live streams with a strict 15s timeout.
-func liveHlsFallback(ctx context.Context, id string) (string, error) {
-	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+// ytDlpResolveStream resolves a direct progressive MP4 or live HLS URL with bounded timeouts.
+// When a valid Google session is connected, it tries authenticated yt-dlp first and falls back once cookieless.
+func ytDlpResolveStream(ctx context.Context, id string) (*streamMeta, error) {
+	cookiePath, cleanup := activeGoogleCookiePath()
+	defer cleanup()
+
+	if cookiePath != "" {
+		meta, err := runYtDlpResolveStream(ctx, id, cookiePath)
+		if err == nil {
+			return meta, nil
+		}
+		// Fallback once without cookies (e.g., if session cookies trigger web client challenges).
+		fbMeta, fbErr := runYtDlpResolveStream(ctx, id, "")
+		if fbErr == nil {
+			return fbMeta, nil
+		}
+		return nil, fmt.Errorf("auth: %v; anon: %v", err, fbErr)
+	}
+	return runYtDlpResolveStream(ctx, id, "")
+}
+
+func runYtDlpLiveHls(ctx context.Context, id, cookiePath string) (string, error) {
+	runCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(
-		runCtx,
-		resolveYtDlpPath(),
+	args := []string{
 		"-f", "hls/live/best",
 		"-g",
 		"--no-playlist",
 		"--no-warnings",
-		"https://www.youtube.com/watch?v="+id,
-	)
+	}
+	if cookiePath != "" {
+		args = append(args, "--cookies", cookiePath)
+	}
+	args = append(args, "https://www.youtube.com/watch?v="+id)
+
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(runCtx, resolveYtDlpPath(), args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -346,4 +460,23 @@ func liveHlsFallback(ctx context.Context, id string) (string, error) {
 		return "", fmt.Errorf("untrusted hls url")
 	}
 	return hls, nil
+}
+
+// liveHlsFallback resolves the HLS manifest for live streams with bounded timeouts.
+func liveHlsFallback(ctx context.Context, id string) (string, error) {
+	cookiePath, cleanup := activeGoogleCookiePath()
+	defer cleanup()
+
+	if cookiePath != "" {
+		hls, err := runYtDlpLiveHls(ctx, id, cookiePath)
+		if err == nil {
+			return hls, nil
+		}
+		fbHls, fbErr := runYtDlpLiveHls(ctx, id, "")
+		if fbErr == nil {
+			return fbHls, nil
+		}
+		return "", fmt.Errorf("auth: %v; anon: %v", err, fbErr)
+	}
+	return runYtDlpLiveHls(ctx, id, "")
 }

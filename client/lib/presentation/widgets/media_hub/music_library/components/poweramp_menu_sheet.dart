@@ -4,6 +4,8 @@ import '../../../../../theme/app_skin_manager.dart';
 import '../../../../../theme/life_tokens.dart';
 import '../../../common/release_notes_sheet.dart';
 import '../poweramp_equalizer_modal.dart';
+import 'download_queue_sheet.dart';
+import 'music_stats_sheet.dart';
 import 'poweramp_settings_sheet.dart';
 
 /// Clean, skin-reactive LifeOS Music menu bottom sheet.
@@ -47,36 +49,26 @@ class PowerampMenuSheet extends StatelessWidget {
             ),
             const SizedBox(height: LifeTokens.s16),
             Text(
-              'LIFEOS MUSIC',
+              'Music',
               style: TextStyle(
                 color: skin.fg,
-                fontSize: 19,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1.6,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
               ),
             ),
-            const SizedBox(height: LifeTokens.s4),
-            Text(
-              'DSP Studio · Theme: ${skin.name}',
-              style: TextStyle(
-                color: skin.textMuted,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-            const SizedBox(height: LifeTokens.s16),
+            const SizedBox(height: LifeTokens.s12),
             ListTile(
-              leading: Icon(Icons.settings_rounded, color: skin.fg, size: 22),
+              leading: Icon(Icons.settings_outlined, color: skin.fg, size: 22),
               title: Text(
                 'Settings',
                 style: TextStyle(
                   color: skin.fg,
                   fontSize: 15,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
               subtitle: Text(
-                'Skins, home widget, lossless sources & audio',
+                'Theme, audio quality, lossless sources & home layout',
                 style: TextStyle(color: skin.textMuted, fontSize: 12),
               ),
               trailing: Icon(
@@ -90,17 +82,17 @@ class PowerampMenuSheet extends StatelessWidget {
               },
             ),
             ListTile(
-              leading: Icon(Icons.equalizer_rounded, color: skin.accent, size: 22),
+              leading: Icon(Icons.equalizer_rounded, color: skin.fg, size: 22),
               title: Text(
                 'Equalizer & Automix',
                 style: TextStyle(
                   color: skin.fg,
                   fontSize: 15,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
               subtitle: Text(
-                '10-band EQ, curve sculpting, Tone & Spatial 3D',
+                '10-band EQ, Tone, Spatial 3D & crossfade',
                 style: TextStyle(color: skin.textMuted, fontSize: 12),
               ),
               trailing: Icon(
@@ -114,9 +106,47 @@ class PowerampMenuSheet extends StatelessWidget {
               },
             ),
             ListTile(
+              leading: Icon(Icons.insights_rounded, color: skin.fg, size: 22),
+              title: Text(
+                'Listening stats',
+                style: TextStyle(
+                  color: skin.fg,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              subtitle: Text(
+                'Top artists, plays & listening time',
+                style: TextStyle(color: skin.textMuted, fontSize: 12),
+              ),
+              onTap: () {
+                Navigator.pop(context);
+                MusicStatsSheet.show(context);
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.download_outlined, color: skin.fg, size: 22),
+              title: Text(
+                'Downloads',
+                style: TextStyle(
+                  color: skin.fg,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              subtitle: Text(
+                'Manage active server downloads',
+                style: TextStyle(color: skin.textMuted, fontSize: 12),
+              ),
+              onTap: () {
+                Navigator.pop(context);
+                DownloadQueueSheet.show(context);
+              },
+            ),
+            ListTile(
               leading: Icon(Icons.new_releases_outlined, color: skin.fg, size: 22),
               title: Text(
-                'Changelog',
+                'Release notes',
                 style: TextStyle(
                   color: skin.fg,
                   fontSize: 15,

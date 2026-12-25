@@ -104,6 +104,9 @@ func StartYtmSyncWorker() {
 						_, _ = RunYtmFullSync(ctx)
 						cancel()
 					}
+					ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+					_ = backfillMissingTrackMetadata(ctx, 80)
+					cancel()
 				case <-outboxTicker.C:
 					if isYtmSyncActive() {
 						ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -355,7 +358,11 @@ func upsertSyncedTrackMetadata(t ytmTrackItem, now int64) {
 	if artist == "" {
 		artist = "Unknown Artist"
 	}
-	_, _ = DB.Exec(`
+	thumb := t.Thumbnail
+	if thumb == "" && isYouTubeVideoID(t.VideoID) {
+		thumb = "https://i.ytimg.com/vi/" + t.VideoID + "/hqdefault.jpg"
+	}
+	_, err := DB.Exec(`
 		INSERT INTO music_tracks (id, title, artist, album, file_path, thumbnail, thumbnail_url, yt_dlp_id, duration, added_at, updated_at)
 		VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
@@ -366,8 +373,123 @@ func upsertSyncedTrackMetadata(t ytmTrackItem, now int64) {
 			thumbnail_url = CASE WHEN excluded.thumbnail_url != '' AND (music_tracks.thumbnail_url = '' OR (music_tracks.thumbnail_url LIKE '%ytimg.com%' AND music_tracks.thumbnail_url NOT LIKE '%maxresdefault%')) THEN excluded.thumbnail_url ELSE music_tracks.thumbnail_url END,
 			duration = CASE WHEN excluded.duration > 0 AND music_tracks.duration <= 0 THEN excluded.duration ELSE music_tracks.duration END,
 			updated_at = excluded.updated_at`,
-		t.VideoID, t.Title, artist, t.Album, t.Thumbnail, t.Thumbnail, t.VideoID, t.Duration, now, now,
+		t.VideoID, t.Title, artist, t.Album, thumb, thumb, t.VideoID, t.Duration, now, now,
 	)
+	if err != nil {
+		log.Printf("music ytm sync: upsertSyncedTrackMetadata(%s) failed: %v", t.VideoID, err)
+		_, fbErr := DB.Exec(`
+			INSERT INTO music_tracks (id, title, artist, album, file_path, thumbnail, thumbnail_url, duration, added_at)
+			VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				title = CASE WHEN excluded.title != '' THEN excluded.title ELSE music_tracks.title END,
+				artist = CASE WHEN excluded.artist != '' AND excluded.artist != 'Unknown Artist' THEN excluded.artist ELSE music_tracks.artist END,
+				thumbnail = CASE WHEN excluded.thumbnail != '' THEN excluded.thumbnail ELSE music_tracks.thumbnail END,
+				thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE music_tracks.thumbnail_url END`,
+			t.VideoID, t.Title, artist, t.Album, thumb, thumb, t.Duration, now,
+		)
+		if fbErr != nil {
+			log.Printf("music ytm sync: fallback upsert(%s) failed: %v", t.VideoID, fbErr)
+		}
+	}
+}
+
+// backfillMissingTrackMetadata heals orphan listening_history / liked_songs /
+// playlist_tracks rows that lack a music_tracks title, artist, or thumbnail by
+// fetching videoDetails via InnerTube /player.
+func backfillMissingTrackMetadata(ctx context.Context, maxTracks int) int {
+	if DB == nil || maxTracks <= 0 {
+		return 0
+	}
+	rows, err := DB.Query(`
+		SELECT DISTINCT ids.track_id
+		FROM (
+			SELECT track_id FROM listening_history
+			UNION
+			SELECT id AS track_id FROM liked_songs
+			UNION
+			SELECT track_id FROM playlist_tracks
+		) ids
+		LEFT JOIN music_tracks mt ON mt.id = ids.track_id
+		WHERE length(ids.track_id) = 11
+		  AND (
+			mt.id IS NULL
+			OR COALESCE(trim(mt.title), '') = ''
+			OR mt.title LIKE 'Track %'
+			OR COALESCE(trim(mt.artist), '') IN ('', 'Unknown', 'Unknown Artist')
+			OR COALESCE(trim(NULLIF(mt.thumbnail, '')), trim(mt.thumbnail_url), '') = ''
+		  )
+		LIMIT ?`, maxTracks)
+	if err != nil {
+		log.Printf("music ytm backfill query failed: %v", err)
+		return 0
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil && isYouTubeVideoID(id) {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+
+	var credsPtr *YtmCredentials
+	if creds, ok := loadYtmCredentials(); ok {
+		credsPtr = &creds
+	}
+
+	healed := 0
+	now := time.Now().UnixMilli()
+	for _, vid := range ids {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := ytmThrottleWait(ctx); err != nil {
+			break
+		}
+		root, err := ytmPostFn(ctx, "player", map[string]any{"videoId": vid}, credsPtr)
+		if err != nil {
+			continue
+		}
+		vd, ok := root["videoDetails"].(map[string]any)
+		if !ok {
+			continue
+		}
+		title, _ := vd["title"].(string)
+		title = strings.TrimSpace(title)
+		if title == "" {
+			continue
+		}
+		author, _ := vd["author"].(string)
+		artist := cleanArtistToken(author)
+		if artist == "" {
+			artist = strings.TrimSpace(author)
+		}
+		var dur float64
+		if ls, ok := vd["lengthSeconds"].(string); ok {
+			if n, pErr := strconv.ParseFloat(strings.TrimSpace(ls), 64); pErr == nil {
+				dur = n
+			}
+		}
+		thumb := ""
+		if thObj, ok := vd["thumbnail"].(map[string]any); ok {
+			thumb = extractNestedThumbnail(thObj)
+		}
+		if thumb == "" {
+			thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg"
+		}
+		upsertSyncedTrackMetadata(ytmTrackItem{
+			VideoID:   vid,
+			Title:     title,
+			Artist:    artist,
+			Thumbnail: thumb,
+			Duration:  dur,
+		}, now)
+		healed++
+	}
+	if healed > 0 {
+		log.Printf("music ytm backfill: healed metadata for %d/%d orphan tracks", healed, len(ids))
+	}
+	return healed
 }
 
 func pullYtmLikedSongs(ctx context.Context, creds YtmCredentials) (int, error) {

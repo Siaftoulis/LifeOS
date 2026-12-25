@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
+import '../../../../../core/domain_repositories.dart';
 import '../../../../../core/music_playback/playback_controller.dart';
 import '../../../../../theme/app_skin_manager.dart';
+import 'heart_button.dart';
 import 'music_cover_art.dart';
 import 'poweramp_motion.dart';
 
+/// Edge-to-edge flat YouTube Music mini player docked directly above the
+/// bottom navigation bar with square artwork, like toggle, play/pause, and a
+/// flush 2px progress bar along the bottom edge.
 class MusicMiniPlayer extends StatelessWidget {
   const MusicMiniPlayer({
     super.key,
@@ -33,335 +38,249 @@ class MusicMiniPlayer extends StatelessWidget {
         final skin = context.skin;
         final player = playbackController.player;
         final activeItem = playbackController.currentItem;
-        final effectiveTrackId = activeItem?.id.isNotEmpty == true ? activeItem!.id : currentTrackId;
-        final effectiveTitle = activeItem?.title.isNotEmpty == true ? activeItem!.title : currentTitle;
-        final effectiveArtist = activeItem?.artist.isNotEmpty == true ? activeItem!.artist : currentArtist;
-        final effectiveThumbnail = activeItem?.thumbnail.isNotEmpty == true ? activeItem!.thumbnail : currentThumbnail;
+        final effectiveTrackId =
+            activeItem?.id.isNotEmpty == true ? activeItem!.id : currentTrackId;
+        final effectiveTitle =
+            activeItem?.title.isNotEmpty == true ? activeItem!.title : currentTitle;
+        final effectiveArtist =
+            activeItem?.artist.isNotEmpty == true ? activeItem!.artist : currentArtist;
+        final effectiveThumbnail = activeItem?.thumbnail.isNotEmpty == true
+            ? activeItem!.thumbnail
+            : currentThumbnail;
         final slideDir = playbackController.lastSkipDirection >= 0 ? 1.0 : -1.0;
 
         if (player == null || effectiveTrackId.isEmpty || activeItem == null) {
           return const SizedBox.shrink();
         }
 
+        final surface = skin.isDark ? const Color(0xFF212121) : skin.bg1;
+        final fg = skin.isDark ? Colors.white : skin.fg;
+        final muted = skin.isDark ? const Color(0xFFAAAAAA) : skin.textMuted;
+        final progressFill = skin.isDark ? Colors.white : skin.accent;
+        final progressTrack = skin.isDark
+            ? Colors.white.withValues(alpha: 0.16)
+            : skin.bg2;
+
+        final trackObj = MusicTrack(
+          id: effectiveTrackId,
+          title: effectiveTitle,
+          artist: effectiveArtist,
+          album: activeItem.album,
+          thumbnail: effectiveThumbnail,
+          thumbnailUrl: effectiveThumbnail,
+          duration: (player.duration?.inSeconds ?? 0).toDouble(),
+        );
+
         return GestureDetector(
-      onTap: onTap,
-      onVerticalDragEnd: (details) {
-        if (details.primaryVelocity != null && details.primaryVelocity! < -150) {
-          onTap();
-        }
-      },
-      onHorizontalDragEnd: (details) {
-        if (details.primaryVelocity != null) {
-          if (details.primaryVelocity! < -200) {
-            playbackController.next();
-          } else if (details.primaryVelocity! > 200) {
-            playbackController.previous();
-          }
-        }
-      },
-      child: RepaintBoundary(
-        child: Container(
-          decoration: BoxDecoration(
-            color: skin.bg1.withValues(alpha: skin.isOled ? 0.96 : 0.95),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: playbackController.isCrossfading
-                  ? skin.accent.withValues(alpha: 0.7)
-                  : skin.bg2,
-              width: playbackController.isCrossfading ? 1.2 : 0.9,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: skin.isOled ? 0.55 : 0.28),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              )
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: StreamBuilder<PlayerState>(
-              stream: player.playerStateStream,
-              builder: (context, snapshot) {
-                final playing = playbackController.isPlaying;
-                final loading = playbackController.isLoading;
+          onTap: onTap,
+          onVerticalDragEnd: (details) {
+            if (details.primaryVelocity != null && details.primaryVelocity! < -150) {
+              onTap();
+            }
+          },
+          onHorizontalDragEnd: (details) {
+            if (details.primaryVelocity != null) {
+              if (details.primaryVelocity! < -200) {
+                playbackController.next();
+              } else if (details.primaryVelocity! > 200) {
+                playbackController.previous();
+              }
+            }
+          },
+          child: RepaintBoundary(
+            child: Material(
+              color: surface,
+              child: StreamBuilder<PlayerState>(
+                stream: player.playerStateStream,
+                builder: (context, snapshot) {
+                  final playing = playbackController.isPlaying;
+                  final loading = playbackController.isLoading;
 
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (playbackController.isCrossfading)
-                      TweenAnimationBuilder<double>(
-                        tween: Tween<double>(
-                          begin: 0.0,
-                          end: playbackController.crossfadeProgress.clamp(0.05, 1.0),
-                        ),
-                        duration: const Duration(milliseconds: 120),
-                        builder: (context, value, _) {
-                          return LinearProgressIndicator(
-                            value: value,
-                            minHeight: 2.5,
-                            backgroundColor: Colors.transparent,
-                            color: skin.accent,
-                          );
-                        },
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
-                      child: Row(
-                        children: [
-                          AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 280),
-                            switchInCurve: Curves.easeOutCubic,
-                            switchOutCurve: Curves.easeInCubic,
-                            transitionBuilder: (child, anim) => FadeTransition(
-                              opacity: anim,
-                              child: ScaleTransition(
-                                scale: Tween<double>(begin: 0.9, end: 1.0).animate(anim),
-                                child: child,
-                              ),
-                            ),
-                            child: Hero(
-                              key: ValueKey('mini_art_$effectiveTrackId'),
-                              tag:
-                                  'now_playing_artwork_${effectiveTrackId.isEmpty ? "empty" : effectiveTrackId}',
-                              child: MusicCoverArt(
-                                url: effectiveThumbnail,
-                                trackId: effectiveTrackId,
-                                filePath: activeItem.filePath,
-                                size: 42,
-                                borderRadius: 6,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 260),
-                              switchInCurve: Curves.easeOutCubic,
-                              transitionBuilder: (child, anim) => FadeTransition(
-                                opacity: anim,
-                                child: SlideTransition(
-                                  position: Tween<Offset>(
-                                    begin: Offset(0.14 * slideDir, 0),
-                                    end: Offset.zero,
-                                  ).animate(anim),
-                                  child: child,
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        height: 58,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 4, 0),
+                          child: Row(
+                            children: [
+                              AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 220),
+                                child: Hero(
+                                  key: ValueKey('mini_art_$effectiveTrackId'),
+                                  tag: 'now_playing_artwork_$effectiveTrackId',
+                                  child: MusicCoverArt(
+                                    url: effectiveThumbnail,
+                                    trackId: effectiveTrackId,
+                                    filePath: activeItem.filePath,
+                                    size: 44,
+                                    borderRadius: 4,
+                                    showShadow: false,
+                                  ),
                                 ),
                               ),
-                              child: Column(
-                                key: ValueKey('mini_meta_$effectiveTrackId'),
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    effectiveTitle,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      color: skin.fg,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: AnimatedSwitcher(
+                                  duration: const Duration(milliseconds: 220),
+                                  transitionBuilder: (child, anim) => FadeTransition(
+                                    opacity: anim,
+                                    child: SlideTransition(
+                                      position: Tween<Offset>(
+                                        begin: Offset(0.10 * slideDir, 0),
+                                        end: Offset.zero,
+                                      ).animate(anim),
+                                      child: child,
                                     ),
                                   ),
-                                  const SizedBox(height: 2),
-                                  if (playbackController.playbackError != null)
-                                    Row(
-                                      children: [
-                                        Icon(Icons.error_outline_rounded,
-                                            size: 13, color: skin.red),
-                                        const SizedBox(width: 4),
-                                        Expanded(
-                                          child: Text(
-                                            playbackController.playbackError!,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              color: skin.red,
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    )
-                                  else
-                                    Row(
-                                      children: [
-                                        Flexible(
-                                          child: GestureDetector(
-                                            behavior: HitTestBehavior.opaque,
-                                            onTap: () => MusicNavigation.openArtist(
-                                              context,
-                                              artistId: activeItem.artistId,
-                                              artistName: effectiveArtist,
-                                              thumbnailHint: effectiveThumbnail,
-                                            ),
-                                            child: Text(
-                                              effectiveArtist.isNotEmpty
-                                                  ? effectiveArtist
-                                                  : 'LifeOS Audio',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                color: skin.textMuted,
-                                                fontSize: 12,
-                                                decoration: TextDecoration.underline,
-                                                decorationColor: skin.textMuted.withValues(alpha: 0.25),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        if (playbackController.isCrossfading) ...[
-                                          const SizedBox(width: 6),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 5, vertical: 1.5),
-                                            decoration: BoxDecoration(
-                                              color: skin.accent.withValues(alpha: 0.24),
-                                              borderRadius: BorderRadius.circular(4),
-                                            ),
-                                            child: Text(
-                                              'AUTOMIX',
-                                              style: TextStyle(
-                                                color: skin.accent,
-                                                fontSize: 8.5,
-                                                fontWeight: FontWeight.w800,
-                                                letterSpacing: 0.4,
-                                              ),
-                                            ),
-                                          ),
-                                        ] else if (playbackController.activeStreamType.isNotEmpty) ...[
-                                          const SizedBox(width: 6),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 5, vertical: 1.5),
-                                            decoration: BoxDecoration(
-                                              color: skin.accent.withValues(alpha: 0.15),
-                                              borderRadius: BorderRadius.circular(4),
-                                              border: Border.all(
-                                                color: skin.accent.withValues(alpha: 0.35),
-                                                width: 0.5,
-                                              ),
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(Icons.bolt_rounded, size: 10, color: skin.accent),
-                                                const SizedBox(width: 2),
-                                                Text(
-                                                  '${playbackController.activeStreamType.toUpperCase()}${playbackController.activeBitrate > 0 ? " ${playbackController.activeBitrate ~/ 1000}K" : ""}',
-                                                  style: TextStyle(
-                                                    color: skin.accent,
-                                                    fontSize: 8.5,
-                                                    fontWeight: FontWeight.w700,
-                                                    letterSpacing: 0.2,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            iconSize: 32,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                            tooltip: playing ? 'Pause' : 'Play',
-                            icon: Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                if (loading)
-                                  SizedBox(
-                                    width: 28,
-                                    height: 28,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: skin.accent.withValues(alpha: 0.5),
-                                    ),
-                                  ),
-                                Icon(
-                                  playing
-                                      ? Icons.pause_rounded
-                                      : Icons.play_arrow_rounded,
-                                  color: skin.fg,
-                                  size: 30,
-                                ),
-                              ],
-                            ),
-                            onPressed: playbackController.togglePlayPause,
-                          ),
-                        ],
-                      ),
-                    ),
-                    // Inset smooth progress bar (prevents thumb clipping over rounded pill corners)
-                    RepaintBoundary(
-                      child: StreamBuilder<Duration>(
-                      stream: player.positionStream,
-                      builder: (context, posSnap) {
-                        final pos = posSnap.data ?? Duration.zero;
-                        final dur = player.duration ?? Duration.zero;
-                        final totalMs = dur.inMilliseconds.toDouble();
-                        final ratio = totalMs > 0
-                            ? (pos.inMilliseconds.toDouble() / totalMs).clamp(0.0, 1.0)
-                            : 0.0;
-                        return Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 7),
-                          child: LayoutBuilder(
-                            builder: (ctx, constraints) {
-                              void seekAt(double dx) {
-                                if (totalMs <= 0 || constraints.maxWidth <= 0) return;
-                                final pct = (dx / constraints.maxWidth).clamp(0.0, 1.0);
-                                playbackController.seek(
-                                  Duration(milliseconds: (pct * totalMs).round()),
-                                );
-                              }
-
-                              return GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTapDown: (d) => seekAt(d.localPosition.dx),
-                                onHorizontalDragUpdate: (d) => seekAt(d.localPosition.dx),
-                                child: SizedBox(
-                                  height: 10,
-                                  child: Center(
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(2),
-                                      child: SizedBox(
-                                        height: 2.8,
-                                        width: double.infinity,
-                                        child: Stack(
-                                          children: [
-                                            Container(color: skin.bg2),
-                                            FractionallySizedBox(
-                                              widthFactor: ratio,
-                                              child: Container(
-                                                color: skin.accent,
-                                              ),
-                                            ),
-                                          ],
+                                  child: Column(
+                                    key: ValueKey('mini_meta_$effectiveTrackId'),
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        effectiveTitle,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: fg,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w500,
+                                          height: 1.2,
                                         ),
                                       ),
-                                    ),
+                                      const SizedBox(height: 1.5),
+                                      if (playbackController.playbackError != null)
+                                        Text(
+                                          playbackController.playbackError!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: skin.red,
+                                            fontSize: 12,
+                                          ),
+                                        )
+                                      else
+                                        Row(
+                                          children: [
+                                            Flexible(
+                                              child: GestureDetector(
+                                                behavior: HitTestBehavior.opaque,
+                                                onTap: () => MusicNavigation.openArtist(
+                                                  context,
+                                                  artistId: activeItem.artistId,
+                                                  artistName: effectiveArtist,
+                                                  thumbnailHint: effectiveThumbnail,
+                                                ),
+                                                child: Text(
+                                                  effectiveArtist.isNotEmpty
+                                                      ? effectiveArtist
+                                                      : 'YouTube Music',
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    color: muted,
+                                                    fontSize: 12.5,
+                                                    fontWeight: FontWeight.w400,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            if (playbackController.isCrossfading) ...[
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                '· Automix',
+                                                style: TextStyle(
+                                                  color: skin.accent,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                    ],
                                   ),
                                 ),
-                              );
-                            },
+                              ),
+                              HeartButton(track: trackObj, size: 22),
+                              IconButton(
+                                iconSize: 28,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 44,
+                                  minHeight: 44,
+                                ),
+                                tooltip: playing ? 'Pause' : 'Play',
+                                icon: Stack(
+                                  alignment: Alignment.center,
+                                  children: [
+                                    if (loading)
+                                      SizedBox(
+                                        width: 24,
+                                        height: 24,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: fg.withValues(alpha: 0.55),
+                                        ),
+                                      ),
+                                    Icon(
+                                      playing
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      color: fg,
+                                      size: 28,
+                                    ),
+                                  ],
+                                ),
+                                onPressed: playbackController.togglePlayPause,
+                              ),
+                            ],
                           ),
-                        );
-                      },
+                        ),
                       ),
-                    ),
-                  ],
-                );
-              },
+                      // Flush 2px YouTube Music bottom progress bar
+                      RepaintBoundary(
+                        child: StreamBuilder<Duration>(
+                          stream: player.positionStream,
+                          builder: (context, posSnap) {
+                            final pos = posSnap.data ?? Duration.zero;
+                            final dur = player.duration ?? Duration.zero;
+                            final totalMs = dur.inMilliseconds.toDouble();
+                            final ratio = totalMs > 0
+                                ? (pos.inMilliseconds.toDouble() / totalMs)
+                                    .clamp(0.0, 1.0)
+                                : 0.0;
+                            return SizedBox(
+                              height: 2,
+                              width: double.infinity,
+                              child: Stack(
+                                children: [
+                                  Container(color: progressTrack),
+                                  FractionallySizedBox(
+                                    widthFactor: playbackController.isCrossfading
+                                        ? playbackController.crossfadeProgress
+                                            .clamp(0.05, 1.0)
+                                        : ratio,
+                                    child: Container(
+                                      color: playbackController.isCrossfading
+                                          ? skin.accent
+                                          : progressFill,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
-        ),
-      ),
         );
       },
     );

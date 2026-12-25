@@ -585,3 +585,63 @@ func TestYtmSyncAuditFixes(t *testing.T) {
 		t.Fatalf("streaming takeout expected 200, got %d: %s", recTO.Code, recTO.Body.String())
 	}
 }
+
+func TestYtmBackfillMissingTrackMetadata(t *testing.T) {
+	if err := InitDB(t.TempDir()); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { DB.Close() })
+
+	origPost := ytmPostFn
+	defer func() { ytmPostFn = origPost }()
+
+	// Insert an orphan listening_history row with no music_tracks row.
+	if _, err := DB.Exec(`
+		INSERT INTO listening_history (id, track_id, played_at, position_ms, duration_ms, completion_rate, skipped, source)
+		VALUES ('orphan-1', 'NOvB6A6dqPo', 1700000000000, 120000, 213000, 0.5, 0, 'player')`); err != nil {
+		t.Fatalf("insert orphan history: %v", err)
+	}
+
+	ytmPostFn = func(ctx context.Context, endpoint string, body map[string]any, creds *YtmCredentials) (map[string]any, error) {
+		if endpoint == "player" && body["videoId"] == "NOvB6A6dqPo" {
+			return map[string]any{
+				"videoDetails": map[string]any{
+					"title":         "I Moni Epilogi",
+					"author":        "Melisses - Topic",
+					"lengthSeconds": "213",
+					"thumbnail": map[string]any{
+						"thumbnails": []any{
+							map[string]any{"url": "https://i.ytimg.com/vi/NOvB6A6dqPo/hqdefault.jpg"},
+						},
+					},
+				},
+			}, nil
+		}
+		return map[string]any{}, nil
+	}
+
+	healed := backfillMissingTrackMetadata(context.Background(), 10)
+	if healed != 1 {
+		t.Fatalf("expected 1 healed orphan track, got %d", healed)
+	}
+
+	var title, artist, thumb string
+	var dur float64
+	if err := DB.QueryRow(`SELECT title, artist, thumbnail_url, duration FROM music_tracks WHERE id = 'NOvB6A6dqPo'`).
+		Scan(&title, &artist, &thumb, &dur); err != nil {
+		t.Fatalf("query healed track: %v", err)
+	}
+	if title != "I Moni Epilogi" || artist != "Melisses" || dur != 213 || !strings.Contains(thumb, "NOvB6A6dqPo") {
+		t.Fatalf("unexpected healed metadata: title=%q artist=%q dur=%v thumb=%q", title, artist, dur, thumb)
+	}
+
+	// Verify GET /api/v1/music/history returns the healed metadata.
+	mux := http.NewServeMux()
+	RegisterRoutes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/music/history", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "I Moni Epilogi") {
+		t.Fatalf("expected healed title in history response, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+

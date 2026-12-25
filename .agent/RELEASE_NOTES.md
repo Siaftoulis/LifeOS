@@ -1,3 +1,22 @@
+## LifeOS v2.2.9-c (Build #108)
+
+### YouTube Music 1:1 Interface Redesign
+* **Home-First 4-Tab Navigation**: Replaced the Poweramp colorful-circle library hub with a labeled YouTube Music bottom navigation bar (`Home`, `Explore`, `Library`, `EQ`) in `poweramp_bottom_nav_bar.dart` and `music_dashboard_widget.dart`. Added a shared top bar with the red YouTube Music logo badge, Search trigger (opening a full-screen overlay keeping mini player and navigation live), Google Account avatar with live connection dot, and overflow menu (`Settings`, `Equalizer & Automix`, `Listening stats`, `Downloads`, `Release notes`).
+* **Redesigned Explore, Library, Search, Mini Player & Now Playing**: Added an Explore page with quick shortcuts (`History`, `Mixes`, `Offline`), colored-accent `Moods & genres` tiles, and `Mixes for you`. Rebuilt Library with translucent filter chips (`Playlists`, `Songs`, `Likes`, `History`, `Artists`, `Offline`, `Phone`, `Genres`, `Mixes`) and clean playlist artwork rows. Flattened `MusicMiniPlayer` into an edge-to-edge dark bar with square artwork, inline `HeartButton`, play/pause, and a flush `2px` bottom progress line. Simplified `PowerampSearchView` (adding back navigation and removing boxed `YTM ONLINE` badges) and redesigned mobile `PowerampNowPlayingSheet` with header `Song`/`Lyrics`/`Spectrum` toggle, crisp square artwork (`10px` radius), left-aligned title/artist, horizontal action chips (`Like`, `Save`, `Radio`, `Download`, `EQ`), white circular play/pause button, and `UP NEXT`/`LYRICS`/`SPECTRUM` footer. Restyled `FeedHomeSliver` mood chips and flattened the Artist Radio shelf.
+
+### Track Metadata Backfill & History Polish
+* **Automatic Orphan Track Metadata Healing**: Added `backfillMissingTrackMetadata` (`backend/host-daemon/internal/music/ytm_sync.go`) triggered 15 seconds after daemon startup to resolve missing, empty, or placeholder `Track <id>` rows across `listening_history`, `liked_songs`, and `playlist_tracks` via InnerTube `/player` `videoDetails`. Added defensive `album`, `yt_dlp_id`, and `added_at` migrations in `db.go`, logged SQL errors in `upsertSyncedTrackMetadata` with a minimal-column fallback insert, and added `https://i.ytimg.com/vi/<id>/hqdefault.jpg` fallback thumbnails.
+* **Persistent Metadata on Play & Larger History Window**: Updated `HandleRecordHistory` (`handlers_history.go`) and `MusicRepository.recordListening` to upsert track metadata when recording plays. Raised default history limits from `200` to `500` in both backend and client (`loadHistory`, `getListeningHistory`), added `HistorySliver.isPlaceholderTrack` filtering on Home shelves when enough titled tracks exist, and note that Google's live `FEmusic_history` feed returns at most 30 recent tracks (use Google Takeout `watch-history.json` import for full archive history).
+
+### YouTube Video Playback Stability & Free Testing Mode
+* **Authenticated `yt-dlp` Cookie Support & Bridge Resilience**: Added `writeTempNetscapeCookies` (`backend/host-daemon/internal/youtube/bridge.go`) writing `0600` temp cookie files cleaned up via `defer os.Remove`, passing `--cookies` to `yt-dlp` in VOD and live HLS resolvers with one cookieless fallback on error. Added a 45s `bridgeCooldown` in `ensureBridge()` when `newpipe-bridge` is unavailable, `defer recover()` JSON 500 handlers in `handleStreams` and `handleStream` (`router.go`), and a 1x retry on transient closed-socket errors in `YoutubeRepository.streams`.
+* **Removed Countdown Timer & Points UI**: Removed `ActiveSessionTimerOverlay`, the points balance badge, and `sessionStart`/`sessionStop` deduction snackbars from `YoutubeClientDashboard` for unrestricted YouTube testing.
+
+### Tests
+* Added `TestYtmBackfillMissingTrackMetadata` in `backend/host-daemon/internal/music/ytm_sync_test.go` and `TestWriteTempNetscapeCookiesAndBridgeCooldown` in `backend/host-daemon/internal/youtube/google_account_test.go`.
+
+---
+
 ## LifeOS v2.2.9-b (Build #107)
 
 ### YouTube Music History & Full Account Integration

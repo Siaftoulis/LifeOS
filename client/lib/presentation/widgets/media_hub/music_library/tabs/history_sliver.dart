@@ -25,17 +25,28 @@ class HistorySliver extends StatelessWidget {
   final VoidCallback onWebNotice;
   final void Function(MusicTrack track) onAddToPlaylist;
 
+  static final RegExp _ytIdRe = RegExp(r'^[A-Za-z0-9_-]{11}$');
+
+  static bool isPlaceholderTrack(MusicTrack t) {
+    return t.title.startsWith('Track ') && _ytIdRe.hasMatch(t.id);
+  }
+
   static List<MusicTrack> eventsToTracks(List<ListeningEvent> events) {
     final out = <MusicTrack>[];
     for (final ev in events) {
       if (ev.trackId.isEmpty) continue;
+      final thumb = ev.thumbnailUrl.isNotEmpty
+          ? ev.thumbnailUrl
+          : (_ytIdRe.hasMatch(ev.trackId)
+              ? 'https://i.ytimg.com/vi/${ev.trackId}/hqdefault.jpg'
+              : '');
       out.add(MusicTrack(
         id: ev.trackId,
         title: ev.title.isNotEmpty ? ev.title : 'Track ${ev.trackId}',
         artist: ev.artist.isNotEmpty ? ev.artist : 'Unknown Artist',
         album: ev.album,
-        thumbnail: ev.thumbnailUrl,
-        thumbnailUrl: ev.thumbnailUrl,
+        thumbnail: thumb,
+        thumbnailUrl: thumb,
         duration: (ev.durationMs ?? 0) / 1000.0,
         playCount: 1,
         lastPlayedAt: ev.playedAt,

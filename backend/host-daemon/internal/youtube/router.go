@@ -95,6 +95,12 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 
 // handleStreams returns resolved stream metadata (mp4 + hls + signed stream_url).
 func handleStreams(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("youtube streams panic recovered: %v", rec)
+			writeJSONError(w, http.StatusInternalServerError, "Internal stream resolver error")
+		}
+	}()
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if !isValidYouTubeID(id) {
 		writeJSONError(w, http.StatusBadRequest, "Invalid video id")
@@ -123,6 +129,12 @@ func handleStreams(w http.ResponseWriter, r *http.Request) {
 // so mobile/Tailscale clients never hit GoogleVideo IP-binding 403s.
 // Only redirects when ?redirect=true is explicitly passed and host-allowlisted.
 func handleStream(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("youtube stream panic recovered: %v", rec)
+			writeJSONError(w, http.StatusInternalServerError, "Internal stream proxy error")
+		}
+	}()
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)

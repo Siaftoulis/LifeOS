@@ -4,7 +4,6 @@ import '../../../../theme/app_skin_manager.dart';
 import '../../../../theme/life_tokens.dart';
 import '../../common/google_account_sheet.dart';
 import '../music_library/music_formatters.dart';
-import 'active_session_timer_overlay.dart';
 import 'youtube_player_screen.dart';
 
 class YoutubeClientDashboard extends StatefulWidget {
@@ -37,7 +36,6 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   List<YoutubeVideo> _feedItems = const [];
   List<YoutubeChannel> _subscriptions = const [];
   YoutubeAccountStatus _account = const YoutubeAccountStatus();
-  YoutubeSession _session = const YoutubeSession(active: false);
 
   @override
   void initState() {
@@ -53,18 +51,12 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
 
   Future<void> _bootstrap() async {
     await Future.wait([
-      _loadSession(),
       _loadAccountStatus(),
       YoutubeRepository.instance.load(),
     ]);
     if (mounted) {
       await _loadFeed(_selectedTab);
     }
-  }
-
-  Future<void> _loadSession() async {
-    final s = await YoutubeRepository.instance.sessionStatus();
-    if (mounted) setState(() => _session = s);
   }
 
   Future<void> _loadAccountStatus() async {
@@ -133,10 +125,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     List<YoutubeVideo>? playlist,
     int initialIndex = 0,
   }) async {
-    final session = await YoutubeRepository.instance.sessionStart();
     if (!mounted) return;
-    setState(() => _session = session);
-
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => YoutubePlayerScreen(
         video: v,
@@ -144,22 +133,6 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
         initialIndex: initialIndex,
       ),
     ));
-    if (!mounted) return;
-
-    final ended = await YoutubeRepository.instance.sessionStop();
-    await PointsRepository.instance.refresh();
-    if (!mounted) return;
-    setState(() => _session = const YoutubeSession(active: false));
-
-    if (ended.status == 'session_ended' && ended.pointsDeducted > 0) {
-      final balance = PointsRepository.instance.balance.value;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(
-          'Watched ${ended.elapsedMinutes} min — -${ended.pointsDeducted} PTS. '
-          'Balance: ${balance.points} pts (${balance.stars}★)',
-        ),
-      ));
-    }
   }
 
   void _download(YoutubeVideo v) {
@@ -185,7 +158,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       backgroundColor: skin.bg0,
       body: Column(
         children: [
-          // Compact single-row search + account + points header (no redundant AppBar!)
+          // Compact single-row search + account header (no redundant AppBar!)
           Padding(
             padding: const EdgeInsets.fromLTRB(
               LifeTokens.s12,
@@ -226,35 +199,6 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                     ),
                   ),
                 ),
-                const SizedBox(width: LifeTokens.s8),
-                ValueListenableBuilder<PointsBalance>(
-                  valueListenable: PointsRepository.instance.balance,
-                  builder: (context, balance, _) {
-                    return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                      decoration: BoxDecoration(
-                        color: skin.bg1,
-                        borderRadius: BorderRadius.circular(LifeTokens.r12),
-                        border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.star_rounded, color: skin.yellow, size: 16),
-                          const SizedBox(width: 4),
-                          Text(
-                            '${balance.points}',
-                            style: TextStyle(
-                              color: skin.fg,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
                 const SizedBox(width: LifeTokens.s4),
                 Stack(
                   clipBehavior: Clip.none,
@@ -293,16 +237,6 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
               ],
             ),
           ),
-
-          // Active watch session timer
-          if (_session.active && _session.started != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: ActiveSessionTimerOverlay(
-                startedAt: _session.started!,
-                estCost: _session.estCost,
-              ),
-            ),
 
           // Feed filter chip strip (hidden during active search)
           if (!_searching)

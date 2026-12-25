@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -441,4 +442,61 @@ func TestExtractYTFeedItemsLockupViewModel(t *testing.T) {
 		t.Fatalf("unexpected parsed live lockup item: %+v", items[1])
 	}
 }
+
+func TestWriteTempNetscapeCookiesAndBridgeCooldown(t *testing.T) {
+	path, err := writeTempNetscapeCookies("SID=abc123; badpair; __Secure-3PAPISID=xyz/789; empty=;\r\ninj=bad\tval")
+	if err != nil {
+		t.Fatalf("writeTempNetscapeCookies failed: %v", err)
+	}
+	defer os.Remove(path)
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat cookie file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected 0600 permissions on temp cookie file, got %o", perm)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read cookie file: %v", err)
+	}
+	content := string(data)
+	if !strings.HasPrefix(content, "# Netscape HTTP Cookie File\n") {
+		t.Fatalf("missing Netscape header: %q", content)
+	}
+	if !strings.Contains(content, ".youtube.com\tTRUE\t/\tTRUE\t") ||
+		!strings.Contains(content, "\tSID\tabc123\n") ||
+		!strings.Contains(content, "\t__Secure-3PAPISID\txyz/789\n") {
+		t.Fatalf("unexpected cookie file contents: %q", content)
+	}
+	if strings.Contains(content, "badpair") || strings.Contains(content, "inj\t") {
+		t.Fatalf("malformed cookie entries should be skipped: %q", content)
+	}
+
+	if _, err := writeTempNetscapeCookies("   "); err == nil {
+		t.Fatalf("expected error on empty cookie header")
+	}
+
+	// Verify bridge cooldown skips repeated failing stat calls.
+	origFailed := bridgeFailedAt
+	origCooldown := bridgeCooldown
+	origJar := os.Getenv("NEWPIPE_BRIDGE_JAR")
+	defer func() {
+		bridgeFailedAt = origFailed
+		bridgeCooldown = origCooldown
+		_ = os.Setenv("NEWPIPE_BRIDGE_JAR", origJar)
+	}()
+	bridgeFailedAt = time.Time{}
+	bridgeCooldown = time.Minute
+	_ = os.Setenv("NEWPIPE_BRIDGE_JAR", "/nonexistent/newpipe-bridge.jar")
+
+	if err := ensureBridge(); err == nil || !strings.Contains(err.Error(), "jar not found") {
+		t.Fatalf("expected initial jar not found error, got %v", err)
+	}
+	if err := ensureBridge(); err == nil || !strings.Contains(err.Error(), "cooling down") {
+		t.Fatalf("expected cooldown error on second call, got %v", err)
+	}
+}
+
 

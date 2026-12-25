@@ -221,10 +221,13 @@ func createTables() error {
 
 	// Migrations for DBs created before these columns existed.
 	for _, col := range []struct{ name, ddl string }{
+		{"album", "ALTER TABLE music_tracks ADD COLUMN album TEXT NOT NULL DEFAULT ''"},
 		{"file_path", "ALTER TABLE music_tracks ADD COLUMN file_path TEXT NOT NULL DEFAULT ''"},
 		{"duration", "ALTER TABLE music_tracks ADD COLUMN duration REAL NOT NULL DEFAULT 0"},
 		{"thumbnail", "ALTER TABLE music_tracks ADD COLUMN thumbnail TEXT NOT NULL DEFAULT ''"},
 		{"thumbnail_url", "ALTER TABLE music_tracks ADD COLUMN thumbnail_url TEXT DEFAULT ''"},
+		{"yt_dlp_id", "ALTER TABLE music_tracks ADD COLUMN yt_dlp_id TEXT DEFAULT ''"},
+		{"added_at", "ALTER TABLE music_tracks ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0"},
 		{"updated_at", "ALTER TABLE music_tracks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var has int

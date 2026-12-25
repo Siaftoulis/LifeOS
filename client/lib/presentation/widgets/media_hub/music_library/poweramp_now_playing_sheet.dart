@@ -1495,68 +1495,37 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
           ),
           const SizedBox(height: 4),
 
-          // Header Bar
+          // YouTube Music Header Bar
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 IconButton(
-                  icon: const Icon(Icons.keyboard_arrow_down_rounded,
-                      color: Colors.white, size: 28),
+                  icon: Icon(Icons.keyboard_arrow_down_rounded,
+                      color: skin.fg, size: 28),
                   onPressed: () => Navigator.pop(context),
                   tooltip: 'Dismiss',
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: skin.accent,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      const Text(
-                        'LIFEOS AUDIO',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.7,
-                        ),
-                      ),
-                      if (PlaybackController.instance.isCrossfading &&
-                          PlaybackController.instance.activeAutomixPlan != null) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                Flexible(
+                  child: PlaybackController.instance.isCrossfading &&
+                          PlaybackController.instance.activeAutomixPlan != null
+                      ? Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
-                            color: skin.accent.withValues(alpha: 0.25),
-                            borderRadius: BorderRadius.circular(10),
+                            color: skin.accent.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(16),
                           ),
                           child: Text(
                             PlaybackController.instance.activeAutomixPlan!.label,
                             style: TextStyle(
                               color: skin.accent,
-                              fontSize: 9.5,
+                              fontSize: 11,
                               fontWeight: FontWeight.w700,
-                              letterSpacing: 0.2,
                             ),
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
+                        )
+                      : _buildModeSelectorPills(skin: skin),
                 ),
                 Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1600,14 +1569,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                       )
                     else if (!_isCurrentDownloaded && !_isCurrentOfflineLocal)
                       IconButton(
-                        icon: Icon(Icons.download_rounded,
-                            color: skin.accent, size: 22),
+                        icon: Icon(Icons.download_outlined,
+                            color: skin.fg, size: 22),
                         tooltip: 'Download Song',
                         onPressed: _handleDownload,
                       ),
                     IconButton(
-                      icon: Icon(Icons.info_outline_rounded,
-                          color: Colors.white.withValues(alpha: 0.75), size: 22),
+                      icon: Icon(Icons.more_vert_rounded,
+                          color: skin.fg, size: 22),
                       tooltip: 'Audio Specs',
                       onPressed: _openMetadataModal,
                     ),
@@ -1617,39 +1586,36 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             ),
           ),
 
-          const SizedBox(height: 4),
+          const SizedBox(height: 12),
 
-          // Center Hero Area (Adaptive, zero overflow, scales dynamically)
+          // Center Hero Area (Crisp full-width YouTube Music artwork)
           Expanded(
             child: Center(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final maxSide = math.min(constraints.maxWidth - 20, constraints.maxHeight);
-                  final clampedSide = maxSide.clamp(150.0, 320.0);
+                  final maxSide = math.min(constraints.maxWidth - 40, constraints.maxHeight - 8);
+                  final clampedSide = maxSide.clamp(160.0, 360.0);
                   return _buildHeroCard(cardSize: clampedSide, skin: skin);
                 },
               ),
             ),
           ),
 
-          const SizedBox(height: 6),
-          _buildModeSelectorPills(skin: skin),
-
-          const SizedBox(height: 8),
+          const SizedBox(height: 14),
           _buildTrackInfo(skin: skin),
 
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
             child: _buildWaveformBar(skin),
           ),
 
-          const SizedBox(height: 6),
+          const SizedBox(height: 10),
           _buildMobileTransport(skin),
 
-          const SizedBox(height: 8),
+          const SizedBox(height: 14),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: _buildMobileDock(skin),
           ),
         ],
@@ -1725,7 +1691,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
               trackId: _activeTrackId,
               filePath: _activeItem?.filePath ?? MusicRepository.instance.offlineFilePath(_activeTrackId),
               size: cardSize,
-              borderRadius: 22,
+              borderRadius: 10,
               fallback: _buildFallbackArt(skin),
             ),
           );
@@ -1781,7 +1747,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                         ? item.filePath
                         : MusicRepository.instance.offlineFilePath(item.id),
                     size: cardSize,
-                    borderRadius: 22,
+                    borderRadius: 10,
                     fallback: _buildFallbackArt(skin),
                   ),
                 ),
@@ -1994,81 +1960,20 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   Widget _buildModeSelectorPills({required AppSkin skin}) {
+    final isDark = skin.isDark;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+      padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: skin.bg1,
+        color: isDark ? Colors.white.withValues(alpha: 0.12) : skin.bg1,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: skin.bg2),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _buildModeChip('ARTWORK', Icons.album_rounded, NowPlayingCardMode.artwork, skin),
-          const SizedBox(width: 4),
-          _buildModeChip('LYRICS', Icons.lyrics_rounded, NowPlayingCardMode.lyrics, skin),
-          const SizedBox(width: 4),
-          _buildModeChip('SPECTRUM', Icons.graphic_eq_rounded, NowPlayingCardMode.visualizer, skin),
-          const SizedBox(width: 4),
-          _buildRadioChip(skin),
+          _buildModeChip('Song', Icons.album_rounded, NowPlayingCardMode.artwork, skin),
+          _buildModeChip('Lyrics', Icons.lyrics_rounded, NowPlayingCardMode.lyrics, skin),
+          _buildModeChip('Spectrum', Icons.graphic_eq_rounded, NowPlayingCardMode.visualizer, skin),
         ],
-      ),
-    );
-  }
-
-  Widget _buildRadioChip(AppSkin skin) {
-    final pc = PlaybackController.instance;
-    final active = pc.infiniteRadio;
-    final lookahead = pc.lookaheadWindow;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () {
-          pc.toggleInfiniteRadio();
-          setState(() {});
-          _showFeedback(
-            pc.infiniteRadio
-                ? 'Infinite Radio: ON (${pc.lookaheadWindow}x Pre-cache)'
-                : 'Infinite Radio: OFF',
-            Icons.sensors_rounded,
-          );
-        },
-        onLongPress: () => _showLookaheadSelector(skin),
-        borderRadius: BorderRadius.circular(16),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: active
-                ? skin.accent.withValues(alpha: skin.isOled ? 0.25 : 0.18)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: active ? skin.accent.withValues(alpha: 0.7) : Colors.transparent,
-              width: 1,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.sensors_rounded,
-                size: 13,
-                color: active ? skin.accent : skin.textMuted,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                active ? 'RADIO (${lookahead}x)' : 'RADIO',
-                style: TextStyle(
-                  color: active ? skin.accent : skin.textMuted,
-                  fontSize: 10,
-                  fontWeight: active ? FontWeight.bold : FontWeight.w600,
-                  letterSpacing: 0.5,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -2193,43 +2098,30 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
 
   Widget _buildModeChip(String label, IconData icon, NowPlayingCardMode mode, AppSkin skin) {
     final active = _cardMode == mode;
+    final isDark = skin.isDark;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: () => setState(() => _cardMode = mode),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           decoration: BoxDecoration(
             color: active
-                ? skin.accent.withValues(alpha: skin.isOled ? 0.25 : 0.18)
+                ? (isDark ? Colors.white.withValues(alpha: 0.24) : skin.accent.withValues(alpha: 0.18))
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: active ? skin.accent.withValues(alpha: 0.7) : Colors.transparent,
-              width: 1,
-            ),
+            borderRadius: BorderRadius.circular(18),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 13,
-                color: active ? skin.accent : skin.textMuted,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  color: active ? skin.accent : skin.textMuted,
-                  fontSize: 10,
-                  fontWeight: active ? FontWeight.bold : FontWeight.w600,
-                  letterSpacing: 0.4,
-                ),
-              ),
-            ],
+          child: Text(
+            label,
+            style: TextStyle(
+              color: active
+                  ? (isDark ? Colors.white : skin.fg)
+                  : (isDark ? Colors.white60 : skin.textMuted),
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            ),
           ),
         ),
       ),
@@ -2237,125 +2129,186 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   Widget _buildTrackInfo({required AppSkin skin}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
-      child: Row(
-        children: [
-          HeartButton(track: _currentTrack, size: 24),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              children: [
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 250),
-                  child: Text(
-                    _activeTitle,
-                    key: ValueKey('title_${_activeTrackId}_$_activeTitle'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: skin.fg,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: -0.3,
-                    ),
+    final isDark = skin.isDark;
+    final chipBg = isDark ? Colors.white.withValues(alpha: 0.10) : skin.bg1;
+    final chipFg = isDark ? Colors.white : skin.fg;
+    final pc = PlaybackController.instance;
+    final isOffline = _isCurrentOfflineLocal;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                layoutBuilder: (currentChild, previousChildren) => Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [
+                    ...previousChildren,
+                    if (currentChild != null) currentChild,
+                  ],
+                ),
+                child: Text(
+                  _activeTitle,
+                  key: ValueKey('title_${_activeTrackId}_$_activeTitle'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: chipFg,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.4,
                   ),
                 ),
-                const SizedBox(height: 4),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 250),
-                  child: GestureDetector(
-                    key: ValueKey('artist_${_activeTrackId}_$_activeArtist'),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      final artistName = _activeArtist;
-                      final artistId = _activeItem?.artistId;
-                      final thumb = _activeThumbnail;
-                      if (artistName.trim().isEmpty && (artistId == null || artistId.isEmpty)) return;
-                      MusicNavigation.dismissKeyboard();
-                      Navigator.pop(context);
-                      MusicNavigation.openArtist(
-                        context,
-                        artistId: artistId,
-                        artistName: artistName,
-                        thumbnailHint: thumb,
-                      );
-                    },
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            _activeArtist.isNotEmpty ? _activeArtist : 'Unknown Artist',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: skin.textMuted,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w500,
-                              decoration: TextDecoration.underline,
-                              decorationColor: skin.textMuted.withValues(alpha: 0.35),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        Icon(Icons.chevron_right_rounded,
-                            size: 15, color: skin.textMuted.withValues(alpha: 0.7)),
-                      ],
-                    ),
+              ),
+              const SizedBox(height: 4),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  final artistName = _activeArtist;
+                  final artistId = _activeItem?.artistId;
+                  final thumb = _activeThumbnail;
+                  if (artistName.trim().isEmpty && (artistId == null || artistId.isEmpty)) return;
+                  MusicNavigation.dismissKeyboard();
+                  Navigator.pop(context);
+                  MusicNavigation.openArtist(
+                    context,
+                    artistId: artistId,
+                    artistName: artistName,
+                    thumbnailHint: thumb,
+                  );
+                },
+                child: Text(
+                  _activeArtist.isNotEmpty ? _activeArtist : 'Unknown Artist',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: isDark ? Colors.white70 : skin.textMuted,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w400,
                   ),
                 ),
-                if (_activeAlbum.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      final albumTitle = _activeAlbum;
-                      final albumId = _activeItem?.albumId ?? '';
-                      final artistName = _activeArtist;
-                      final artistId = _activeItem?.artistId;
-                      final thumb = _activeThumbnail;
-                      Navigator.pop(context);
-                      MusicNavigation.openAlbum(
-                        context,
-                        albumId: albumId,
-                        albumTitle: albumTitle,
-                        artistName: artistName,
-                        artistId: artistId,
-                        thumbnailHint: thumb,
-                      );
-                    },
-                    child: Text(
-                      _activeAlbum,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: skin.textMuted.withValues(alpha: 0.65),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w400,
-                      ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 36,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            children: [
+              // Like chip
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: chipBg,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    HeartButton(track: _currentTrack, size: 18),
+                    const SizedBox(width: 2),
+                    Text(
+                      'Like',
+                      style: TextStyle(color: chipFg, fontSize: 12.5, fontWeight: FontWeight.w500),
                     ),
-                  ),
-                ],
-                const SizedBox(height: 6),
-                _buildMetadataBadgesRow(skin),
-              ],
-            ),
+                    const SizedBox(width: 4),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Save / Playlist chip
+              _ytmActionChip(
+                icon: Icons.playlist_add_rounded,
+                label: 'Save',
+                bg: chipBg,
+                fg: chipFg,
+                onTap: () => AddToPlaylistSheet.show(context, _currentTrack),
+              ),
+              const SizedBox(width: 8),
+              // Radio toggle chip
+              _ytmActionChip(
+                icon: Icons.sensors_rounded,
+                label: pc.infiniteRadio ? 'Radio (${pc.lookaheadWindow}x)' : 'Radio',
+                bg: pc.infiniteRadio
+                    ? (isDark ? Colors.white : skin.accent)
+                    : chipBg,
+                fg: pc.infiniteRadio
+                    ? (isDark ? Colors.black : skin.accentContrast)
+                    : chipFg,
+                onTap: () {
+                  pc.toggleInfiniteRadio();
+                  setState(() {});
+                  _showFeedback(
+                    pc.infiniteRadio
+                        ? 'Infinite Radio: ON (${pc.lookaheadWindow}x Pre-cache)'
+                        : 'Infinite Radio: OFF',
+                    Icons.sensors_rounded,
+                  );
+                },
+                onLongPress: () => _showLookaheadSelector(skin),
+              ),
+              const SizedBox(width: 8),
+              // Offline download chip
+              _ytmActionChip(
+                icon: isOffline ? Icons.check_circle_rounded : Icons.download_outlined,
+                label: isOffline ? 'Saved' : 'Download',
+                bg: chipBg,
+                fg: isOffline ? skin.accent : chipFg,
+                onTap: _handleDownloadOffline,
+              ),
+              const SizedBox(width: 8),
+              // EQ chip
+              _ytmActionChip(
+                icon: Icons.equalizer_rounded,
+                label: 'EQ',
+                bg: chipBg,
+                fg: chipFg,
+                onTap: () => PowerampEqualizerModal.show(context),
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          IconButton(
-            icon: Icon(Icons.playlist_add_rounded,
-                color: skin.textMuted, size: 24),
-            tooltip: 'Add to Playlist',
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(),
-            onPressed: () =>
-                AddToPlaylistSheet.show(context, _currentTrack),
+        ),
+      ],
+    );
+  }
+
+  Widget _ytmActionChip({
+    required IconData icon,
+    required String label,
+    required Color bg,
+    required Color fg,
+    required VoidCallback onTap,
+    VoidCallback? onLongPress,
+  }) {
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 17, color: fg),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(color: fg, fontSize: 12.5, fontWeight: FontWeight.w500),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -2509,27 +2462,20 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     );
   }
 
-  Widget _buildPlayPauseCircle(AppSkin skin, {double size = 62}) {
+  Widget _buildPlayPauseCircle(AppSkin skin, {double size = 66}) {
     final controller = PlaybackController.instance;
     final playing = controller.isPlaying;
     final loading = controller.isLoading;
-    final iconColor = skin.isOled
-        ? Colors.black
-        : (skin.isDark ? Colors.black : Colors.white);
+    final isDark = skin.isDark;
+    final circleColor = isDark ? Colors.white : skin.accent;
+    final iconColor = isDark ? Colors.black : skin.accentContrast;
 
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: skin.accent,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        color: circleColor,
       ),
       child: Material(
         color: Colors.transparent,
@@ -2547,14 +2493,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                     width: size * 0.88,
                     height: size * 0.88,
                     child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
+                      strokeWidth: 2.4,
                       color: iconColor.withValues(alpha: 0.6),
                     ),
                   ),
                 Icon(
                   playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   color: iconColor,
-                  size: size * 0.62,
+                  size: size * 0.56,
                 ),
               ],
             ),
@@ -2565,6 +2511,10 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   Widget _buildMobileTransport(AppSkin skin) {
+    final isDark = skin.isDark;
+    final primaryFg = isDark ? Colors.white : skin.fg;
+    final mutedFg = isDark ? Colors.white70 : skin.textMuted;
+    final activeFg = isDark ? Colors.white : skin.accent;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
@@ -2576,7 +2526,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             icon: Icon(
               Icons.shuffle_rounded,
-              color: _isShuffle ? skin.accent : skin.textMuted,
+              color: _isShuffle ? activeFg : mutedFg,
             ),
             tooltip: 'Shuffle',
             onPressed: _toggleShuffle,
@@ -2589,13 +2539,12 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
               iconSize: 38,
               padding: const EdgeInsets.all(6),
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              icon: Icon(Icons.skip_previous_rounded,
-                  color: skin.fg),
+              icon: Icon(Icons.skip_previous_rounded, color: primaryFg),
               tooltip: 'Previous Track',
               onPressed: _handlePrev,
             ),
           ),
-          _buildPlayPauseCircle(skin, size: 62),
+          _buildPlayPauseCircle(skin, size: 68),
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onLongPressStart: (_) => _startContinuousSeek(true),
@@ -2604,8 +2553,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
               iconSize: 38,
               padding: const EdgeInsets.all(6),
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              icon: Icon(Icons.skip_next_rounded,
-                  color: skin.fg),
+              icon: Icon(Icons.skip_next_rounded, color: primaryFg),
               tooltip: 'Next Track',
               onPressed: _handleNext,
             ),
@@ -2618,9 +2566,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
               _repeat == PlaybackRepeat.one
                   ? Icons.repeat_one_rounded
                   : Icons.repeat_rounded,
-              color: _repeat != PlaybackRepeat.off
-                  ? skin.accent
-                  : skin.textMuted,
+              color: _repeat != PlaybackRepeat.off ? activeFg : mutedFg,
             ),
             tooltip: 'Repeat Mode',
             onPressed: _toggleLoopMode,
@@ -2630,79 +2576,50 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     );
   }
 
+  /// YouTube Music bottom 3-tab footer: UP NEXT · LYRICS · SPECTRUM
   Widget _buildMobileDock(AppSkin skin) {
-    final isOffline = _isCurrentOfflineLocal;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      decoration: BoxDecoration(
-        color: skin.bg1,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: skin.bg2),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          Expanded(
-            child: _buildDockButton(
-              skin: skin,
-              icon: Icons.lyrics_rounded,
-              label: 'Lyrics',
-              active: _cardMode == NowPlayingCardMode.lyrics,
-              onTap: () {
-                setState(() {
-                  _cardMode = _cardMode == NowPlayingCardMode.lyrics
-                      ? NowPlayingCardMode.artwork
-                      : NowPlayingCardMode.lyrics;
-                });
-              },
-            ),
+    return Row(
+      children: [
+        Expanded(
+          child: _buildDockButton(
+            skin: skin,
+            icon: Icons.queue_music_rounded,
+            label: 'UP NEXT',
+            active: false,
+            onTap: widget.onOpenQueue,
           ),
-          Expanded(
-            child: _buildDockButton(
-              skin: skin,
-              icon: Icons.graphic_eq_rounded,
-              label: 'Spectrum',
-              active: _cardMode == NowPlayingCardMode.visualizer,
-              onTap: () {
-                setState(() {
-                  _cardMode = _cardMode == NowPlayingCardMode.visualizer
-                      ? NowPlayingCardMode.artwork
-                      : NowPlayingCardMode.visualizer;
-                });
-              },
-            ),
+        ),
+        Expanded(
+          child: _buildDockButton(
+            skin: skin,
+            icon: Icons.lyrics_rounded,
+            label: 'LYRICS',
+            active: _cardMode == NowPlayingCardMode.lyrics,
+            onTap: () {
+              setState(() {
+                _cardMode = _cardMode == NowPlayingCardMode.lyrics
+                    ? NowPlayingCardMode.artwork
+                    : NowPlayingCardMode.lyrics;
+              });
+            },
           ),
-          Expanded(
-            child: _buildDockButton(
-              skin: skin,
-              icon: Icons.equalizer_rounded,
-              label: 'Equalizer',
-              active: false,
-              onTap: () => PowerampEqualizerModal.show(context),
-            ),
+        ),
+        Expanded(
+          child: _buildDockButton(
+            skin: skin,
+            icon: Icons.graphic_eq_rounded,
+            label: 'SPECTRUM',
+            active: _cardMode == NowPlayingCardMode.visualizer,
+            onTap: () {
+              setState(() {
+                _cardMode = _cardMode == NowPlayingCardMode.visualizer
+                    ? NowPlayingCardMode.artwork
+                    : NowPlayingCardMode.visualizer;
+              });
+            },
           ),
-          Expanded(
-            child: _buildDockButton(
-              skin: skin,
-              icon: Icons.queue_music_rounded,
-              label: 'Queue',
-              active: false,
-              onTap: widget.onOpenQueue,
-            ),
-          ),
-          Expanded(
-            child: _buildDockButton(
-              skin: skin,
-              icon: isOffline
-                  ? Icons.check_circle_rounded
-                  : Icons.download_for_offline_rounded,
-              label: isOffline ? 'On Device' : 'Download',
-              active: isOffline,
-              onTap: _handleDownloadOffline,
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -2726,36 +2643,28 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     required bool active,
     VoidCallback? onTap,
   }) {
+    final isDark = skin.isDark;
+    final fg = active
+        ? (isDark ? Colors.white : skin.accent)
+        : (isDark ? Colors.white70 : skin.textMuted);
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         child: Container(
-          height: 52,
+          height: 44,
           alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                color: active ? skin.accent : skin.textMuted,
-                size: 20,
-              ),
-              const SizedBox(height: 3),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: active ? skin.accent : skin.textMuted,
-                  fontSize: 10,
-                  fontWeight: active ? FontWeight.bold : FontWeight.normal,
-                ),
-              ),
-            ],
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: fg,
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+              letterSpacing: 0.6,
+            ),
           ),
         ),
       ),

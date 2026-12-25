@@ -102,30 +102,41 @@ class YoutubeRepository extends DaemonRepository {
 
   /// Resolved streams for a video: `GET /api/v1/youtube/streams`.
   Future<YoutubeStreamMeta> streams(String id) async {
-    try {
-      final res = await ApiClient.instance
-          .getDaemonSlow('/api/v1/youtube/streams?id=${Uri.encodeComponent(id)}');
-      if (res is Map) {
-        return YoutubeStreamMeta.fromJson(Map<String, dynamic>.from(res));
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        final res = await ApiClient.instance
+            .getDaemonSlow('/api/v1/youtube/streams?id=${Uri.encodeComponent(id)}');
+        if (res is Map) {
+          return YoutubeStreamMeta.fromJson(Map<String, dynamic>.from(res));
+        }
+        return YoutubeStreamMeta(
+          id: id,
+          live: false,
+          error: 'Server returned an unexpected stream response.',
+        );
+      } on ApiHttpException catch (e) {
+        return YoutubeStreamMeta(
+          id: id,
+          live: false,
+          error: 'HTTP ${e.statusCode}: ${e.message}',
+        );
+      } catch (e) {
+        final msg = e.toString();
+        final transient = msg.contains('Connection closed') ||
+            msg.contains('Connection reset') ||
+            msg.contains('SocketException');
+        if (attempt == 0 && transient) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          continue;
+        }
+        return YoutubeStreamMeta(
+          id: id,
+          live: false,
+          error: msg,
+        );
       }
-      return YoutubeStreamMeta(
-        id: id,
-        live: false,
-        error: 'Server returned an unexpected stream response.',
-      );
-    } on ApiHttpException catch (e) {
-      return YoutubeStreamMeta(
-        id: id,
-        live: false,
-        error: 'HTTP ${e.statusCode}: ${e.message}',
-      );
-    } catch (e) {
-      return YoutubeStreamMeta(
-        id: id,
-        live: false,
-        error: e.toString(),
-      );
     }
+    return YoutubeStreamMeta(id: id, live: false, error: 'Stream lookup failed.');
   }
 
   /// Download a video to the daemon library: `POST /api/v1/youtube/download`.
