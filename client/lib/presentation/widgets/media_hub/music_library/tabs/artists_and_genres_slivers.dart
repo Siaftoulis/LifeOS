@@ -127,7 +127,13 @@ class ArtistsSliver extends StatelessWidget {
                   child: ListTile(
                     leading: ClipOval(
                       child: thumbUrl.isNotEmpty
-                          ? MusicCoverArt(url: thumbUrl, size: 46, borderRadius: 23)
+                          ? MusicCoverArt(
+                              url: thumbUrl,
+                              trackId: 'artist_${thumb.id}',
+                              size: 46,
+                              borderRadius: 23,
+                              showShadow: false,
+                            )
                           : CircleAvatar(
                               radius: 23,
                               backgroundColor: skin.bg2,
@@ -188,7 +194,13 @@ class ArtistsSliver extends StatelessWidget {
                 return ListTile(
                   leading: ClipOval(
                     child: a.thumbnailUrl.isNotEmpty
-                        ? MusicCoverArt(url: a.thumbnailUrl, size: 46, borderRadius: 23)
+                        ? MusicCoverArt(
+                            url: a.thumbnailUrl,
+                            trackId: 'ytm_artist_${a.artistId}',
+                            size: 46,
+                            borderRadius: 23,
+                            showShadow: false,
+                          )
                         : CircleAvatar(
                             radius: 23,
                             backgroundColor: skin.bg2,

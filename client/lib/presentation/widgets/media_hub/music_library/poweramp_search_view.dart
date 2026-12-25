@@ -556,8 +556,10 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                         contentPadding: const EdgeInsets.symmetric(vertical: 2),
                         leading: MusicCoverArt(
                           url: first.thumbnail,
+                          trackId: 'album_${e.key}_${first.id}',
                           size: 48,
                           borderRadius: 6,
+                          showShadow: false,
                           fallback: Container(
                             width: 48,
                             height: 48,
@@ -581,7 +583,18 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                         ),
                         isThreeLine: true,
                         onTap: () {
-                          if (albumTracks.isNotEmpty) widget.onPlayTrack(albumTracks.first);
+                          if (first.albumId.isNotEmpty) {
+                            MusicNavigation.openAlbum(
+                              context,
+                              albumId: first.albumId,
+                              albumTitle: e.key,
+                              artistName: first.artist,
+                              artistId: first.artistId,
+                              thumbnailHint: first.thumbnail,
+                            );
+                          } else if (albumTracks.isNotEmpty) {
+                            widget.onPlayTrack(albumTracks.first);
+                          }
                         },
                       );
                     }),
@@ -621,7 +634,12 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                           style: TextStyle(color: skin.textMuted, fontSize: 11.5),
                         ),
                         onTap: () {
-                          if (artTracks.isNotEmpty) widget.onPlayTrack(artTracks.first);
+                          MusicNavigation.openArtist(
+                            context,
+                            artistId: first.artistId,
+                            artistName: e.key,
+                            thumbnailHint: first.thumbnail,
+                          );
                         },
                       );
                     }),
@@ -650,9 +668,12 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                                 },
                               )
                             : MusicCoverArt(
-                                url: t.thumbnail,
+                                url: t.thumbnail.isNotEmpty ? t.thumbnail : t.thumbnailUrl,
+                                trackId: t.id,
+                                filePath: t.filePath,
                                 size: 44,
                                 borderRadius: 6,
+                                showShadow: false,
                               ),
                         title: Text(
                           t.title,
@@ -720,10 +741,10 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                 child: t.thumbnail.isNotEmpty
                     ? Image.network(
                         sanitizeMusicThumbnailUrl(t.thumbnail, maxSize: 96),
+                        key: ValueKey('rem_${t.id}_${t.thumbnail}'),
                         width: 44,
                         height: 44,
                         cacheWidth: 96,
-                        cacheHeight: 96,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => Icon(
                           Icons.music_note_rounded,

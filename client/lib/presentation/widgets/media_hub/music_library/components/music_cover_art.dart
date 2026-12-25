@@ -118,6 +118,7 @@ class MusicCoverArt extends StatelessWidget {
         final songId = int.tryParse(phoneIdStr);
         if (songId != null) {
           return QueryArtworkWidget(
+            key: ValueKey('phone_art_$songId'),
             id: songId,
             type: ArtworkType.AUDIO,
             artworkWidth: size,
@@ -142,13 +143,13 @@ class MusicCoverArt extends StatelessWidget {
           final bytes = base64Decode(b64);
           return Image.memory(
             bytes,
+            key: ValueKey('b64_${trackId}_${bytes.length}'),
             width: size,
             height: size,
             cacheWidth: decodePx,
-            cacheHeight: decodePx,
             fit: fit,
             filterQuality: FilterQuality.medium,
-            gaplessPlayback: true,
+            gaplessPlayback: false,
             errorBuilder: (_, __, ___) => _buildFallback(skin),
           );
         }
@@ -166,15 +167,13 @@ class MusicCoverArt extends StatelessWidget {
         width: size,
         height: size,
         cacheWidth: decodePx,
-        cacheHeight: decodePx,
         fit: fit,
         filterQuality: FilterQuality.medium,
         gaplessPlayback: false,
         errorBuilder: (_, __, ___) => _buildFallback(skin),
       );
       if (isLetterboxedYouTubeThumb(sanitized)) {
-        final scaled = Transform.scale(scale: 1.35, child: img);
-        return borderRadius <= 0 ? ClipRect(child: scaled) : scaled;
+        return ClipRect(child: Transform.scale(scale: 1.34, child: img));
       }
       return img;
     }
@@ -201,13 +200,13 @@ class MusicCoverArt extends StatelessWidget {
             if (cachedBytes != null && cachedBytes.isNotEmpty) {
               return Image.memory(
                 cachedBytes,
+                key: ValueKey('emb_${trackId}_$candidatePath'),
                 width: size,
                 height: size,
                 cacheWidth: decodePx,
-                cacheHeight: decodePx,
                 fit: fit,
                 filterQuality: FilterQuality.medium,
-                gaplessPlayback: true,
+                gaplessPlayback: false,
                 errorBuilder: (_, __, ___) => _buildFallback(skin),
               );
             }
@@ -215,6 +214,7 @@ class MusicCoverArt extends StatelessWidget {
           }
 
           return FutureBuilder<Uint8List?>(
+            key: ValueKey('embf_${trackId}_$candidatePath'),
             future: _loadEmbeddedCover(candidatePath),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.done &&
@@ -222,13 +222,13 @@ class MusicCoverArt extends StatelessWidget {
                   snapshot.data!.isNotEmpty) {
                 return Image.memory(
                   snapshot.data!,
+                  key: ValueKey('embi_${trackId}_$candidatePath'),
                   width: size,
                   height: size,
                   cacheWidth: decodePx,
-                  cacheHeight: decodePx,
                   fit: fit,
                   filterQuality: FilterQuality.medium,
-                  gaplessPlayback: true,
+                  gaplessPlayback: false,
                   errorBuilder: (_, __, ___) => _buildFallback(skin),
                 );
               }
@@ -243,13 +243,13 @@ class MusicCoverArt extends StatelessWidget {
           if (file.existsSync()) {
             return Image.file(
               file,
+              key: ValueKey('file_${trackId}_$candidatePath'),
               width: size,
               height: size,
               cacheWidth: decodePx,
-              cacheHeight: decodePx,
               fit: fit,
               filterQuality: FilterQuality.medium,
-              gaplessPlayback: true,
+              gaplessPlayback: false,
               errorBuilder: (_, __, ___) => _buildFallback(skin),
             );
           }

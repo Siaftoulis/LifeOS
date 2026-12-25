@@ -56,6 +56,7 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
   List<PlaylistTrack> _playlistTracks = [];
   List<MusicTrack> _fullTracks = [];
   bool _isLoading = true;
+  String? _loadError;
 
   @override
   void initState() {
@@ -65,8 +66,25 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
   }
 
   Future<void> _loadTracks() async {
-    final pt =
-        await MusicRepository.instance.getPlaylistTracks(_currentPlaylist.id);
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _loadError = null;
+      });
+    }
+    List<PlaylistTrack> pt;
+    try {
+      pt = await MusicRepository.instance
+          .getPlaylistTracksStrict(_currentPlaylist.id);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _loadError = 'Could not load playlist tracks. Check connection and retry.';
+        });
+      }
+      return;
+    }
     final allMap = <String, MusicTrack>{
       for (var t in MusicRepository.instance.tracks.value) t.id: t,
       for (var o in MusicRepository.instance.offlineTracks.value)
@@ -88,18 +106,31 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
     for (final p in pt) {
       if (allMap.containsKey(p.trackId)) {
         final existing = allMap[p.trackId]!;
-        final track = existing.filePath.isEmpty && p.track.filePath.isNotEmpty
-            ? MusicTrack(
-                id: existing.id,
-                title: existing.title,
-                artist: existing.artist,
-                album: existing.album,
-                thumbnail: existing.thumbnail,
-                thumbnailUrl: existing.thumbnailUrl,
-                duration: existing.duration,
-                filePath: p.track.filePath,
-              )
-            : existing;
+        final track = MusicTrack(
+          id: existing.id,
+          title: (existing.title.isNotEmpty && !existing.title.startsWith('Track '))
+              ? existing.title
+              : (p.track.title.isNotEmpty ? p.track.title : existing.title),
+          artist: (existing.artist.isNotEmpty && existing.artist != 'Unknown Artist')
+              ? existing.artist
+              : (p.track.artist.isNotEmpty ? p.track.artist : existing.artist),
+          artistId: existing.artistId.isNotEmpty ? existing.artistId : p.track.artistId,
+          album: existing.album.isNotEmpty ? existing.album : p.track.album,
+          albumId: existing.albumId.isNotEmpty ? existing.albumId : p.track.albumId,
+          genre: existing.genre.isNotEmpty ? existing.genre : p.track.genre,
+          playCount: existing.playCount > p.track.playCount
+              ? existing.playCount
+              : p.track.playCount,
+          lastPlayedAt: existing.lastPlayedAt ?? p.track.lastPlayedAt,
+          thumbnail: existing.thumbnail.isNotEmpty
+              ? existing.thumbnail
+              : p.track.thumbnail,
+          thumbnailUrl: existing.thumbnailUrl.isNotEmpty
+              ? existing.thumbnailUrl
+              : p.track.thumbnailUrl,
+          duration: existing.duration > 0 ? existing.duration : p.track.duration,
+          filePath: existing.filePath.isNotEmpty ? existing.filePath : p.track.filePath,
+        );
         resolved.add(track);
       } else if (p.track.id.isNotEmpty &&
           ((p.track.title.isNotEmpty && p.track.title != 'Unknown') ||
@@ -129,6 +160,7 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
         _playlistTracks = pt;
         _fullTracks = resolved;
         _isLoading = false;
+        _loadError = null;
       });
     }
   }
@@ -296,11 +328,22 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
                           : skin.accent.withValues(alpha: 0.3),
                     ),
                   ),
-                  child: Icon(
-                    _iconForPlaylist(_currentPlaylist),
-                    color: isSmart ? skin.yellow : skin.accent,
-                    size: 38,
-                  ),
+                  child: _currentPlaylist.coverArtUrl.isNotEmpty
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(15),
+                          child: MusicCoverArt(
+                            url: _currentPlaylist.coverArtUrl,
+                            trackId: 'pl_hdr_${_currentPlaylist.id}',
+                            size: 72,
+                            borderRadius: 15,
+                            showShadow: false,
+                          ),
+                        )
+                      : Icon(
+                          _iconForPlaylist(_currentPlaylist),
+                          color: isSmart ? skin.yellow : skin.accent,
+                          size: 38,
+                        ),
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -443,7 +486,33 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
                     child: CircularProgressIndicator(
                         color: isSmart ? skin.yellow : skin.accent),
                   )
-                : _fullTracks.isEmpty
+                : _loadError != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 28),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.cloud_off_rounded,
+                                  color: skin.textMuted, size: 36),
+                              const SizedBox(height: 10),
+                              Text(
+                                _loadError!,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    color: skin.textMuted, fontSize: 13.5),
+                              ),
+                              const SizedBox(height: 14),
+                              OutlinedButton.icon(
+                                onPressed: _loadTracks,
+                                icon: const Icon(Icons.refresh_rounded, size: 18),
+                                label: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : _fullTracks.isEmpty
                     ? Center(
                         child: Text(
                           isSmart
@@ -515,8 +584,11 @@ class _PlaylistDetailSheetState extends State<PlaylistDetailSheet> {
           ],
           MusicCoverArt(
             url: t.thumbnail.isNotEmpty ? t.thumbnail : t.thumbnailUrl,
+            trackId: t.id,
+            filePath: t.filePath,
             size: 42,
-            borderRadius: 8,
+            borderRadius: 6,
+            showShadow: false,
           ),
         ],
       ),

@@ -207,7 +207,6 @@ class MusicSearchResults extends StatelessWidget {
           width: size,
           height: size,
           cacheWidth: targetPx,
-          cacheHeight: targetPx,
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => Container(
                 width: size,

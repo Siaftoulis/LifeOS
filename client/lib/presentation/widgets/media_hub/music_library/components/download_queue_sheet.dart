@@ -261,11 +261,12 @@ class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
                                   borderRadius: BorderRadius.circular(8),
                                   child: Image.network(
                                     sanitizeMusicThumbnailUrl(thumb, maxSize: 96),
+                                    key: ValueKey('dlq_$thumb'),
                                     width: 38,
                                     height: 38,
                                     cacheWidth: 96,
-                                    cacheHeight: 96,
                                     fit: BoxFit.cover,
+                                    gaplessPlayback: false,
                                     errorBuilder: (_, __, ___) => Container(
                                       width: 38,
                                       height: 38,

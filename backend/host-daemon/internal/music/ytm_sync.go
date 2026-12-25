@@ -326,6 +326,7 @@ func RunYtmFullSync(ctx context.Context) (YtmSyncStats, error) {
 	if raw, err := json.Marshal(stats); err == nil {
 		_ = SetMusicConfig(cfgYtmSyncStats, string(raw))
 	}
+	invalidateYtmHomeCache()
 	return stats, nil
 }
 
@@ -1555,6 +1556,7 @@ func HandleYtmConnect(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UnixMilli()
 		_, _ = DB.Exec("UPDATE ytm_sync_outbox SET attempts = 0, next_retry_at = ?", now)
 	}
+	invalidateYtmHomeCache()
 
 	_ = json.NewEncoder(w).Encode(getYtmSyncStatus())
 }
@@ -1567,6 +1569,7 @@ func HandleYtmDisconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clearYtmCredentials()
+	invalidateYtmHomeCache()
 	_ = json.NewEncoder(w).Encode(getYtmSyncStatus())
 }
 
@@ -1760,3 +1763,206 @@ func HandleYtmImportTakeout(w http.ResponseWriter, r *http.Request) {
 		"skipped":  skipped,
 	})
 }
+
+// YtmHomeShelf represents one personalized recommendation shelf from YouTube Music FEmusic_home.
+type YtmHomeShelf struct {
+	Title  string  `json:"title"`
+	Tracks []Track `json:"tracks"`
+}
+
+var (
+	ytmHomeCacheMu      sync.RWMutex
+	ytmHomeCacheShelves []YtmHomeShelf
+	ytmHomeCacheAt      time.Time
+	ytmHomeCacheTTL     = 15 * time.Minute
+)
+
+func invalidateYtmHomeCache() {
+	ytmHomeCacheMu.Lock()
+	ytmHomeCacheShelves = nil
+	ytmHomeCacheAt = time.Time{}
+	ytmHomeCacheMu.Unlock()
+}
+
+func parseTwoRowVideoTrack(card map[string]any) (Track, bool) {
+	nav, ok := card["navigationEndpoint"].(map[string]any)
+	if !ok {
+		return Track{}, false
+	}
+	we, ok := nav["watchEndpoint"].(map[string]any)
+	if !ok {
+		return Track{}, false
+	}
+	vid, _ := we["videoId"].(string)
+	if !isYouTubeVideoID(vid) {
+		return Track{}, false
+	}
+	title := strings.TrimSpace(extractYtmRunsText(card["title"]))
+	if title == "" {
+		return Track{}, false
+	}
+	subtitle := strings.TrimSpace(extractYtmRunsText(card["subtitle"]))
+	artist := ""
+	if subtitle != "" {
+		parts := strings.Split(subtitle, " • ")
+		for _, p := range parts {
+			cand := cleanArtistToken(p)
+			if cand != "" && !strings.Contains(strings.ToLower(cand), "view") && !strings.Contains(strings.ToLower(cand), "play") {
+				artist = cand
+				break
+			}
+		}
+		if artist == "" {
+			artist = cleanArtistToken(parts[0])
+		}
+	}
+	thumb := extractNestedThumbnail(card)
+	if thumb == "" {
+		thumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg"
+	}
+	return Track{
+		ID:           vid,
+		Title:        title,
+		Artist:       artist,
+		Thumbnail:    thumb,
+		ThumbnailURL: thumb,
+	}, true
+}
+
+func extractYtmHomeShelves(root map[string]any) []YtmHomeShelf {
+	var shelves []YtmHomeShelf
+	var walk func(v any)
+	walk = func(v any) {
+		switch node := v.(type) {
+		case map[string]any:
+			var shelfTitle string
+			var contents []any
+			if cs, ok := node["musicCarouselShelfRenderer"].(map[string]any); ok {
+				if hdr, ok := cs["header"].(map[string]any); ok {
+					if bh, ok := hdr["musicCarouselShelfBasicHeaderRenderer"].(map[string]any); ok {
+						shelfTitle = strings.TrimSpace(extractYtmRunsText(bh["title"]))
+					}
+				}
+				contents, _ = cs["contents"].([]any)
+			} else if ms, ok := node["musicShelfRenderer"].(map[string]any); ok {
+				shelfTitle = strings.TrimSpace(extractYtmRunsText(ms["title"]))
+				contents, _ = ms["contents"].([]any)
+			}
+			if len(contents) > 0 {
+				var tracks []Track
+				seen := make(map[string]bool)
+				for _, c := range contents {
+					cm, ok := c.(map[string]any)
+					if !ok {
+						continue
+					}
+					if li, ok := cm["musicResponsiveListItemRenderer"].(map[string]any); ok {
+						if tr, ok := parseYtmResponsiveTrack(li); ok && !seen[tr.VideoID] {
+							seen[tr.VideoID] = true
+							thumb := tr.Thumbnail
+							if thumb == "" {
+								thumb = "https://i.ytimg.com/vi/" + tr.VideoID + "/hqdefault.jpg"
+							}
+							tracks = append(tracks, Track{
+								ID:           tr.VideoID,
+								Title:        tr.Title,
+								Artist:       tr.Artist,
+								Album:        tr.Album,
+								Duration:     tr.Duration,
+								Thumbnail:    thumb,
+								ThumbnailURL: thumb,
+							})
+						}
+					} else if card, ok := cm["musicTwoRowItemRenderer"].(map[string]any); ok {
+						if tr, ok := parseTwoRowVideoTrack(card); ok && !seen[tr.ID] {
+							seen[tr.ID] = true
+							tracks = append(tracks, tr)
+						}
+					}
+				}
+				if len(tracks) > 0 {
+					if shelfTitle == "" {
+						shelfTitle = "Recommended for you"
+					}
+					shelves = append(shelves, YtmHomeShelf{
+						Title:  shelfTitle,
+						Tracks: tracks,
+					})
+				}
+				return
+			}
+			for _, child := range node {
+				walk(child)
+			}
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+	walk(root)
+	return shelves
+}
+
+// HandleYtmHome returns personalized YouTube Music home shelves from FEmusic_home
+// using the user's connected Google session (cached 15 minutes).
+func HandleYtmHome(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	creds, ok := loadYtmCredentials()
+	if !ok {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"authenticated": false,
+			"shelves":       []YtmHomeShelf{},
+		})
+		return
+	}
+
+	forceRefresh := r.URL.Query().Get("refresh") == "1"
+	if !forceRefresh {
+		ytmHomeCacheMu.RLock()
+		fresh := len(ytmHomeCacheShelves) > 0 && time.Since(ytmHomeCacheAt) < ytmHomeCacheTTL
+		cached := ytmHomeCacheShelves
+		ytmHomeCacheMu.RUnlock()
+		if fresh {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"authenticated": true,
+				"shelves":       cached,
+			})
+			return
+		}
+	}
+
+	if err := ytmThrottleWait(r.Context()); err != nil {
+		http.Error(w, `{"error":"request cancelled"}`, http.StatusRequestTimeout)
+		return
+	}
+	root, err := ytmPostFn(r.Context(), "browse", map[string]any{"browseId": "FEmusic_home"}, &creds)
+	if err != nil {
+		log.Printf("music ytm home fetch failed: %v", err)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"authenticated": true,
+			"error":         err.Error(),
+			"shelves":       []YtmHomeShelf{},
+		})
+		return
+	}
+
+	shelves := extractYtmHomeShelves(root)
+	if shelves == nil {
+		shelves = []YtmHomeShelf{}
+	}
+	ytmHomeCacheMu.Lock()
+	ytmHomeCacheShelves = shelves
+	ytmHomeCacheAt = time.Now()
+	ytmHomeCacheMu.Unlock()
+
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"authenticated": true,
+		"shelves":       shelves,
+	})
+}
+

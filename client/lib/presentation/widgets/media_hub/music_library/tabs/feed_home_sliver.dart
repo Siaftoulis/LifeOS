@@ -87,6 +87,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
     final personal = _mergedBaseTracks();
     final hasAccountData = MusicRepository.instance.playlists.value.isNotEmpty ||
         MusicRepository.instance.ytmArtists.value.isNotEmpty ||
+        MusicRepository.instance.ytmHomeShelves.value.isNotEmpty ||
         MusicRepository.instance.listeningHistory.value.isNotEmpty ||
         MusicRepository.instance.likedTracks.value.isNotEmpty;
     // Never overwrite a connected YouTube Music home feed with generic "top hits".
@@ -129,6 +130,9 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
     }
 
     // Account activity first so Speed Dial & Quick Picks reflect the user's YTM account.
+    for (final s in MusicRepository.instance.ytmHomeShelves.value) {
+      addAll(s.tracks);
+    }
     addAll(_dedupedHistoryTracks());
     addAll(widget.likedTracks);
     addAll(MusicRepository.instance.likedTracks.value);
@@ -206,16 +210,23 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
         MusicRepository.instance.playlists,
         MusicRepository.instance.listeningHistory,
         MusicRepository.instance.ytmArtists,
+        MusicRepository.instance.ytmHomeShelves,
       ]),
       builder: (context, _) {
         final historyTracks = _dedupedHistoryTracks();
         final syncedPlaylists = MusicRepository.instance.playlists.value;
         final syncedArtists = MusicRepository.instance.ytmArtists.value;
+        final ytmShelves = MusicRepository.instance.ytmHomeShelves.value
+            .where((s) => s.tracks.isNotEmpty)
+            .take(8)
+            .toList();
+        final hasYtmShelves = _activeMood == 'All' && ytmShelves.isNotEmpty;
         final baseTracks = _mergedBaseTracks();
         final moodLocal = _filterByMood(baseTracks, _activeMood);
         final hasAccountAll = _activeMood == 'All' &&
             (syncedPlaylists.isNotEmpty ||
                 syncedArtists.isNotEmpty ||
+                ytmShelves.isNotEmpty ||
                 historyTracks.isNotEmpty ||
                 MusicRepository.instance.likedTracks.value.isNotEmpty);
         final liveForMood = hasAccountAll
@@ -277,7 +288,10 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
         // 6. Forgotten Favorites / Rediscover
         final forgotten = baseTracks.where((t) => t.playCount > 0).toList().reversed.take(10).toList();
 
-        final showAccountEmpty = pool.isEmpty && syncedPlaylists.isEmpty && syncedArtists.isEmpty;
+        final showAccountEmpty = pool.isEmpty &&
+            syncedPlaylists.isEmpty &&
+            syncedArtists.isEmpty &&
+            ytmShelves.isEmpty;
 
         return SliverList(
           delegate: SliverChildListDelegate([
@@ -311,8 +325,27 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                 const SizedBox(height: 24),
               ],
 
+              // Live personalized YouTube Music Home shelves (`FEmusic_home`)
+              if (hasYtmShelves)
+                for (final shelf in ytmShelves) ...[
+                  _buildSectionHeader(
+                    title: shelf.title,
+                    subtitle: 'For you on YouTube Music',
+                    skin: skin,
+                    actionLabel: 'Play all',
+                    onAction: () => widget.onPlayTrackList(shelf.tracks, 0),
+                  ),
+                  const SizedBox(height: 10),
+                  if (shelf.tracks.length >= 8 &&
+                      shelf.title.toLowerCase().contains('quick'))
+                    _buildPagedQuickPicks(shelf.tracks.take(16).toList(), skin)
+                  else
+                    _buildHorizontalCardCarousel(skin, shelf.tracks.take(18).toList()),
+                  const SizedBox(height: 24),
+                ],
+
               // 1. YouTube Music Speed Dial (3x3 quick-launch grid)
-              if (speedDial.length >= 3) ...[
+              if (!hasYtmShelves && speedDial.length >= 3) ...[
                 _buildSectionHeader(
                   title: 'Speed dial',
                   subtitle: hasAccountAll ? 'From your likes & history' : 'Instant play & radio',
@@ -324,7 +357,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
               ],
 
               // 2. YouTube Music Quick Picks (swipeable 4-row paged columns)
-              if (quickPicks.isNotEmpty) ...[
+              if (!hasYtmShelves && quickPicks.isNotEmpty) ...[
                 _buildSectionHeader(
                   title: 'Quick picks',
                   subtitle: 'Start radio from a song',
@@ -428,6 +461,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                       child: pl.coverArtUrl.isNotEmpty
                           ? MusicCoverArt(
                               url: pl.coverArtUrl,
+                              trackId: 'pl_${pl.id}',
                               size: 128,
                               borderRadius: 12,
                               showShadow: false,
@@ -495,6 +529,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                       child: a.thumbnailUrl.isNotEmpty
                           ? MusicCoverArt(
                               url: a.thumbnailUrl,
+                              trackId: 'ytm_artist_${a.artistId}',
                               size: 76,
                               borderRadius: 38,
                               showShadow: false,

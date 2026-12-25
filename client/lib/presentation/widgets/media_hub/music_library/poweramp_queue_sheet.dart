@@ -221,11 +221,12 @@ class _PowerampQueueSheetState extends State<PowerampQueueSheet> {
                                     child: item.thumbnail.isNotEmpty
                                         ? Image.network(
                                             sanitizeMusicThumbnailUrl(item.thumbnail, maxSize: 96),
+                                            key: ValueKey('queue_${item.id}_${item.thumbnail}'),
                                             width: 40,
                                             height: 40,
                                             cacheWidth: 96,
-                                            cacheHeight: 96,
                                             fit: BoxFit.cover,
+                                            gaplessPlayback: false,
                                             errorBuilder: (_, __, ___) => _buildPlaceholder(skin),
                                           )
                                         : _buildPlaceholder(skin),

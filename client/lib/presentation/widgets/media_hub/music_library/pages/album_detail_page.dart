@@ -106,11 +106,11 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                   if (cover.isNotEmpty)
                     Image.network(
                       cover,
+                      key: ValueKey('album_bg_$cover'),
                       fit: BoxFit.cover,
                       cacheWidth: 24,
-                      cacheHeight: 24,
                       filterQuality: FilterQuality.medium,
-                      gaplessPlayback: true,
+                      gaplessPlayback: false,
                       errorBuilder: (_, __, ___) =>
                           Container(color: skin.bg1),
                     )

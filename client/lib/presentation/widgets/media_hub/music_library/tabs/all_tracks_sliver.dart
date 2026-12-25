@@ -14,11 +14,15 @@ class TrackThumbnail extends StatelessWidget {
   const TrackThumbnail({
     super.key,
     required this.url,
+    this.trackId,
+    this.filePath,
     this.size = 48,
     this.borderRadius = 8,
   });
 
   final String url;
+  final String? trackId;
+  final String? filePath;
   final double size;
   final double borderRadius;
 
@@ -26,8 +30,11 @@ class TrackThumbnail extends StatelessWidget {
   Widget build(BuildContext context) {
     return MusicCoverArt(
       url: url,
+      trackId: trackId,
+      filePath: filePath,
       size: size,
       borderRadius: borderRadius,
+      showShadow: false,
     );
   }
 }
@@ -81,13 +88,20 @@ class TrackTile extends StatelessWidget {
     final skin = context.skin;
 
     return PowerampStaggeredEntrance(
+      key: ValueKey('track_tile_${track.id}_$index'),
       index: index,
       child: MouseRegion(
         onEnter: (_) => PlaybackController.instance.precacheTrack(track.id),
         child: ListTile(
           leading: GestureDetector(
             onTap: () => _showMetadata(context),
-            child: TrackThumbnail(url: track.thumbnail, size: 48),
+            child: TrackThumbnail(
+              url: track.thumbnail.isNotEmpty ? track.thumbnail : track.thumbnailUrl,
+              trackId: track.id,
+              filePath: track.filePath,
+              size: 48,
+              borderRadius: 6,
+            ),
           ),
           title: Text(
             track.title,

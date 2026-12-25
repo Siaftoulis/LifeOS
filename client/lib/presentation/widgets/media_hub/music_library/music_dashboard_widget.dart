@@ -1042,54 +1042,43 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     final isDark = skin.isDark;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
+      padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
       child: Row(
         children: [
-          if (isHome) ...[
-            // YouTube Music iconic red circle + white inner ring + play triangle
-            Container(
-              width: 26,
-              height: 26,
-              decoration: const BoxDecoration(
-                color: Color(0xFFFF0000),
+          // YouTube Music iconic red circle + white inner ring + play triangle
+          Container(
+            width: 26,
+            height: 26,
+            decoration: const BoxDecoration(
+              color: Color(0xFFFF0000),
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Container(
+              width: 17,
+              height: 17,
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 1.5),
               ),
               alignment: Alignment.center,
-              child: Container(
-                width: 17,
-                height: 17,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 1.5),
-                ),
-                alignment: Alignment.center,
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  color: Colors.white,
-                  size: 11,
-                ),
+              child: const Icon(
+                Icons.play_arrow_rounded,
+                color: Colors.white,
+                size: 11,
               ),
             ),
-            const SizedBox(width: 8),
-            Text(
-              'Music',
-              style: TextStyle(
-                color: isDark ? Colors.white : skin.fg,
-                fontSize: 21,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.7,
-              ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            isHome ? 'Music' : title,
+            style: TextStyle(
+              color: isDark ? Colors.white : skin.fg,
+              fontSize: isHome ? 21 : 20,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.6,
             ),
-          ] else
-            Text(
-              title,
-              style: TextStyle(
-                color: isDark ? Colors.white : skin.fg,
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                letterSpacing: -0.5,
-              ),
-            ),
+          ),
           const Spacer(),
           IconButton(
             tooltip: 'Search',
@@ -1188,6 +1177,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
         MusicRepository.instance.playlists,
         MusicRepository.instance.listeningHistory,
         MusicRepository.instance.ytmArtists,
+        MusicRepository.instance.ytmHomeShelves,
         MusicRepository.instance.offlineTracks,
       ]),
       builder: (context, _) {
@@ -1209,6 +1199,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             slivers: [
               SliverToBoxAdapter(
                 child: SafeArea(
+                  top: false,
                   bottom: false,
                   child: _buildYtmTopBar(skin, isHome: true),
                 ),
@@ -1304,6 +1295,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
           slivers: [
             SliverToBoxAdapter(
               child: SafeArea(
+                top: false,
                 bottom: false,
                 child: _buildYtmTopBar(skin, isHome: false, title: 'Explore'),
               ),
@@ -1713,6 +1705,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
               leading: pl.coverArtUrl.isNotEmpty
                   ? MusicCoverArt(
                       url: pl.coverArtUrl,
+                      trackId: 'pl_${pl.id}',
                       size: 52,
                       borderRadius: 4,
                       showShadow: false,
@@ -1769,6 +1762,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             slivers: [
               SliverToBoxAdapter(
                 child: SafeArea(
+                  top: false,
                   bottom: false,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1925,6 +1919,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     return ColoredBox(
       color: skin.isDark ? const Color(0xFF030303) : skin.bg0,
       child: SafeArea(
+        top: false,
         bottom: false,
         child: Padding(
           padding: EdgeInsets.only(
@@ -2073,15 +2068,27 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                         _buildExplorePage(skin),
                         _buildLibrary(skin),
                         SafeArea(
+                          top: false,
                           bottom: false,
                           child: Padding(
                             padding: EdgeInsets.only(
                               bottom: (_hasActivePlayback ? 118.0 : 58.0) +
                                   MediaQuery.paddingOf(context).bottom,
                             ),
-                            child: const PowerampEqualizerModal(
-                              isEmbedded: true,
-                              initialMode: 0,
+                            child: Column(
+                              children: [
+                                _buildYtmTopBar(
+                                  skin,
+                                  isHome: false,
+                                  title: 'Equalizer',
+                                ),
+                                const Expanded(
+                                  child: PowerampEqualizerModal(
+                                    isEmbedded: true,
+                                    initialMode: 0,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),

@@ -47,6 +47,10 @@ class MusicRepository extends DaemonRepository {
   final ValueNotifier<List<YtmLibraryArtist>> ytmArtists =
       ValueNotifier(const []);
 
+  /// Reactive personalized YouTube Music Home shelves (`FEmusic_home`).
+  final ValueNotifier<List<YtmHomeShelf>> ytmHomeShelves =
+      ValueNotifier(const []);
+
   /// Reactive daemon download queue.
   final ValueNotifier<List<DownloadQueueItem>> downloadQueue =
       ValueNotifier(const []);
@@ -97,6 +101,7 @@ class MusicRepository extends DaemonRepository {
       loadPlaylists(),
       loadHistory(),
       loadYtmArtists(),
+      loadYtmHome(),
       loadDownloadQueue(),
       loadOffline(),
     ]);
@@ -737,6 +742,15 @@ class MusicRepository extends DaemonRepository {
 
   Future<List<PlaylistTrack>> getPlaylistTracks(String playlistId) async {
     try {
+      return await getPlaylistTracksStrict(playlistId);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<List<PlaylistTrack>> getPlaylistTracksStrict(String playlistId) async {
+    Object? remoteError;
+    try {
       final res = await ApiClient.instance.getDaemon('/api/v1/music/playlists/$playlistId/tracks');
       if (res is List) {
         final list = res
@@ -750,6 +764,7 @@ class MusicRepository extends DaemonRepository {
       }
     } catch (e) {
       debugPrint('Get playlist tracks error: $e');
+      remoteError = e;
     }
     // Fallback to local Drift DB
     try {
@@ -773,6 +788,9 @@ class MusicRepository extends DaemonRepository {
       }
     } catch (e) {
       debugPrint('Local playlist fallback error: $e');
+    }
+    if (remoteError != null) {
+      throw remoteError;
     }
     return const [];
   }
@@ -1159,8 +1177,14 @@ class MusicRepository extends DaemonRepository {
         if (res['error'] != null) {
           return (status: status, error: res['error'].toString());
         }
-        // Refresh client playlists, liked songs, history, and subscribed artists immediately after sync.
-        await Future.wait([loadLiked(), loadPlaylists(), loadHistory(), loadYtmArtists()]);
+        // Refresh client playlists, liked songs, history, subscribed artists, and personalized home shelves immediately after sync.
+        await Future.wait([
+          loadLiked(),
+          loadPlaylists(),
+          loadHistory(),
+          loadYtmArtists(),
+          loadYtmHome(refresh: true),
+        ]);
         return (status: status, error: null);
       }
     } catch (e) {
@@ -1192,6 +1216,39 @@ class MusicRepository extends DaemonRepository {
   Future<void> loadYtmArtists() async {
     final list = await getYtmArtists();
     ytmArtists.value = list;
+  }
+
+  Future<void> loadYtmHome({bool refresh = false}) async {
+    final shelves = await getYtmHome(refresh: refresh);
+    if (shelves != null) {
+      ytmHomeShelves.value = shelves;
+      for (final s in shelves) {
+        rememberTracks(s.tracks);
+      }
+    }
+  }
+
+  Future<List<YtmHomeShelf>?> getYtmHome({bool refresh = false}) async {
+    try {
+      final path = refresh ? '/api/v1/music/ytm/home?refresh=1' : '/api/v1/music/ytm/home';
+      final res = await ApiClient.instance.getDaemon(path);
+      if (res is Map && res['shelves'] is List) {
+        final auth = res['authenticated'] == true;
+        final rawShelves = (res['shelves'] as List)
+            .whereType<Map>()
+            .map((m) => YtmHomeShelf.fromJson(Map<String, dynamic>.from(m)))
+            .where((s) => s.tracks.isNotEmpty)
+            .toList();
+        if (!auth) return const [];
+        if (rawShelves.isEmpty && res['error'] != null) {
+          return null;
+        }
+        return rawShelves;
+      }
+    } catch (e) {
+      debugPrint('Fetch YTM home shelves error: $e');
+    }
+    return null;
   }
 
   Future<({int imported, int skipped, String? error})> importYtmTakeoutJson(
@@ -1237,6 +1294,32 @@ class MusicRepository extends DaemonRepository {
       debugPrint('Fetch YTM artists error: $e');
     }
     return const [];
+  }
+}
+
+/// Personalized recommendation shelf returned by YouTube Music `FEmusic_home`.
+class YtmHomeShelf {
+  final String title;
+  final List<MusicTrack> tracks;
+
+  const YtmHomeShelf({
+    required this.title,
+    this.tracks = const [],
+  });
+
+  factory YtmHomeShelf.fromJson(Map<String, dynamic> json) {
+    final rawTracks = json['tracks'];
+    final parsed = rawTracks is List
+        ? rawTracks
+            .whereType<Map>()
+            .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
+            .where((t) => t.id.isNotEmpty)
+            .toList()
+        : const <MusicTrack>[];
+    return YtmHomeShelf(
+      title: json['title']?.toString() ?? 'Recommended for you',
+      tracks: parsed,
+    );
   }
 }
 

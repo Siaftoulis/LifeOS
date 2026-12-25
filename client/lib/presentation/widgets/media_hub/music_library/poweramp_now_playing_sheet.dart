@@ -1332,11 +1332,12 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                             child: thumbUrl.isNotEmpty
                                 ? Image.network(
                                     sanitizeMusicThumbnailUrl(thumbUrl, maxSize: 96),
+                                    key: ValueKey('npq_$thumbUrl'),
                                     width: 38,
                                     height: 38,
                                     cacheWidth: 96,
-                                    cacheHeight: 96,
                                     fit: BoxFit.cover,
+                                    gaplessPlayback: false,
                                     errorBuilder: (_, __, ___) => Icon(
                                       Icons.music_note_rounded,
                                       color: skin.textMuted,

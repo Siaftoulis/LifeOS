@@ -3,6 +3,7 @@ package music
 import (
 	"database/sql"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -229,7 +230,7 @@ func HandleGetPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 
 	var isSmart bool
 	var smartType, smartConfig string
-	DB.QueryRow("SELECT is_smart, COALESCE(smart_type, ''), COALESCE(smart_config, '') FROM playlists WHERE id = ?", id).
+	_ = DB.QueryRow("SELECT is_smart, COALESCE(smart_type, ''), COALESCE(smart_config, '') FROM playlists WHERE id = ?", id).
 		Scan(&isSmart, &smartType, &smartConfig)
 
 	var tracks []PlaylistTrack
@@ -237,6 +238,7 @@ func HandleGetPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 		smartQ, smartArgs := buildSmartPlaylistQuery(smartType, smartConfig, false)
 		rows, err := DB.Query(smartQ, smartArgs...)
 		if err != nil {
+			log.Printf("music playlist tracks smart query (%s) failed: %v", id, err)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -246,63 +248,91 @@ func HandleGetPlaylistTracks(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var t Track
 			var albumArtist, genre, filePath, lyricsPath, thumb, ytDlpId, codec sql.NullString
+			var title, artist, album sql.NullString
 			var trackNum, discNum, year, bitrate sql.NullInt64
-			var replayTrack, replayAlbum sql.NullFloat64
+			var duration, replayTrack, replayAlbum sql.NullFloat64
 			var playCount sql.NullInt64
 			var lastPlayed, addedAt sql.NullInt64
-			if err := rows.Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &albumArtist, &trackNum, &discNum, &year, &genre,
-				&filePath, &lyricsPath, &thumb, &ytDlpId, &t.Duration, &bitrate, &codec,
-				&replayTrack, &replayAlbum, &playCount, &lastPlayed, &addedAt); err == nil {
-				t.FilePath = filePath.String
-				t.Thumbnail = thumb.String
-				t.ThumbnailURL = thumb.String
-				tracks = append(tracks, PlaylistTrack{Track: t, Position: pos})
-				pos++
+			if err := rows.Scan(&t.ID, &title, &artist, &album, &albumArtist, &trackNum, &discNum, &year, &genre,
+				&filePath, &lyricsPath, &thumb, &ytDlpId, &duration, &bitrate, &codec,
+				&replayTrack, &replayAlbum, &playCount, &lastPlayed, &addedAt); err != nil {
+				log.Printf("music smart playlist scan (%s) failed: %v", id, err)
+				continue
 			}
+			t.Title = title.String
+			t.Artist = artist.String
+			t.Album = album.String
+			t.Duration = duration.Float64
+			t.FilePath = filePath.String
+			t.Thumbnail = thumb.String
+			t.ThumbnailURL = thumb.String
+			if t.Thumbnail == "" && isYouTubeVideoID(t.ID) {
+				t.Thumbnail = "https://i.ytimg.com/vi/" + t.ID + "/hqdefault.jpg"
+				t.ThumbnailURL = t.Thumbnail
+			}
+			tracks = append(tracks, PlaylistTrack{Track: t, Position: pos})
+			pos++
 		}
 	} else {
 		rows, err := DB.Query(`
 			SELECT COALESCE(mt.id, pt.track_id),
-			       COALESCE(mt.title, 'Unknown Track'),
-			       COALESCE(mt.artist, 'Unknown Artist'),
+			       COALESCE(NULLIF(trim(mt.title), ''), 'Track ' || pt.track_id),
+			       COALESCE(NULLIF(trim(mt.artist), ''), 'Unknown Artist'),
 			       COALESCE(mt.album, ''),
-			       COALESCE(mt.album_artist, ''),
-			       mt.track_number, mt.disc_number, mt.year, mt.genre,
 			       COALESCE(mt.file_path, ''),
-			       COALESCE(mt.lyrics_path, ''),
 			       COALESCE(NULLIF(mt.thumbnail, ''), mt.thumbnail_url, ''),
-			       COALESCE(mt.yt_dlp_id, ''),
 			       COALESCE(mt.duration, 0),
-			       mt.bitrate, mt.codec,
-			       mt.replay_gain_track, mt.replay_gain_album, mt.play_count, mt.last_played_at, mt.added_at,
-			       pt.position
+			       COALESCE(pt.position, 0)
 			FROM playlist_tracks pt
 			LEFT JOIN music_tracks mt ON mt.id = pt.track_id
 			WHERE pt.playlist_id = ?
-			ORDER BY pt.position
+			ORDER BY COALESCE(pt.position, 0), pt.rowid
 		`, id)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+			log.Printf("music playlist tracks query (%s) failed: %v; trying minimal fallback", id, err)
+			rows, err = DB.Query(`
+				SELECT pt.track_id,
+				       COALESCE(NULLIF(trim(mt.title), ''), 'Track ' || pt.track_id),
+				       COALESCE(NULLIF(trim(mt.artist), ''), 'Unknown Artist'),
+				       '',
+				       COALESCE(mt.file_path, ''),
+				       COALESCE(mt.thumbnail_url, ''),
+				       COALESCE(mt.duration, 0),
+				       COALESCE(pt.position, 0)
+				FROM playlist_tracks pt
+				LEFT JOIN music_tracks mt ON mt.id = pt.track_id
+				WHERE pt.playlist_id = ?
+				ORDER BY COALESCE(pt.position, 0)
+			`, id)
+			if err != nil {
+				log.Printf("music playlist tracks minimal fallback (%s) failed: %v", id, err)
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
 		}
 		defer rows.Close()
 
 		for rows.Next() {
 			var t Track
-			var albumArtist, genre, filePath, lyricsPath, thumb, ytDlpId, codec sql.NullString
-			var trackNum, discNum, year, bitrate sql.NullInt64
-			var replayTrack, replayAlbum sql.NullFloat64
-			var playCount sql.NullInt64
-			var lastPlayed, addedAt sql.NullInt64
-			var pos int
-			if err := rows.Scan(&t.ID, &t.Title, &t.Artist, &t.Album, &albumArtist, &trackNum, &discNum, &year, &genre,
-				&filePath, &lyricsPath, &thumb, &ytDlpId, &t.Duration, &bitrate, &codec,
-				&replayTrack, &replayAlbum, &playCount, &lastPlayed, &addedAt, &pos); err == nil {
-				t.FilePath = filePath.String
-				t.Thumbnail = thumb.String
-				t.ThumbnailURL = thumb.String
-				tracks = append(tracks, PlaylistTrack{Track: t, Position: pos})
+			var title, artist, album, filePath, thumb sql.NullString
+			var duration sql.NullFloat64
+			var pos sql.NullInt64
+			if err := rows.Scan(&t.ID, &title, &artist, &album, &filePath, &thumb, &duration, &pos); err != nil {
+				log.Printf("music playlist track scan (%s) failed: %v", id, err)
+				continue
 			}
+			t.Title = title.String
+			t.Artist = artist.String
+			t.Album = album.String
+			t.FilePath = filePath.String
+			t.Duration = duration.Float64
+			t.Thumbnail = thumb.String
+			t.ThumbnailURL = thumb.String
+			if t.Thumbnail == "" && isYouTubeVideoID(t.ID) {
+				t.Thumbnail = "https://i.ytimg.com/vi/" + t.ID + "/hqdefault.jpg"
+				t.ThumbnailURL = t.Thumbnail
+			}
+			tracks = append(tracks, PlaylistTrack{Track: t, Position: int(pos.Int64)})
 		}
 	}
 

@@ -484,10 +484,11 @@ class PlaybackController extends ChangeNotifier {
     }
     final future = () async {
       try {
+        final prefetchParam = _dataSaver ? '' : '&prefetch=1';
         final res = await ApiClient.instance
             .getDaemonSlow(
-                '/api/v1/music/resolve?warm=1&id=${Uri.encodeComponent(item.id)}')
-            .timeout(const Duration(seconds: 25));
+                '/api/v1/music/resolve?warm=1$prefetchParam&id=${Uri.encodeComponent(item.id)}')
+            .timeout(const Duration(seconds: 28));
         _warmedTrackIds.add(item.id);
         if (res is Map) {
           if (res['disk_cached'] == true) {
@@ -933,12 +934,12 @@ class PlaybackController extends ChangeNotifier {
     }
 
     Object? lastError;
-    final maxAttempts = _isRemoteStreamUrl(targetUrl) ? 2 : 1;
+    final maxAttempts = _isRemoteStreamUrl(targetUrl) ? (usingDirectStream ? 3 : 2) : 1;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
       // Arm watchdog strictly around the active setUrl load so fallback warm-up
       // never gets killed prematurely while the player is intentionally idle.
       final attemptTimeout =
-          usingDirectStream ? loadTimeout : const Duration(seconds: 20);
+          usingDirectStream ? loadTimeout : const Duration(seconds: 28);
       _startWatchdog(token, i, item, isAutoSkip: isAutoSkip);
       try {
         await playbackEngine
@@ -999,8 +1000,17 @@ class PlaybackController extends ChangeNotifier {
               notifyListeners();
             }
           } else {
-            await Future.delayed(const Duration(milliseconds: 400));
+            // Fresh proxy retry: re-resolve once so cold yt-dlp / evicted upstream 403 recovers transparently.
+            await Future.delayed(const Duration(milliseconds: 700));
             if (token != _playToken || !_userWantsPlay) return;
+            final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
+            if (token != _playToken || !_userWantsPlay) return;
+            if (warmed != null) {
+              targetUrl = warmed.url;
+              if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
+              if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
+              notifyListeners();
+            }
           }
         }
       }

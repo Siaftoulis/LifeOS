@@ -705,9 +705,10 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     }
     return Image.network(
       effective,
+      key: ValueKey('yt_thumb_${id}_$effective'),
       fit: BoxFit.cover,
       cacheWidth: 320,
-      cacheHeight: 180,
+      gaplessPlayback: false,
       errorBuilder: (_, __, ___) => Container(
         color: skin.bg2,
         alignment: Alignment.center,

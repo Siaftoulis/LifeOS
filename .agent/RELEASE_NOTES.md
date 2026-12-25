@@ -1,3 +1,25 @@
+## LifeOS v2.2.9-d (Build #109)
+
+### YouTube Music Header, Logo & Integrated Equalizer
+* **Removed Double Top Status-Bar Gap**: Changed `SafeArea` on Home, Explore, Library, Search overlay, and Equalizer inside `music_dashboard_widget.dart` to `top: false, bottom: false` because `CompactHubTabBar` already reserves the top status-bar inset, removing the blank band above the YouTube Music header.
+* **Consistent Top-Left YouTube Music Logo & Balanced Header**: Displayed the red YouTube Music play-circle badge top-left across all tabs (`Music`, `Explore`, `Library`, `Equalizer`) with tighter vertical padding (`fromLTRB(16, 6, 8, 6)`) balanced against the Search, Google Account status, and More buttons on the right.
+* **Integrated Full Poweramp-Quality Equalizer**: Kept the full 10-band EQ (`PowerampEqualizerModal` with Preamp, Auto Preamp, Limiter, Presets, Tone/Bass/Treble, and Spatial 3D) natively inside the `EQ` tab right underneath the unified YouTube Music top bar.
+
+### Personalized YouTube Music Home Recommendations
+* **Live `FEmusic_home` Shelf Endpoint**: Added `GET /api/v1/music/ytm/home` (`HandleYtmHome` in `backend/host-daemon/internal/music/ytm_sync.go`, wired in `router.go`) with 15-minute caching, `?refresh=1`, automatic cache invalidation on connect/disconnect/full sync, and parsing for both `musicResponsiveListItemRenderer` and `musicTwoRowItemRenderer` recommendation shelves.
+* **Client Home Feed Wiring**: Added `YtmHomeShelf`, `ytmHomeShelves` `ValueNotifier`, and `loadYtmHome()` in `music_repository.dart` (triggered on initial load, refresh, and account sync), and updated `FeedHomeSliver` to display personalized YouTube Music shelves directly on Home.
+
+### Playlist Contents, Playback Reliability, Search & Cover Art Fixes
+* **Resilient Playlist Track Loading & Error UI**: Migrated all remaining `music_tracks` columns in `backend/host-daemon/internal/music/db.go`, updated `HandleGetPlaylistTracks` (`handlers_playlist.go`) to use nullable SQL scans, log errors, fall back to core columns on older schemas, and fill missing `hqdefault.jpg` thumbnails. Added `getPlaylistTracksStrict` in `music_repository.dart`, header cover art display, and a Retry error state in `PlaylistDetailSheet` so failed requests never falsely report empty playlists.
+* **First-Tap Music Playback Recovery**: Updated `_warmStreamForPlayback` (`client/lib/core/music_playback/playback_controller.dart`) to send `&prefetch=1` when not in Data Saver mode and raised the client resolve/proxy timeout from `20s`/`25s` to `28s` to match the backend `yt-dlp` bound, with an automatic `700ms` backoff + forced re-resolve retry on transient cold-start proxy failures.
+* **Fixed Stretched & Mixed-Up Cover Art**: Removed square `cacheHeight` overrides (keeping `cacheWidth` only) across `MusicCoverArt`, `MusicSearchBar`, `PowerampSearchView`, `PowerampQueueSheet`, `PowerampNowPlayingSheet`, `AlbumDetailPage`, `DownloadQueueSheet`, `DownloadQualityDialog`, and `YoutubeClientDashboard` so 16:9 and 4:3 thumbnails keep their natural aspect ratio. Added explicit `ValueKey`s, `gaplessPlayback: false`, unconditional `ClipRect` cropping for letterboxed YouTube thumbnails, and per-item `trackId`/`filePath` props across `TrackThumbnail`, `OfflineTracksSliver`, `ArtistsSliver`, `PlaylistDetailSheet`, `FeedHomeSliver`, and Library playlist rows.
+* **Artist & Album Search Navigation**: Fixed local Artist and Album rows in `PowerampSearchView` to open `MusicNavigation.openArtist` / `MusicNavigation.openAlbum` instead of starting playback of the first track.
+
+### Tests
+* Added `TestYtmHomeAndPlaylistTracks` in `backend/host-daemon/internal/music/ytm_sync_test.go` covering `FEmusic_home` shelf extraction (both renderer types), caching/`?refresh=1`, and resilient `HandleGetPlaylistTracks` handling for empty/NULL metadata and missing `music_tracks` rows.
+
+---
+
 ## LifeOS v2.2.9-c (Build #108)
 
 ### YouTube Music 1:1 Interface Redesign

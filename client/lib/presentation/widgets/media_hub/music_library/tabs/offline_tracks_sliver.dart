@@ -418,7 +418,13 @@ class _OfflineTracksSliverState extends State<OfflineTracksSliver> {
                   return ListTile(
                     leading: Stack(
                       children: [
-                        TrackThumbnail(url: o.thumbnail ?? '', size: 48),
+                        TrackThumbnail(
+                          url: o.thumbnail ?? '',
+                          trackId: o.id,
+                          filePath: o.filePath,
+                          size: 48,
+                          borderRadius: 6,
+                        ),
                         if (isPlaying)
                           Positioned(
                             right: 2,

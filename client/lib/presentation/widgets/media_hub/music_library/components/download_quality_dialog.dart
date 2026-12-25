@@ -68,11 +68,12 @@ class DownloadQualitySheet extends StatelessWidget {
                     child: track.thumbnail.isNotEmpty
                         ? Image.network(
                             sanitizeMusicThumbnailUrl(track.thumbnail, maxSize: 120),
+                            key: ValueKey('dld_${track.id}_${track.thumbnail}'),
                             width: 50,
                             height: 50,
                             cacheWidth: 120,
-                            cacheHeight: 120,
                             fit: BoxFit.cover,
+                            gaplessPlayback: false,
                             errorBuilder: (_, __, ___) => Icon(
                               Icons.music_note_rounded,
                               color: skin.accent,

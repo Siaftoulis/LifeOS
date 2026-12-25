@@ -222,11 +222,23 @@ func createTables() error {
 	// Migrations for DBs created before these columns existed.
 	for _, col := range []struct{ name, ddl string }{
 		{"album", "ALTER TABLE music_tracks ADD COLUMN album TEXT NOT NULL DEFAULT ''"},
+		{"album_artist", "ALTER TABLE music_tracks ADD COLUMN album_artist TEXT DEFAULT ''"},
+		{"track_number", "ALTER TABLE music_tracks ADD COLUMN track_number INTEGER"},
+		{"disc_number", "ALTER TABLE music_tracks ADD COLUMN disc_number INTEGER"},
+		{"year", "ALTER TABLE music_tracks ADD COLUMN year INTEGER"},
+		{"genre", "ALTER TABLE music_tracks ADD COLUMN genre TEXT DEFAULT ''"},
 		{"file_path", "ALTER TABLE music_tracks ADD COLUMN file_path TEXT NOT NULL DEFAULT ''"},
+		{"lyrics_path", "ALTER TABLE music_tracks ADD COLUMN lyrics_path TEXT DEFAULT ''"},
 		{"duration", "ALTER TABLE music_tracks ADD COLUMN duration REAL NOT NULL DEFAULT 0"},
 		{"thumbnail", "ALTER TABLE music_tracks ADD COLUMN thumbnail TEXT NOT NULL DEFAULT ''"},
 		{"thumbnail_url", "ALTER TABLE music_tracks ADD COLUMN thumbnail_url TEXT DEFAULT ''"},
 		{"yt_dlp_id", "ALTER TABLE music_tracks ADD COLUMN yt_dlp_id TEXT DEFAULT ''"},
+		{"bitrate", "ALTER TABLE music_tracks ADD COLUMN bitrate INTEGER"},
+		{"codec", "ALTER TABLE music_tracks ADD COLUMN codec TEXT DEFAULT ''"},
+		{"replay_gain_track", "ALTER TABLE music_tracks ADD COLUMN replay_gain_track REAL"},
+		{"replay_gain_album", "ALTER TABLE music_tracks ADD COLUMN replay_gain_album REAL"},
+		{"play_count", "ALTER TABLE music_tracks ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0"},
+		{"last_played_at", "ALTER TABLE music_tracks ADD COLUMN last_played_at INTEGER"},
 		{"added_at", "ALTER TABLE music_tracks ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0"},
 		{"updated_at", "ALTER TABLE music_tracks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0"},
 	} {

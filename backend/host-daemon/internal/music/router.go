@@ -72,6 +72,7 @@ func RegisterRoutes(mux *http.ServeMux) {
 	// YouTube Music Bidirectional Account Sync
 	mux.HandleFunc("GET /api/v1/music/ytm/status", HandleYtmStatus)
 	mux.HandleFunc("GET /api/v1/music/ytm/artists", HandleYtmArtists)
+	mux.HandleFunc("GET /api/v1/music/ytm/home", HandleYtmHome)
 	mux.HandleFunc("POST /api/v1/music/ytm/connect", HandleYtmConnect)
 	mux.HandleFunc("POST /api/v1/music/ytm/disconnect", HandleYtmDisconnect)
 	mux.HandleFunc("POST /api/v1/music/ytm/sync", HandleYtmSyncNow)

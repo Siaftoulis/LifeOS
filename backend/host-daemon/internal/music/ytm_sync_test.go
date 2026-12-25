@@ -645,3 +645,132 @@ func TestYtmBackfillMissingTrackMetadata(t *testing.T) {
 	}
 }
 
+func TestYtmHomeAndPlaylistTracks(t *testing.T) {
+	if err := InitDB(t.TempDir()); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { DB.Close() })
+	invalidateYtmHomeCache()
+	t.Cleanup(invalidateYtmHomeCache)
+
+	origPost := ytmPostFn
+	defer func() { ytmPostFn = origPost }()
+
+	// Save mock credentials so HandleYtmHome treats session as authenticated.
+	if err := saveYtmCredentials("__Secure-3PAPISID=homeSid; SID=xyz", "0", "Test User"); err != nil {
+		t.Fatalf("saveYtmCredentials: %v", err)
+	}
+
+	homeCalls := 0
+	ytmPostFn = func(ctx context.Context, endpoint string, body map[string]any, creds *YtmCredentials) (map[string]any, error) {
+		if endpoint == "browse" && body["browseId"] == "FEmusic_home" {
+			homeCalls++
+			return map[string]any{
+				"contents": map[string]any{
+					"singleColumnBrowseResultsRenderer": map[string]any{
+						"tabs": []any{
+							map[string]any{
+								"tabRenderer": map[string]any{
+									"content": map[string]any{
+										"sectionListRenderer": map[string]any{
+											"contents": []any{
+												map[string]any{
+													"musicCarouselShelfRenderer": map[string]any{
+														"header": map[string]any{
+															"musicCarouselShelfBasicHeaderRenderer": map[string]any{
+																"title": map[string]any{
+																	"runs": []any{map[string]any{"text": "Quick picks"}},
+																},
+															},
+														},
+														"contents": []any{
+															makeMockResponsiveTrack("AbCdEf12345", "", "Home Song One", "Artist Alpha"),
+															map[string]any{
+																"musicTwoRowItemRenderer": map[string]any{
+																	"navigationEndpoint": map[string]any{
+																		"watchEndpoint": map[string]any{"videoId": "ZyXwVu98765"},
+																	},
+																	"title": map[string]any{
+																		"runs": []any{map[string]any{"text": "Home Card Two"}},
+																	},
+																	"subtitle": map[string]any{
+																		"runs": []any{
+																			map[string]any{"text": "Artist Beta"},
+																			map[string]any{"text": " • "},
+																			map[string]any{"text": "1M views"},
+																		},
+																	},
+																},
+															},
+														},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			}, nil
+		}
+		return map[string]any{}, nil
+	}
+
+	mux := http.NewServeMux()
+	RegisterRoutes(mux)
+
+	// 1. First fetch hits mock browse endpoint and extracts both renderer types.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/music/ytm/home", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ytm/home status %d: %s", rec.Code, rec.Body.String())
+	}
+	bodyStr := rec.Body.String()
+	if !strings.Contains(bodyStr, "Quick picks") ||
+		!strings.Contains(bodyStr, "Home Song One") ||
+		!strings.Contains(bodyStr, "Home Card Two") ||
+		!strings.Contains(bodyStr, "ZyXwVu98765") {
+		t.Fatalf("unexpected ytm/home response: %s", bodyStr)
+	}
+	if homeCalls != 1 {
+		t.Fatalf("expected 1 upstream home fetch, got %d", homeCalls)
+	}
+
+	// 2. Second fetch uses cache.
+	recCached := httptest.NewRecorder()
+	mux.ServeHTTP(recCached, httptest.NewRequest(http.MethodGet, "/api/v1/music/ytm/home", nil))
+	if recCached.Code != http.StatusOK || homeCalls != 1 {
+		t.Fatalf("expected cached home response (homeCalls=1), got code=%d calls=%d", recCached.Code, homeCalls)
+	}
+
+	// 3. ?refresh=1 bypasses cache.
+	recRefresh := httptest.NewRecorder()
+	mux.ServeHTTP(recRefresh, httptest.NewRequest(http.MethodGet, "/api/v1/music/ytm/home?refresh=1", nil))
+	if recRefresh.Code != http.StatusOK || homeCalls != 2 {
+		t.Fatalf("expected refresh home fetch (homeCalls=2), got code=%d calls=%d", recRefresh.Code, homeCalls)
+	}
+
+	// 4. Playlist tracks endpoint returns rows cleanly even with NULL metadata or missing music_tracks row.
+	if _, err := DB.Exec(`INSERT INTO playlists (id, name, description, is_smart, smart_type, smart_config, track_count, total_duration, created_at, updated_at) VALUES ('pl-resilient', 'My Mix', '', 0, '', '', 2, 0, 100, 100)`); err != nil {
+		t.Fatalf("insert playlist: %v", err)
+	}
+	if _, err := DB.Exec(`INSERT INTO music_tracks (id, title, artist, album, file_path, duration, thumbnail_url) VALUES ('NullMeta001', 'Only Title', '', '', '', 0, NULL)`); err != nil {
+		t.Fatalf("insert track with empty/NULL fields: %v", err)
+	}
+	if _, err := DB.Exec(`INSERT INTO playlist_tracks (id, playlist_id, track_id, position, added_at) VALUES ('pt-1', 'pl-resilient', 'NullMeta001', 0, 100), ('pt-2', 'pl-resilient', 'MissingRow2', 1, 101)`); err != nil {
+		t.Fatalf("insert playlist_tracks: %v", err)
+	}
+	recPL := httptest.NewRecorder()
+	mux.ServeHTTP(recPL, httptest.NewRequest(http.MethodGet, "/api/v1/music/playlists/pl-resilient/tracks", nil))
+	if recPL.Code != http.StatusOK {
+		t.Fatalf("playlist tracks status %d: %s", recPL.Code, recPL.Body.String())
+	}
+	plBody := recPL.Body.String()
+	if !strings.Contains(plBody, "Only Title") || !strings.Contains(plBody, "MissingRow2") {
+		t.Fatalf("expected both playlist tracks including NULL/missing rows, got: %s", plBody)
+	}
+}
+
+
