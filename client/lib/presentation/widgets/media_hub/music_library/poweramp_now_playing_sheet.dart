@@ -195,8 +195,11 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   late final PageController _coverPageController;
   int _lastSyncedQueueIndex = -1;
   bool _isSyncingCoverPage = false;
-  double _dragOffsetY = 0.0;
+  final ValueNotifier<double> _dragOffsetNotifier = ValueNotifier<double>(0.0);
   bool _isDraggingDismiss = false;
+  String _lastNotifiedTrackId = '';
+  bool _lastNotifiedPlaying = false;
+  int _lastNotifiedQueueLen = -1;
 
   List<PlaybackItem> get _effectiveQueue {
     final pcQueue = PlaybackController.instance.queue;
@@ -321,10 +324,23 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
         }
       }
     }
-    setState(() {
-      _isShuffle = PlaybackController.instance.shuffle;
-      _repeat = PlaybackController.instance.repeat;
-    });
+    final nextTrackId = _activeTrackId;
+    final nextShuffle = PlaybackController.instance.shuffle;
+    final nextRepeat = PlaybackController.instance.repeat;
+    final changed = nextTrackId != _lastNotifiedTrackId ||
+        isPlaying != _lastNotifiedPlaying ||
+        qLen != _lastNotifiedQueueLen ||
+        nextShuffle != _isShuffle ||
+        nextRepeat != _repeat;
+    if (changed) {
+      _lastNotifiedTrackId = nextTrackId;
+      _lastNotifiedPlaying = isPlaying;
+      _lastNotifiedQueueLen = qLen;
+      setState(() {
+        _isShuffle = nextShuffle;
+        _repeat = nextRepeat;
+      });
+    }
   }
 
   void _onTracksChanged() {
@@ -354,6 +370,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   void dispose() {
     _focusNode.dispose();
     _coverPageController.dispose();
+    _dragOffsetNotifier.dispose();
     PlaybackController.instance.removeListener(_onPlaybackChanged);
     MusicRepository.instance.tracks.removeListener(_onTracksChanged);
     _playerStateSub?.cancel();
@@ -623,24 +640,27 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   void _handleDismissDragStart(DragStartDetails _) {
-    setState(() => _isDraggingDismiss = true);
+    _isDraggingDismiss = true;
   }
 
   void _handleDismissDragUpdate(DragUpdateDetails details) {
-    final next = (_dragOffsetY + details.delta.dy).clamp(0.0, 340.0);
-    setState(() => _dragOffsetY = next);
+    final next = (_dragOffsetNotifier.value + details.delta.dy).clamp(0.0, 340.0);
+    _dragOffsetNotifier.value = next;
   }
 
   void _handleDismissDragEnd(DragEndDetails details) {
     final vel = details.primaryVelocity ?? 0.0;
-    if (vel > 280 || _dragOffsetY > 120) {
+    if (vel > 280 || _dragOffsetNotifier.value > 120) {
       Navigator.of(context).pop();
       return;
     }
-    setState(() {
-      _isDraggingDismiss = false;
-      _dragOffsetY = 0.0;
-    });
+    _isDraggingDismiss = false;
+    _dragOffsetNotifier.value = 0.0;
+  }
+
+  void _handleDismissDragCancel() {
+    _isDraggingDismiss = false;
+    _dragOffsetNotifier.value = 0.0;
   }
 
   @override
@@ -648,59 +668,67 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     final skin = context.skin;
     final size = MediaQuery.of(context).size;
     final isDesktop = size.width >= 820;
-    final dragFrac = (_dragOffsetY / 340.0).clamp(0.0, 1.0);
-    final dragScale = 1.0 - (dragFrac * 0.14);
-    final cornerRadius = 28.0 + (dragFrac * 14.0);
+
+    final sheetContent = MusicAmbientBackdrop(
+      thumbnailUrl: _activeThumbnail,
+      trackId: _activeTrackId,
+      filePath: _activeItem?.filePath ?? MusicRepository.instance.offlineFilePath(_activeTrackId),
+      child: SafeArea(
+        top: false,
+        child: Stack(
+          children: [
+            isDesktop
+                ? _buildDesktopStudio(size, skin)
+                : _buildMobileLayout(size, skin),
+            _buildFeedbackBadge(skin),
+          ],
+        ),
+      ),
+    );
 
     return Focus(
       focusNode: _focusNode,
       autofocus: true,
       onKeyEvent: _handleKeyEvent,
-      child: AnimatedContainer(
-        duration: _isDraggingDismiss ? Duration.zero : const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-        transformAlignment: Alignment.topCenter,
-        transform: Matrix4.translationValues(0, _dragOffsetY, 0)..scaleByDouble(dragScale, dragScale, 1.0, 1.0),
-        width: double.infinity,
-        height: size.height * (isDesktop ? 0.95 : 0.96),
-        decoration: BoxDecoration(
-          color: skin.isOled ? Colors.black : const Color(0xFF0E1115),
-          borderRadius: BorderRadius.vertical(
-            top: Radius.circular(cornerRadius),
-            bottom: Radius.circular(dragFrac * 24.0),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: (skin.isOled ? 0.9 : 0.72) * (1.0 - dragFrac * 0.5)),
-              blurRadius: 48,
-              spreadRadius: 6,
-              offset: const Offset(0, -8),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.vertical(
-            top: Radius.circular(cornerRadius),
-            bottom: Radius.circular(dragFrac * 24.0),
-          ),
-          child: MusicAmbientBackdrop(
-            thumbnailUrl: _activeThumbnail,
-            trackId: _activeTrackId,
-            filePath: _activeItem?.filePath ?? MusicRepository.instance.offlineFilePath(_activeTrackId),
-            sigma: 52,
-            child: SafeArea(
-              top: false,
-              child: Stack(
-                children: [
-                  isDesktop
-                      ? _buildDesktopStudio(size, skin)
-                      : _buildMobileLayout(size, skin),
-                  _buildFeedbackBadge(skin),
-                ],
+      child: ValueListenableBuilder<double>(
+        valueListenable: _dragOffsetNotifier,
+        child: sheetContent,
+        builder: (context, offsetY, child) {
+          final dragFrac = (offsetY / 340.0).clamp(0.0, 1.0);
+          final dragScale = 1.0 - (dragFrac * 0.14);
+          final cornerRadius = 28.0 + (dragFrac * 14.0);
+          return AnimatedContainer(
+            duration: _isDraggingDismiss ? Duration.zero : const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            transformAlignment: Alignment.topCenter,
+            transform: Matrix4.translationValues(0, offsetY, 0)
+              ..scaleByDouble(dragScale, dragScale, 1.0, 1.0),
+            width: double.infinity,
+            height: size.height * (isDesktop ? 0.95 : 0.96),
+            decoration: BoxDecoration(
+              color: skin.isOled ? Colors.black : const Color(0xFF0E1115),
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(cornerRadius),
+                bottom: Radius.circular(dragFrac * 24.0),
               ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: (skin.isOled ? 0.85 : 0.65) * (1.0 - dragFrac * 0.5)),
+                  blurRadius: 24,
+                  spreadRadius: 2,
+                  offset: const Offset(0, -6),
+                ),
+              ],
             ),
-          ),
-        ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(cornerRadius),
+                bottom: Radius.circular(dragFrac * 24.0),
+              ),
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }
@@ -1438,10 +1466,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             onVerticalDragStart: _handleDismissDragStart,
             onVerticalDragUpdate: _handleDismissDragUpdate,
             onVerticalDragEnd: _handleDismissDragEnd,
-            onVerticalDragCancel: () => setState(() {
-              _isDraggingDismiss = false;
-              _dragOffsetY = 0.0;
-            }),
+            onVerticalDragCancel: _handleDismissDragCancel,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 48),
               child: Center(
@@ -1619,10 +1644,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
           onVerticalDragStart: _handleDismissDragStart,
           onVerticalDragUpdate: _handleDismissDragUpdate,
           onVerticalDragEnd: _handleDismissDragEnd,
-          onVerticalDragCancel: () => setState(() {
-            _isDraggingDismiss = false;
-            _dragOffsetY = 0.0;
-          }),
+          onVerticalDragCancel: _handleDismissDragCancel,
           onHorizontalDragEnd: isArtworkMode
               ? null
               : (details) {

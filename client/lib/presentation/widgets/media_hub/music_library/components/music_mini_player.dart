@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import '../../../../../core/music_playback/playback_controller.dart';
@@ -60,29 +59,28 @@ class MusicMiniPlayer extends StatelessWidget {
           }
         }
       },
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
-          child: Container(
-            decoration: BoxDecoration(
-              color: (skin.isOled ? Colors.black : const Color(0xFF15191F))
-                  .withValues(alpha: 0.74),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: playbackController.isCrossfading
-                    ? skin.accent.withValues(alpha: 0.55)
-                    : Colors.white.withValues(alpha: 0.10),
-                width: playbackController.isCrossfading ? 1.2 : 0.8,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.42),
-                  blurRadius: 18,
-                  offset: const Offset(0, 6),
-                )
-              ],
+      child: RepaintBoundary(
+        child: Container(
+          decoration: BoxDecoration(
+            color: (skin.isOled ? Colors.black : const Color(0xFF15191F))
+                .withValues(alpha: 0.92),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: playbackController.isCrossfading
+                  ? skin.accent.withValues(alpha: 0.55)
+                  : Colors.white.withValues(alpha: 0.12),
+              width: playbackController.isCrossfading ? 1.2 : 0.8,
             ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.36),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              )
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(18),
             child: StreamBuilder<PlayerState>(
               stream: player.playerStateStream,
               builder: (context, snapshot) {
@@ -302,7 +300,8 @@ class MusicMiniPlayer extends StatelessWidget {
                       ),
                     ),
                     // Inset smooth progress bar (prevents thumb clipping over rounded pill corners)
-                    StreamBuilder<Duration>(
+                    RepaintBoundary(
+                      child: StreamBuilder<Duration>(
                       stream: player.positionStream,
                       builder: (context, posSnap) {
                         final pos = posSnap.data ?? Duration.zero;
@@ -355,6 +354,7 @@ class MusicMiniPlayer extends StatelessWidget {
                           ),
                         );
                       },
+                      ),
                     ),
                   ],
                 );

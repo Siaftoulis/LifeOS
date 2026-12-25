@@ -8,6 +8,16 @@ import 'database/database.dart' show SyncQueueData;
 import 'database/sync_outbox.dart';
 import 'sync_queue_file.dart';
 
+class ApiHttpException implements Exception {
+  final int statusCode;
+  final String message;
+
+  const ApiHttpException(this.statusCode, this.message);
+
+  @override
+  String toString() => message;
+}
+
 // ponytail: package:http works on io + web (BrowserClient auto-selected), so
 // one code path instead of a transport split. On web the app is served by the
 // daemon itself → same-origin requests.
@@ -262,32 +272,79 @@ class ApiClient {
     return {};
   }
 
+  /// Runs a protected daemon request and retries once after refreshing the
+  /// short-lived 1-hour JWT if the daemon responds with 401.
+  Future<http.Response> _sendWithAutoRefresh(
+    String endpoint,
+    Future<http.Response> Function() send,
+  ) async {
+    var res = await send();
+    final isAuthEndpoint = endpoint.startsWith('/api/v1/auth/login') ||
+        endpoint.startsWith('/api/v1/auth/refresh') ||
+        endpoint.startsWith('/api/v1/auth/logout') ||
+        endpoint.startsWith('/api/v1/auth/register');
+    if (res.statusCode == 401 && !isAuthEndpoint) {
+      if (await AuthService.instance.renewToken()) {
+        res = await send();
+      }
+    }
+    return res;
+  }
+
   Future<dynamic> postDaemon(String endpoint, Map<String, dynamic> body) async {
-    final res = await _http.post(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: jsonEncode(body)).timeout(const Duration(seconds: 5));
+    final encoded = jsonEncode(body);
+    final res = await _sendWithAutoRefresh(
+      endpoint,
+      () => _http
+          .post(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: encoded)
+          .timeout(const Duration(seconds: 5)),
+    );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw Exception();
+    throw ApiHttpException(res.statusCode, 'POST $endpoint failed (${res.statusCode})');
   }
 
   Future<dynamic> putDaemon(String endpoint, Map<String, dynamic> body) async {
-    final res = await _http.put(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: jsonEncode(body)).timeout(const Duration(seconds: 5));
+    final encoded = jsonEncode(body);
+    final res = await _sendWithAutoRefresh(
+      endpoint,
+      () => _http
+          .put(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: encoded)
+          .timeout(const Duration(seconds: 5)),
+    );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw Exception();
+    throw ApiHttpException(res.statusCode, 'PUT $endpoint failed (${res.statusCode})');
   }
 
   Future<dynamic> patchDaemon(String endpoint, Map<String, dynamic> body) async {
-    final res = await _http.patch(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: jsonEncode(body)).timeout(const Duration(seconds: 5));
+    final encoded = jsonEncode(body);
+    final res = await _sendWithAutoRefresh(
+      endpoint,
+      () => _http
+          .patch(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: encoded)
+          .timeout(const Duration(seconds: 5)),
+    );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw Exception();
+    throw ApiHttpException(res.statusCode, 'PATCH $endpoint failed (${res.statusCode})');
   }
 
   Future<dynamic> getDaemon(String endpoint) async {
-    final res = await _http.get(Uri.parse('$daemonUrl$endpoint'), headers: _headers).timeout(const Duration(seconds: 5));
+    final res = await _sendWithAutoRefresh(
+      endpoint,
+      () => _http
+          .get(Uri.parse('$daemonUrl$endpoint'), headers: _headers)
+          .timeout(const Duration(seconds: 5)),
+    );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw Exception();
+    throw ApiHttpException(res.statusCode, 'GET $endpoint failed (${res.statusCode})');
   }
 
   Future<dynamic> deleteDaemon(String endpoint) async {
-    final res = await _http.delete(Uri.parse('$daemonUrl$endpoint'), headers: _headers).timeout(const Duration(seconds: 5));
+    final res = await _sendWithAutoRefresh(
+      endpoint,
+      () => _http
+          .delete(Uri.parse('$daemonUrl$endpoint'), headers: _headers)
+          .timeout(const Duration(seconds: 5)),
+    );
     if (res.statusCode >= 200 && res.statusCode < 300) {
       if (res.body.isNotEmpty) {
         try {
@@ -296,20 +353,31 @@ class ApiClient {
       }
       return {'status': 'deleted'};
     }
-    throw Exception('Delete failed with status: ${res.statusCode}');
+    throw ApiHttpException(res.statusCode, 'Delete failed with status: ${res.statusCode}');
   }
 
   // Slow daemon calls (NewPipe bridge spawn + extraction can take ~30s).
   Future<dynamic> postDaemonSlow(String endpoint, Map<String, dynamic> body) async {
-    final res = await _http.post(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: jsonEncode(body)).timeout(const Duration(seconds: 120));
+    final encoded = jsonEncode(body);
+    final res = await _sendWithAutoRefresh(
+      endpoint,
+      () => _http
+          .post(Uri.parse('$daemonUrl$endpoint'), headers: _headers, body: encoded)
+          .timeout(const Duration(seconds: 120)),
+    );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw Exception();
+    throw ApiHttpException(res.statusCode, 'POST $endpoint failed (${res.statusCode})');
   }
 
   Future<dynamic> getDaemonSlow(String endpoint) async {
-    final res = await _http.get(Uri.parse('$daemonUrl$endpoint'), headers: _headers).timeout(const Duration(seconds: 120));
+    final res = await _sendWithAutoRefresh(
+      endpoint,
+      () => _http
+          .get(Uri.parse('$daemonUrl$endpoint'), headers: _headers)
+          .timeout(const Duration(seconds: 120)),
+    );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw Exception();
+    throw ApiHttpException(res.statusCode, 'GET $endpoint failed (${res.statusCode})');
   }
 
   /// Sends one queued row. Returns the status code, or null when the daemon

@@ -23,6 +23,7 @@ class MusicCoverArt extends StatelessWidget {
   final BoxFit fit;
   final Widget? fallback;
   final bool showShadow;
+  final int? decodeSize;
 
   const MusicCoverArt({
     super.key,
@@ -34,6 +35,7 @@ class MusicCoverArt extends StatelessWidget {
     this.fit = BoxFit.cover,
     this.fallback,
     this.showShadow = true,
+    this.decodeSize,
   });
 
   static final Map<String, Uint8List?> _extractedCoverCache = {};
@@ -56,15 +58,28 @@ class MusicCoverArt extends StatelessWidget {
     final rawUrl = (url ?? '').trim();
     final effectiveTrackId = (trackId ?? '').trim();
     final effectiveFilePath = (filePath ?? '').trim();
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final targetDecodePx = (decodeSize ?? (size * dpr).round()).clamp(16, 512);
 
-    final imageWidget = _buildImage(rawUrl, effectiveTrackId, effectiveFilePath, skin);
+    final imageWidget = _buildImage(
+      rawUrl,
+      effectiveTrackId,
+      effectiveFilePath,
+      skin,
+      targetDecodePx,
+    );
+
+    final useShadow = showShadow && size > 64;
+    if (!useShadow && borderRadius <= 0) {
+      return SizedBox(width: size, height: size, child: imageWidget);
+    }
 
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(borderRadius),
-        boxShadow: showShadow
+        boxShadow: useShadow
             ? [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: skin.isOled ? 0.6 : 0.25),
@@ -81,7 +96,13 @@ class MusicCoverArt extends StatelessWidget {
     );
   }
 
-  Widget _buildImage(String pathOrUrl, String trackId, String filePath, AppSkin skin) {
+  Widget _buildImage(
+    String pathOrUrl,
+    String trackId,
+    String filePath,
+    AppSkin skin,
+    int decodePx,
+  ) {
     // 1. Android MediaStore Audio Artwork (for phone songs)
     if (!kIsWeb && Platform.isAndroid) {
       String? phoneIdStr;
@@ -98,6 +119,8 @@ class MusicCoverArt extends StatelessWidget {
             type: ArtworkType.AUDIO,
             artworkWidth: size,
             artworkHeight: size,
+            artworkQuality: FilterQuality.medium,
+            size: decodePx < 64 ? 64 : decodePx,
             artworkBorder: BorderRadius.circular(borderRadius),
             artworkFit: fit,
             nullArtworkWidget: _buildFallback(skin),
@@ -118,7 +141,11 @@ class MusicCoverArt extends StatelessWidget {
             bytes,
             width: size,
             height: size,
+            cacheWidth: decodePx,
+            cacheHeight: decodePx,
             fit: fit,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true,
             errorBuilder: (_, __, ___) => _buildFallback(skin),
           );
         }
@@ -134,8 +161,11 @@ class MusicCoverArt extends StatelessWidget {
         sanitized,
         width: size,
         height: size,
+        cacheWidth: decodePx,
+        cacheHeight: decodePx,
         fit: fit,
-        filterQuality: FilterQuality.high,
+        filterQuality: FilterQuality.medium,
+        gaplessPlayback: true,
         errorBuilder: (_, __, ___) => _buildFallback(skin),
       );
     }
@@ -164,8 +194,11 @@ class MusicCoverArt extends StatelessWidget {
                 cachedBytes,
                 width: size,
                 height: size,
+                cacheWidth: decodePx,
+                cacheHeight: decodePx,
                 fit: fit,
-                filterQuality: FilterQuality.high,
+                filterQuality: FilterQuality.medium,
+                gaplessPlayback: true,
                 errorBuilder: (_, __, ___) => _buildFallback(skin),
               );
             }
@@ -182,8 +215,11 @@ class MusicCoverArt extends StatelessWidget {
                   snapshot.data!,
                   width: size,
                   height: size,
+                  cacheWidth: decodePx,
+                  cacheHeight: decodePx,
                   fit: fit,
-                  filterQuality: FilterQuality.high,
+                  filterQuality: FilterQuality.medium,
+                  gaplessPlayback: true,
                   errorBuilder: (_, __, ___) => _buildFallback(skin),
                 );
               }
@@ -200,8 +236,11 @@ class MusicCoverArt extends StatelessWidget {
               file,
               width: size,
               height: size,
+              cacheWidth: decodePx,
+              cacheHeight: decodePx,
               fit: fit,
-              filterQuality: FilterQuality.high,
+              filterQuality: FilterQuality.medium,
+              gaplessPlayback: true,
               errorBuilder: (_, __, ___) => _buildFallback(skin),
             );
           }

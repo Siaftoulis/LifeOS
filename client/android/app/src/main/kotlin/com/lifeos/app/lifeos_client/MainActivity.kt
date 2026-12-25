@@ -170,8 +170,8 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
 
-                            // Ensure file is readable by external package installer
-                            file.setReadable(true, false)
+                            // Ensure file is readable on legacy devices without failing on scoped storage
+                            runCatching { file.setReadable(true, false) }
 
                             val contentUri: Uri = FileProvider.getUriForFile(
                                 applicationContext,
@@ -182,21 +182,26 @@ class MainActivity : FlutterActivity() {
                             val intent = Intent(Intent.ACTION_VIEW).apply {
                                 setDataAndType(contentUri, "application/vnd.android.package-archive")
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
 
-                            // Explicitly grant read/write permissions to all potential installer activities
+                            // Grant read-only permission to installer activities (WRITE can trigger SecurityException on MIUI/Android 11+)
                             val resInfoList = packageManager.queryIntentActivities(intent, 0)
+                            if (resInfoList.isEmpty()) {
+                                result.error("NO_INSTALLER", "No Android package installer available to open the APK.", null)
+                                return@setMethodCallHandler
+                            }
                             for (resolveInfo in resInfoList) {
                                 val pkgName = resolveInfo.activityInfo.packageName
-                                grantUriPermission(pkgName, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                                runCatching {
+                                    grantUriPermission(pkgName, contentUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
                             }
 
                             startActivity(intent)
                             result.success(true)
                         } catch (e: Exception) {
-                            result.error("INSTALL_ERROR", e.message, null)
+                            result.error("INSTALL_ERROR", e.message ?: e.javaClass.simpleName, null)
                         }
                     } else {
                         result.error("INVALID_ARGUMENT", "filePath cannot be null", null)

@@ -98,6 +98,9 @@ class AuthService {
           } else if (ApiClient.hasInstance) {
             final refreshed = await renewToken();
             if (refreshed) {
+              try {
+                currentUser.value ??= UserProfile.fromJson(jsonDecode(userJson));
+              } catch (_) {}
               ApiClient.instance.onLoginSuccess();
             }
           }
@@ -204,8 +207,21 @@ class AuthService {
   }
 
   /// Rotates the short-lived access token using the HttpOnly refresh cookie (web)
-  /// or persisted refresh token (native). Returns true only when a fresh token is issued.
-  Future<bool> renewToken() async {
+  /// or persisted refresh token (native). Deduplicates concurrent refreshes so
+  /// parallel 401s never invalidate a single-use rotated refresh token.
+  Future<bool>? _refreshInFlight;
+
+  Future<bool> renewToken() {
+    final existing = _refreshInFlight;
+    if (existing != null) return existing;
+    final future = _performRenewToken().whenComplete(() {
+      _refreshInFlight = null;
+    });
+    _refreshInFlight = future;
+    return future;
+  }
+
+  Future<bool> _performRenewToken() async {
     try {
       final body = <String, dynamic>{};
       if (!kIsWeb) {
@@ -219,6 +235,7 @@ class AuthService {
         final newRefresh = res['refresh_token']?.toString() ?? '';
         if (newAccess.isNotEmpty) {
           _token = newAccess;
+          PreferencesService.authToken.value = newAccess;
         }
         if (newRefresh.isNotEmpty) {
           _refreshToken = newRefresh;

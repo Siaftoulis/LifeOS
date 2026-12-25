@@ -103,7 +103,17 @@ class UpdateReadyBanner extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   ElevatedButton(
-                    onPressed: () => ota.installUpdate(),
+                    onPressed: () async {
+                      final ok = await ota.installUpdate();
+                      if (!ok && context.mounted) {
+                        final msg = ota.statusMessage.value.trim().isNotEmpty
+                            ? ota.statusMessage.value.trim()
+                            : 'Could not launch installer. Check permissions and retry.';
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(msg), backgroundColor: EverforestColors.red),
+                        );
+                      }
+                    },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: EverforestColors.green,
                       foregroundColor: EverforestColors.bg0,

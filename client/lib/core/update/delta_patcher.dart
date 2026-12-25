@@ -232,6 +232,7 @@ class DeltaPatcher {
     required File baseFile,
     required File patchFile,
     required File outFile,
+    String? knownBaseSha256,
     void Function(double progress)? onProgress,
   }) async {
     final patchRaf = await patchFile.open();
@@ -249,8 +250,10 @@ class DeltaPatcher {
         'Base size mismatch: got $actualBaseSize, expected ${header.baseSize}',
       );
     }
-    final actualBaseDigest = await sha256.bind(baseFile.openRead()).first;
-    if (actualBaseDigest.toString().toLowerCase() != header.baseSha256Hex) {
+    final actualBaseHex = knownBaseSha256 != null && knownBaseSha256.length == 64
+        ? knownBaseSha256.toLowerCase()
+        : (await sha256.bind(baseFile.openRead()).first).toString().toLowerCase();
+    if (actualBaseHex != header.baseSha256Hex) {
       throw const FormatException('Base SHA-256 mismatch');
     }
 

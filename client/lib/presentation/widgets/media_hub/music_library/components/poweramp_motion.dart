@@ -26,44 +26,53 @@ class PowerampStaggeredEntrance extends StatefulWidget {
 
 class _PowerampStaggeredEntranceState extends State<PowerampStaggeredEntrance>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  late final Animation<double> _opacity;
-  late final Animation<Offset> _slide;
+  AnimationController? _ctrl;
+  Animation<double>? _opacity;
+  Animation<Offset>? _slide;
 
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: widget.duration);
-    final curved = CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic);
+    // Only animate the initial visible items; scrolled rows render immediately
+    // with zero AnimationController or timer allocations.
+    if (widget.index >= 6) return;
+
+    final ctrl = AnimationController(vsync: this, duration: widget.duration);
+    _ctrl = ctrl;
+    final curved = CurvedAnimation(parent: ctrl, curve: Curves.easeOutCubic);
     _opacity = Tween<double>(begin: 0.0, end: 1.0).animate(curved);
     _slide = Tween<Offset>(
       begin: Offset(0, widget.offsetY / 60.0),
       end: Offset.zero,
     ).animate(curved);
 
-    final clampedIndex = widget.index.clamp(0, 10);
-    final delay = widget.baseDelay * clampedIndex;
+    final delay = widget.baseDelay * widget.index.clamp(0, 5);
     if (delay == Duration.zero) {
-      _ctrl.forward();
+      ctrl.forward();
     } else {
       Future.delayed(delay, () {
-        if (mounted) _ctrl.forward();
+        if (mounted) ctrl.forward();
       });
     }
   }
 
   @override
   void dispose() {
-    _ctrl.dispose();
+    _ctrl?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final opacity = _opacity;
+    final slide = _slide;
+    if (opacity == null || slide == null) {
+      return widget.child;
+    }
     return FadeTransition(
-      opacity: _opacity,
+      opacity: opacity,
       child: SlideTransition(
-        position: _slide,
+        position: slide,
         child: widget.child,
       ),
     );

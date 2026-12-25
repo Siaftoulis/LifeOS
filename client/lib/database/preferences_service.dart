@@ -45,6 +45,26 @@ class PreferencesService {
   static final ValueNotifier<String> activePresetName = ValueNotifier('Default');
 
   static Directory? _prefsDir;
+  static bool _secureTokensLoaded = false;
+  static bool _authTokenDirty = false;
+  static bool _refreshTokenDirty = false;
+
+  static Future<String?> _readSecureWithRetry(String key) async {
+    Object? lastErr;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await _secureStorage
+            .read(key: key)
+            .timeout(const Duration(seconds: 8));
+      } catch (e) {
+        lastErr = e;
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+      }
+    }
+    throw lastErr ?? Exception('Secure storage read failed for $key');
+  }
 
   static Future<void> load({Directory? dir}) async {
     _prefsDir = dir;
@@ -76,11 +96,18 @@ class PreferencesService {
       rememberMe.value = data['rememberMe'] ?? false;
       hashedPin.value = data['hashedPin'] ?? '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4';
       try {
-        authToken.value = await _secureStorage.read(key: 'authToken').timeout(const Duration(seconds: 2)) ?? '';
-        refreshToken.value = await _secureStorage.read(key: 'refreshToken').timeout(const Duration(seconds: 2)) ?? '';
-      } catch (_) {
-        authToken.value = '';
-        refreshToken.value = '';
+        final storedAuth = await _readSecureWithRetry('authToken');
+        final storedRefresh = await _readSecureWithRetry('refreshToken');
+        authToken.value = storedAuth ?? '';
+        refreshToken.value = storedRefresh ?? '';
+        _secureTokensLoaded = true;
+        _authTokenDirty = false;
+        _refreshTokenDirty = false;
+      } catch (e) {
+        // Keep existing secure storage intact if Keystore is temporarily locked
+        // or slow right after an APK update / cold boot.
+        _secureTokensLoaded = false;
+        debugPrint('PreferencesService: secure token read deferred ($e)');
       }
       userProfileJson.value = data['userProfileJson'] ?? '';
       if (data['layout'] != null) layout.value = sanitizeLayout((data['layout'] as List).map((r) => List<String>.from(r)).toList());
@@ -161,9 +188,21 @@ class PreferencesService {
       } catch (_) {}
 
       try {
-        await _secureStorage.write(key: 'authToken', value: authToken.value).timeout(const Duration(seconds: 2));
-        await _secureStorage.write(key: 'refreshToken', value: refreshToken.value).timeout(const Duration(seconds: 2));
-      } catch (_) {}
+        if (_secureTokensLoaded || _authTokenDirty) {
+          await _secureStorage
+              .write(key: 'authToken', value: authToken.value)
+              .timeout(const Duration(seconds: 8));
+          _authTokenDirty = false;
+        }
+        if (_secureTokensLoaded || _refreshTokenDirty) {
+          await _secureStorage
+              .write(key: 'refreshToken', value: refreshToken.value)
+              .timeout(const Duration(seconds: 8));
+          _refreshTokenDirty = false;
+        }
+      } catch (e) {
+        debugPrint('PreferencesService: secure token write deferred ($e)');
+      }
     } catch (_) {}
   }
 
@@ -339,8 +378,16 @@ class PreferencesService {
   static Future<void> setDailyLimitMinutes(int v) async { dailyLimitMinutes.value = v; await save(); }
   static Future<void> setLayout(List<List<String>> v) async { layout.value = sanitizeLayout(v); await save(); }
   static Future<void> setRememberMe(bool v) async { rememberMe.value = v; await save(); }
-  static Future<void> setAuthToken(String v) async { authToken.value = v; await save(); }
-  static Future<void> setRefreshToken(String v) async { refreshToken.value = v; await save(); }
+  static Future<void> setAuthToken(String v) async {
+    authToken.value = v;
+    _authTokenDirty = true;
+    await save();
+  }
+  static Future<void> setRefreshToken(String v) async {
+    refreshToken.value = v;
+    _refreshTokenDirty = true;
+    await save();
+  }
   static Future<void> setUserProfileJson(String v) async { userProfileJson.value = v; await save(); }
   static Future<void> setAppDrawerFolderView(bool v) async { appDrawerFolderView.value = v; await save(); }
   static Future<void> saveAppCategories(Map<String, String> cats) async {

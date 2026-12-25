@@ -207,8 +207,17 @@ class ReleaseNotesSheet extends StatelessWidget {
                   const Spacer(),
                   ElevatedButton.icon(
                     onPressed: () async {
+                      final messenger = ScaffoldMessenger.maybeOf(context);
                       Navigator.pop(context);
-                      await ota.installUpdate();
+                      final ok = await ota.installUpdate();
+                      if (!ok && messenger != null) {
+                        final msg = ota.statusMessage.value.trim().isNotEmpty
+                            ? ota.statusMessage.value.trim()
+                            : 'Could not launch installer. Check permissions and retry.';
+                        messenger.showSnackBar(
+                          SnackBar(content: Text(msg), backgroundColor: EverforestColors.red),
+                        );
+                      }
                     },
                     icon: const Icon(Icons.download_done_rounded, size: 16),
                     label: Text(

@@ -191,6 +191,9 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                       heroThumb,
                       fit: BoxFit.cover,
                       alignment: Alignment.topCenter,
+                      cacheWidth: 720,
+                      filterQuality: FilterQuality.medium,
+                      gaplessPlayback: true,
                       errorBuilder: (_, __, ___) => Container(color: skin.bg1),
                     )
                   else

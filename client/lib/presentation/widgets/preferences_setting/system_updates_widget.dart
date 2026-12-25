@@ -24,13 +24,25 @@ class _SystemUpdatesWidgetState extends State<SystemUpdatesWidget> {
 
   Future<void> _checkLatest({bool force = false}) async {
     await _ota.checkSilentUpdate(forceRefresh: force);
-    final rel = await _ota.fetchLatestRelease(forceRefresh: force);
+    final rel = _ota.latestAvailableRelease.value ?? await _ota.fetchLatestRelease(forceRefresh: force);
     final all = await _ota.fetchAvailableReleases();
     if (mounted) {
       setState(() {
         _latestRelease = rel;
         _availableReleases = all;
       });
+    }
+  }
+
+  Future<void> _triggerInstall() async {
+    final ok = await _ota.installUpdate();
+    if (!ok && mounted) {
+      final msg = _ota.statusMessage.value.trim().isNotEmpty
+          ? _ota.statusMessage.value.trim()
+          : 'Could not launch installer. Check install permissions and try again.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg), backgroundColor: EverforestColors.red),
+      );
     }
   }
 
@@ -96,7 +108,15 @@ class _SystemUpdatesWidgetState extends State<SystemUpdatesWidget> {
     );
 
     if (confirmed == true && mounted) {
-      await _ota.downloadReleaseInBackground(target);
+      final ok = await _ota.downloadReleaseInBackground(target);
+      if (!ok && mounted) {
+        final msg = _ota.statusMessage.value.trim().isNotEmpty
+            ? _ota.statusMessage.value.trim()
+            : 'Download failed for ${target.tagName}.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg), backgroundColor: EverforestColors.red),
+        );
+      }
     }
   }
 
@@ -235,7 +255,7 @@ class _SystemUpdatesWidgetState extends State<SystemUpdatesWidget> {
                       builder: (context, readyRelease, _) {
                         if (readyRelease != null) {
                           return ElevatedButton.icon(
-                            onPressed: () => _ota.installUpdate(),
+                            onPressed: _triggerInstall,
                             icon: const Icon(Icons.download_done_rounded, size: 16),
                             label: Text('INSTALL ${readyRelease.tagName}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                             style: ElevatedButton.styleFrom(

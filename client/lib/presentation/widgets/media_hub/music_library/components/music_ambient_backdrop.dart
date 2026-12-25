@@ -1,11 +1,11 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../../../../../theme/app_skin_manager.dart';
 import 'music_cover_art.dart';
 
-/// Soft blurred ambient background derived from the active track's artwork,
-/// rendered behind Library/Search/EQ using Flutter's built-in ImageFiltered
-/// with zero extra dependencies.
+/// Lightweight ambient artwork backdrop derived from the active track's cover.
+/// Decodes the cover at ~20x20px and stretches it bilinearly under a smooth
+/// dark scrim so it achieves the same soft ambient diffusion as a heavy blur
+/// shader at near-zero GPU cost (60/120 fps on mobile).
 class MusicAmbientBackdrop extends StatelessWidget {
   const MusicAmbientBackdrop({
     super.key,
@@ -37,33 +37,24 @@ class MusicAmbientBackdrop extends StatelessWidget {
             Positioned.fill(
               child: RepaintBoundary(
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 500),
+                  duration: const Duration(milliseconds: 420),
                   switchInCurve: Curves.easeOut,
                   switchOutCurve: Curves.easeIn,
-                  child: ClipRect(
+                  child: Opacity(
                     key: ValueKey('amb_${trackId}_$thumbnailUrl'),
-                    child: ImageFiltered(
-                      imageFilter: ImageFilter.blur(
-                        sigmaX: sigma,
-                        sigmaY: sigma,
-                        tileMode: TileMode.mirror,
-                      ),
-                      child: Transform.scale(
-                        scale: 1.18,
-                        child: Opacity(
-                          opacity: skin.isOled ? 0.34 : 0.48,
-                          child: SizedBox.expand(
-                            child: MusicCoverArt(
-                              url: thumbnailUrl,
-                              trackId: trackId,
-                              filePath: filePath,
-                              size: 160,
-                              borderRadius: 0,
-                              showShadow: false,
-                              fit: BoxFit.cover,
-                            ),
-                          ),
-                        ),
+                    opacity: skin.isOled ? 0.34 : 0.48,
+                    child: FittedBox(
+                      fit: BoxFit.cover,
+                      clipBehavior: Clip.hardEdge,
+                      child: MusicCoverArt(
+                        url: thumbnailUrl,
+                        trackId: trackId,
+                        filePath: filePath,
+                        size: 20,
+                        decodeSize: 20,
+                        borderRadius: 0,
+                        showShadow: false,
+                        fit: BoxFit.cover,
                       ),
                     ),
                   ),
@@ -78,9 +69,9 @@ class MusicAmbientBackdrop extends StatelessWidget {
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: [
-                    baseColor.withValues(alpha: skin.isOled ? 0.45 : 0.35),
-                    baseColor.withValues(alpha: skin.isOled ? 0.78 : 0.68),
-                    baseColor.withValues(alpha: skin.isOled ? 0.94 : 0.88),
+                    baseColor.withValues(alpha: skin.isOled ? 0.45 : 0.36),
+                    baseColor.withValues(alpha: skin.isOled ? 0.78 : 0.70),
+                    baseColor.withValues(alpha: skin.isOled ? 0.94 : 0.90),
                   ],
                 ),
               ),

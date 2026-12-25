@@ -428,71 +428,88 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
     );
   }
 
-  /// YouTube Music-style 3x3 Speed Dial quick-launch artwork grid.
+  /// YouTube Music-style 3x3 Speed Dial quick-launch artwork grid (no shrinkWrap GridView pass).
   Widget _buildSpeedDialGrid(List<MusicTrack> tracks) {
     final items = tracks.take(9).toList();
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: items.length,
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 3,
-          crossAxisSpacing: 10,
-          mainAxisSpacing: 10,
-          childAspectRatio: 1.0,
-        ),
-        itemBuilder: (context, idx) {
-          final t = items[idx];
-          return PowerampPressScale(
-            onTap: widget.canPlay ? () => widget.onPlayTrack(t) : null,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  MusicCoverArt(
-                    url: t.thumbnail.isNotEmpty ? t.thumbnail : t.thumbnailUrl,
-                    trackId: t.id,
-                    filePath: t.filePath,
-                    size: 140,
-                    borderRadius: 10,
-                    showShadow: false,
-                  ),
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.transparent,
-                          Color(0xB8000000),
+    final rows = <Widget>[];
+    for (var r = 0; r < items.length; r += 3) {
+      if (r > 0) rows.add(const SizedBox(height: 10));
+      rows.add(
+        Row(
+          children: List.generate(3, (c) {
+            final idx = r + c;
+            if (idx >= items.length) {
+              return Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(left: c > 0 ? 10 : 0),
+                  child: const SizedBox.shrink(),
+                ),
+              );
+            }
+            final t = items[idx];
+            return Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(left: c > 0 ? 10 : 0),
+                child: AspectRatio(
+                  aspectRatio: 1.0,
+                  child: PowerampPressScale(
+                    onTap: widget.canPlay ? () => widget.onPlayTrack(t) : null,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          MusicCoverArt(
+                            url: t.thumbnail.isNotEmpty ? t.thumbnail : t.thumbnailUrl,
+                            trackId: t.id,
+                            filePath: t.filePath,
+                            size: 140,
+                            borderRadius: 10,
+                            showShadow: false,
+                          ),
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.transparent,
+                                  Color(0xB8000000),
+                                ],
+                                stops: [0.48, 1.0],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            left: 6,
+                            right: 6,
+                            bottom: 6,
+                            child: Text(
+                              t.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
                         ],
-                        stops: [0.48, 1.0],
                       ),
                     ),
                   ),
-                  Positioned(
-                    left: 6,
-                    right: 6,
-                    bottom: 6,
-                    child: Text(
-                      t.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          }),
+        ),
+      );
+    }
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(children: rows),
       ),
     );
   }
@@ -503,7 +520,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
     final screenW = MediaQuery.of(context).size.width;
     final colWidth = (screenW - 52).clamp(260.0, 380.0);
 
-    return SizedBox(
+    return RepaintBoundary(
+      child: SizedBox(
       height: 256,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
@@ -596,11 +614,13 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
           );
         },
       ),
+      ),
     );
   }
 
   Widget _buildHorizontalCardCarousel(AppSkin skin, List<MusicTrack> tracks) {
-    return SizedBox(
+    return RepaintBoundary(
+      child: SizedBox(
       height: 192,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
@@ -676,6 +696,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
           );
         },
       ),
+      ),
     );
   }
 
@@ -720,7 +741,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
   Widget _buildDailyMixesCarousel(
     List<({String title, String subtitle, List<Color> gradient, IconData icon, List<MusicTrack> list})> mixes,
   ) {
-    return SizedBox(
+    return RepaintBoundary(
+      child: SizedBox(
       height: 158,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
@@ -818,6 +840,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
             ),
           );
         },
+      ),
       ),
     );
   }

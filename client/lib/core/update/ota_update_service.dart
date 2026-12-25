@@ -834,6 +834,7 @@ class OtaUpdateService {
         baseFile: baseApk,
         patchFile: patchFile,
         outFile: saveFile,
+        knownBaseSha256: baseSha,
         onProgress: (p) {
           downloadProgress.value = 0.85 + (p.clamp(0.0, 1.0) * 0.15);
         },
@@ -882,7 +883,7 @@ class OtaUpdateService {
   }
 
   Future<bool> downloadReleaseInBackground(LifeOSRelease release) async {
-    if (kIsWeb) return false;
+    if (kIsWeb || isDownloading.value) return false;
     requestedTargetRelease.value = release;
 
     final deviceAbi = Platform.isAndroid ? await getDeviceAbi() : null;
@@ -1037,10 +1038,16 @@ class OtaUpdateService {
     return false;
   }
 
+  bool _isInstalling = false;
+
   /// Installs the prepared update or explicit target release (upgrade or downgrade).
   Future<bool> installUpdate({String? customFilePath}) async {
+    if (_isInstalling) return false;
     final targetPath = customFilePath ?? downloadedFilePath.value;
-    if (targetPath == null || targetPath.isEmpty) return false;
+    if (targetPath == null || targetPath.isEmpty) {
+      statusMessage.value = 'No downloaded update file ready to install.';
+      return false;
+    }
 
     final targetRelease = requestedTargetRelease.value ?? updateReadyRelease.value;
     if (Platform.isAndroid) {
@@ -1051,15 +1058,35 @@ class OtaUpdateService {
           return false;
         }
       }
+      _isInstalling = true;
       try {
         final result = await _channel.invokeMethod<bool>('installApk', {'filePath': targetPath});
-        return result ?? false;
+        if (result == true) {
+          statusMessage.value = 'Opening Android installer...';
+          return true;
+        }
+        statusMessage.value = 'Could not launch Android installer.';
+        return false;
+      } on PlatformException catch (e) {
+        debugPrint('[OTA] Android native install PlatformException: ${e.code} ${e.message}');
+        statusMessage.value = e.message?.trim().isNotEmpty == true
+            ? e.message!.trim()
+            : 'Installer error (${e.code})';
+        return false;
       } catch (e) {
         debugPrint('[OTA] Android native install invocation error: $e');
+        statusMessage.value = 'Installer error: $e';
         return false;
+      } finally {
+        _isInstalling = false;
       }
     } else if (Platform.isWindows) {
-      return await _installWindowsUpdate(targetPath, targetTag: targetRelease?.tagName ?? 'unknown');
+      _isInstalling = true;
+      try {
+        return await _installWindowsUpdate(targetPath, targetTag: targetRelease?.tagName ?? 'unknown');
+      } finally {
+        _isInstalling = false;
+      }
     }
     return false;
   }

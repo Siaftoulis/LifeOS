@@ -1,3 +1,17 @@
+## LifeOS v2.2.3 (Build #99)
+
+### Bug Fixes
+* **In-App Update Crash & Installer Hardening**: Removed unnecessary `FLAG_GRANT_WRITE_URI_PERMISSION` grants from `MainActivity.kt` (keeping read-only `FileProvider` grants, guarding `setReadable` and `grantUriPermission` per package, and returning explicit errors when no installer is available). Added double-tap and concurrent-download guards (`_isInstalling`, `isDownloading`) and `PlatformException` error messaging in `OtaUpdateService`, eliminated the redundant double `/latest` fetch in `SystemUpdatesWidget`, and surfaced download/install errors via `SnackBar` in `SystemUpdatesWidget`, `UpdateReadyBanner`, and `ReleaseNotesSheet`.
+* **Session Persistence Across Updates & Token Expiry**: Hardened `PreferencesService` secure storage reads with an 8s timeout, retry, and load/dirty flags so slow or temporarily locked Android Keystore reads after an app update never wipe stored `authToken`/`refreshToken` values on subsequent preference saves. Added automatic, mutex-deduplicated JWT refresh on `401` across all `ApiClient` daemon methods (`ApiHttpException`) and kept the in-memory token synchronized in `AuthService.renewToken()`.
+
+### Performance
+* **Eliminated Heavy Full-Screen & Overlay Blur Shaders**: Removed `ImageFilter.blur(sigmaX: 46/52)` from `MusicAmbientBackdrop`, `BackdropFilter(sigmaX: 28, sigmaY: 28)` from `MusicMiniPlayer`, and `ImageFilter.blur(sigmaX: 20, sigmaY: 20)` from `AlbumDetailPage`, replacing artwork diffusion with tiny downscaled bilinear textures (`20x20` / `24x24px`) inside `RepaintBoundary` layers for smooth 60/120 fps mobile rendering.
+* **Downscaled Artwork Decoding & Texture Caps**: Updated `MusicCoverArt` with DPR-scaled `cacheWidth`/`cacheHeight` (plus explicit `decodeSize` support), `FilterQuality.medium`, `gaplessPlayback: true`, and disabled shadow masks on small tiles (`size <= 64`). Capped `ArtistDetailPage` hero banner decoding at `cacheWidth: 720`.
+* **Reduced Rebuilds & Layout Overhead in Music UI**: Separated `MusicAmbientBackdrop` into an isolated background layer in `MusicDashboardWidget`, memoized artist groups and shuffled mixes, wrapped horizontal carousels and the mini-player progress bar in `RepaintBoundary`, replaced `FeedHomeSliver`'s `shrinkWrap` `GridView` with a lightweight `Column` of `Row`s, skipped `PowerampStaggeredEntrance` animation controllers past index 5, moved `PowerampNowPlayingSheet` drag-to-dismiss onto a `ValueNotifier<double>` with a static child, and guarded `_onPlaybackChanged` against redundant `setState` calls.
+* **Faster Delta Patch Application**: Reused the already-computed base APK SHA-256 inside `DeltaPatcher.applyPatch` (`knownBaseSha256`) so the installed split APK is hashed once instead of twice.
+
+---
+
 ## LifeOS v2.2.2 (Build #98)
 
 ### Security

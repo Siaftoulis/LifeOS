@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../../../../../core/domain_repositories.dart';
 import '../../../../../core/music_playback/playback_controller.dart';
@@ -105,14 +104,15 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                 fit: StackFit.expand,
                 children: [
                   if (cover.isNotEmpty)
-                    ImageFiltered(
-                      imageFilter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                      child: Image.network(
-                        cover,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
-                            Container(color: skin.bg1),
-                      ),
+                    Image.network(
+                      cover,
+                      fit: BoxFit.cover,
+                      cacheWidth: 24,
+                      cacheHeight: 24,
+                      filterQuality: FilterQuality.medium,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, __, ___) =>
+                          Container(color: skin.bg1),
                     )
                   else
                     Container(color: skin.bg1),

@@ -302,6 +302,10 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   void _tracksChanged() {
     _lastGroupedTracks = null;
     _cachedGenreGroups = null;
+    _lastArtistTracks = null;
+    _cachedArtistGroups = null;
+    _lastShuffleSource = null;
+    _cachedShuffledTracks = null;
     final currentTracks = MusicRepository.instance.tracks.value;
     final libraryIds = currentTracks.map((t) => t.id).toSet();
     final done = _downloading.intersection(libraryIds);
@@ -903,12 +907,24 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     return genreMap;
   }
 
+  List<MusicTrack>? _lastArtistTracks;
+  Map<String, List<MusicTrack>>? _cachedArtistGroups;
+  List<MusicTrack>? _lastShuffleSource;
+  List<MusicTrack>? _cachedShuffledTracks;
+
   Map<String, List<MusicTrack>> _groupTracksByArtist(List<MusicTrack> tracks) {
+    if (_cachedArtistGroups != null &&
+        _lastArtistTracks != null &&
+        listEquals(_lastArtistTracks, tracks)) {
+      return _cachedArtistGroups!;
+    }
     final Map<String, List<MusicTrack>> artistMap = {};
     for (final t in tracks) {
       final key = t.artist.trim().isNotEmpty ? t.artist.trim() : 'Unknown Artist';
       artistMap.putIfAbsent(key, () => []).add(t);
     }
+    _lastArtistTracks = List<MusicTrack>.unmodifiable(tracks);
+    _cachedArtistGroups = artistMap;
     return artistMap;
   }
 
@@ -916,7 +932,13 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       _generateSmartMixes(List<MusicTrack> tracks, AppSkin skin) {
     final quick = tracks.where((t) => t.duration > 0 && t.duration <= 210).toList();
     final deep = tracks.where((t) => t.duration > 300).toList();
-    final shuffled = List<MusicTrack>.from(tracks)..shuffle();
+    if (_cachedShuffledTracks == null ||
+        _lastShuffleSource == null ||
+        !listEquals(_lastShuffleSource, tracks)) {
+      _lastShuffleSource = List<MusicTrack>.unmodifiable(tracks);
+      _cachedShuffledTracks = List<MusicTrack>.from(tracks)..shuffle();
+    }
+    final shuffled = _cachedShuffledTracks!;
     final recent = tracks.reversed.take(30).toList();
 
     final playedTracks = tracks.where((t) => t.playCount > 0).toList()
@@ -1412,24 +1434,34 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       listenable: AppSkinManager.currentSkinNotifier,
       builder: (context, _) {
         final skin = AppSkinManager.currentSkin;
-        final activeThumb = _pc.currentItem?.thumbnail.isNotEmpty == true
-            ? _pc.currentItem!.thumbnail
-            : _currentThumbnail;
-        final activeId = _pc.currentItem?.id.isNotEmpty == true
-            ? _pc.currentItem!.id
-            : _currentTrackId;
         return Scaffold(
           backgroundColor: skin.isOled ? Colors.black : const Color(0xFF0E1115),
-          body: MusicAmbientBackdrop(
-            thumbnailUrl: activeThumb,
-            trackId: activeId,
-            filePath: _pc.currentItem?.filePath,
-            child: Stack(
+          body: Stack(
             children: [
+              // Isolated ambient artwork backdrop (zero full-screen blur shader).
+              Positioned.fill(
+                child: ListenableBuilder(
+                  listenable: _pc,
+                  builder: (context, _) {
+                    final activeThumb = _pc.currentItem?.thumbnail.isNotEmpty == true
+                        ? _pc.currentItem!.thumbnail
+                        : _currentThumbnail;
+                    final activeId = _pc.currentItem?.id.isNotEmpty == true
+                        ? _pc.currentItem!.id
+                        : _currentTrackId;
+                    return MusicAmbientBackdrop(
+                      thumbnailUrl: activeThumb,
+                      trackId: activeId,
+                      filePath: _pc.currentItem?.filePath,
+                    );
+                  },
+                ),
+              ),
               // Main Swipeable Views: 0 = Library, 1 = Equalizer & Tone/Reverb, 2 = 1:1 Poweramp Search
-              ExcludeFocus(
-                excluding: _detailStack.isNotEmpty,
-                child: PageView(
+              RepaintBoundary(
+                child: ExcludeFocus(
+                  excluding: _detailStack.isNotEmpty,
+                  child: PageView(
                   controller: _pageController,
                   onPageChanged: (idx) {
                     if (_bottomNavIndex != idx) {
@@ -1526,6 +1558,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                   ),
                 ],
                 ),
+                ),
               ),
 
               // Persistent Artist / Album Detail Pages (keeps Mini Player & Bottom Nav alive!)
@@ -1595,7 +1628,6 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                 ),
               ),
             ],
-            ),
           ),
         );
       },
