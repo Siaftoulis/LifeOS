@@ -131,6 +131,7 @@ func getYtmSyncStatus() YtmSyncStatus {
 	if raw := GetMusicConfig(cfgYtmSyncStats); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &stats)
 	}
+	refreshYtmStatsFromDB(&stats)
 	if DB != nil {
 		_ = DB.QueryRow("SELECT COUNT(*) FROM ytm_sync_outbox WHERE attempts < ?", ytmMaxOutboxAttempts).Scan(&stats.OutboxPending)
 	}
@@ -310,6 +311,7 @@ func RunYtmFullSync(ctx context.Context) (YtmSyncStats, error) {
 		stats.ArtistsSynced = n
 	}
 
+	refreshYtmStatsFromDB(&stats)
 	if DB != nil {
 		_ = DB.QueryRow("SELECT COUNT(*) FROM ytm_sync_outbox WHERE attempts < ?", ytmMaxOutboxAttempts).Scan(&stats.OutboxPending)
 	}
@@ -322,6 +324,27 @@ func RunYtmFullSync(ctx context.Context) (YtmSyncStats, error) {
 		_ = SetMusicConfig(cfgYtmSyncStats, string(raw))
 	}
 	return stats, nil
+}
+
+// refreshYtmStatsFromDB replaces per-run deltas with durable database totals so
+// re-syncs never reset History (or other counters) back to 0 after INSERT OR IGNORE.
+func refreshYtmStatsFromDB(stats *YtmSyncStats) {
+	if DB == nil || stats == nil {
+		return
+	}
+	var liked, playlists, history, artists int
+	if err := DB.QueryRow("SELECT COUNT(*) FROM liked_songs").Scan(&liked); err == nil {
+		stats.LikedSynced = liked
+	}
+	if err := DB.QueryRow("SELECT COUNT(*) FROM playlists WHERE id IN (SELECT local_id FROM ytm_sync_map WHERE entity_type = 'playlist')").Scan(&playlists); err == nil {
+		stats.PlaylistsSynced = playlists
+	}
+	if err := DB.QueryRow("SELECT COUNT(*) FROM listening_history WHERE source IN ('ytm_sync', 'ytm_takeout')").Scan(&history); err == nil {
+		stats.HistorySynced = history
+	}
+	if err := DB.QueryRow("SELECT COUNT(*) FROM ytm_library_artists").Scan(&artists); err == nil {
+		stats.ArtistsSynced = artists
+	}
 }
 
 func upsertSyncedTrackMetadata(t ytmTrackItem, now int64) {

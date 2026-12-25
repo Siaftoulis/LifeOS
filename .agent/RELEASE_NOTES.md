@@ -1,3 +1,14 @@
+## LifeOS v2.2.9-b (Build #107)
+
+### YouTube Music History & Full Account Integration
+* **Durable Sync Counters (`History` No Longer Resets to 0)**: Added `refreshYtmStatsFromDB` (`backend/host-daemon/internal/music/ytm_sync.go`) called in both `RunYtmFullSync` and `getYtmSyncStatus` so `Playlists`, `Likes`, `History` (`ytm_sync` + `ytm_takeout`), and `Artists` always reflect live SQLite totals instead of overwriting `History` back to `0` after `INSERT OR IGNORE` on re-syncs.
+* **Reactive History & Subscribed Artists in `MusicRepository`**: Added `listeningHistory` and `ytmArtists` `ValueNotifier`s with `loadHistory()` and `loadYtmArtists()` wired into both `load()` and `triggerYtmSync()`, plus track metadata caching from history entries.
+* **New Listening History View & Subscribed Artists in Library**: Added `HistorySliver` (`client/lib/presentation/widgets/media_hub/music_library/tabs/history_sliver.dart`) wired into the Music Library hub and tabs (`History`, tab 9), and merged synced YouTube Music subscribed artists into `ArtistsSliver` (`Library -> Artists`) with combined live artist counts and tap-to-open artist pages.
+* **Account-Personalized Music Home Feed (`FeedHomeSliver`)**: Wired `FeedHomeSliver` to listen live to `likedTracks`, `playlists`, `listeningHistory`, and `ytmArtists`. Added **Your playlists** (opens `PlaylistDetailSheet` from both Library Feed and Search Home) and **Subscribed artists** carousels, prioritized synced history and likes in Speed Dial, Quick Picks, and Listen Again, and suppressed generic `"top hits music"` live search on the `All` mood whenever account data is present.
+* **Tests**: Added re-sync durable stats assertions in `TestYtmConnectPullAndPushSync` (`ytm_sync_test.go`).
+
+---
+
 ## LifeOS v2.2.9-a (Build #106)
 
 ### YouTube Music & YouTube Account Sync Fixes

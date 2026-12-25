@@ -26,6 +26,7 @@ class PowerampSearchView extends StatefulWidget {
   final List<MusicTrack>? dailyMixTracks;
   final void Function(MusicTrack track)? onDownloadTrack;
   final void Function(MusicTrack track)? onAddToPlaylist;
+  final void Function(Playlist playlist)? onOpenPlaylist;
   final VoidCallback? onRetrySearch;
 
   const PowerampSearchView({
@@ -45,6 +46,7 @@ class PowerampSearchView extends StatefulWidget {
     this.dailyMixTracks,
     this.onDownloadTrack,
     this.onAddToPlaylist,
+    this.onOpenPlaylist,
     this.onRetrySearch,
   });
 
@@ -185,6 +187,7 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                           (list, index) => widget.onPlayTrack(list[index]),
                       onDownloadTrack: widget.onDownloadTrack ?? (_) {},
                       onAddToPlaylist: widget.onAddToPlaylist ?? (_) {},
+                      onOpenPlaylist: widget.onOpenPlaylist,
                     ),
                     const SliverToBoxAdapter(child: SizedBox(height: 120)),
                   ],

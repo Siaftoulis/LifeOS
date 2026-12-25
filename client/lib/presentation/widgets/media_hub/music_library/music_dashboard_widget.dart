@@ -9,7 +9,7 @@ import '../../../../core/domain_repositories.dart';
 import '../../../../core/music_playback/playback_controller.dart';
 import '../../../../core/music_playback/playback_models.dart';
 import '../../../../core/telemetry/telemetry_reporter.dart';
-import '../../../../database/database.dart' hide MusicTrack;
+import '../../../../database/database.dart' hide MusicTrack, Playlist;
 import '../../../../theme/app_skin_manager.dart';
 import 'components/download_quality_dialog.dart';
 import 'components/download_queue_sheet.dart';
@@ -23,6 +23,7 @@ import 'lyrics_sync_viewer.dart';
 import 'pages/album_detail_page.dart';
 import 'pages/artist_detail_page.dart';
 import 'playlists/add_to_playlist_sheet.dart';
+import 'playlists/playlist_detail_sheet.dart';
 import 'poweramp_equalizer_modal.dart';
 import 'poweramp_now_playing_sheet.dart';
 import 'poweramp_queue_sheet.dart';
@@ -31,6 +32,7 @@ import 'track_metadata_modal.dart';
 import 'tabs/all_tracks_sliver.dart';
 import 'tabs/artists_and_genres_slivers.dart';
 import 'tabs/feed_home_sliver.dart';
+import 'tabs/history_sliver.dart';
 import 'tabs/liked_songs_sliver.dart';
 import 'tabs/offline_tracks_sliver.dart';
 import 'tabs/playlists_tab_sliver.dart';
@@ -47,6 +49,7 @@ export 'playlists/playlist_detail_sheet.dart';
 export 'tabs/all_tracks_sliver.dart';
 export 'tabs/artists_and_genres_slivers.dart';
 export 'tabs/feed_home_sliver.dart';
+export 'tabs/history_sliver.dart';
 export 'tabs/liked_songs_sliver.dart';
 export 'tabs/offline_tracks_sliver.dart';
 export 'tabs/playlists_tab_sliver.dart';
@@ -1006,17 +1009,30 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     };
   }
 
+  void _openPlaylistDetail(Playlist playlist) {
+    PlaylistDetailSheet.show(
+      context,
+      playlist: playlist,
+      canPlay: _canPlay,
+      playbackController: _pc,
+      onWebNotice: _webPlaybackNotice,
+      streamUrlFor: _streamUrlFor,
+    );
+  }
+
   Widget _buildLibraryTabs(
       int trackCount, int artistCount, int genreCount, int mixCount, AppSkin skin) {
     final offlineCount =
         MusicRepository.instance.offlineTracks.value.length;
     final likedCount = MusicRepository.instance.likedTracks.value.length;
     final playlistCount = MusicRepository.instance.playlists.value.length;
+    final historyCount = MusicRepository.instance.listeningHistory.value.length;
 
     final tabs = [
       ('Feed', Icons.explore_rounded, 0),
       ('All Songs ($trackCount)', Icons.music_note_rounded, 1),
       ('Liked ($likedCount)', Icons.favorite_rounded, 2),
+      ('History ($historyCount)', Icons.history_rounded, 9),
       ('Playlists ($playlistCount)', Icons.queue_music_rounded, 3),
       ('Artists ($artistCount)', Icons.person_rounded, 4),
       ('Genres ($genreCount)', Icons.category_rounded, 5),
@@ -1112,6 +1128,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     final offlineCount = MusicRepository.instance.offlineTracks.value.length;
     final likedCount = MusicRepository.instance.likedTracks.value.length;
     final playlistCount = MusicRepository.instance.playlists.value.length;
+    final historyCount = MusicRepository.instance.listeningHistory.value.length;
     final queueCount = _pc.queue.length;
 
     final entries = <({
@@ -1126,12 +1143,13 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       if (!kIsWeb && Platform.isAndroid)
         (title: 'Folders & Phone', subtitle: 'On-device audio files', icon: Icons.folder_rounded, color: const Color(0xFF56A3FF), tab: 8, count: _phoneSongs.length),
       (title: 'Offline Vault', subtitle: 'Downloaded to this device', icon: Icons.download_done_rounded, color: const Color(0xFF45D0C1), tab: 7, count: offlineCount),
-      (title: 'Artists', subtitle: null, icon: Icons.mic_rounded, color: const Color(0xFFA07BFF), tab: 4, count: artistCount),
+      (title: 'Artists', subtitle: 'Library & YouTube Music', icon: Icons.mic_rounded, color: const Color(0xFFA07BFF), tab: 4, count: artistCount),
       (title: 'Genres', subtitle: null, icon: Icons.category_rounded, color: const Color(0xFF8C6EFF), tab: 5, count: genreCount),
-      (title: 'Playlists', subtitle: null, icon: Icons.queue_music_rounded, color: const Color(0xFFE07A5F), tab: 3, count: playlistCount),
-      (title: 'Liked Songs', subtitle: null, icon: Icons.favorite_rounded, color: const Color(0xFFFF6B81), tab: 2, count: likedCount),
+      (title: 'Playlists', subtitle: 'Synced with YouTube Music', icon: Icons.queue_music_rounded, color: const Color(0xFFE07A5F), tab: 3, count: playlistCount),
+      (title: 'Liked Songs', subtitle: 'Synced with YouTube Music', icon: Icons.favorite_rounded, color: const Color(0xFFFF6B81), tab: 2, count: likedCount),
+      (title: 'History', subtitle: 'YouTube Music & recent plays', icon: Icons.history_rounded, color: const Color(0xFF6EA8FE), tab: 9, count: historyCount),
       (title: 'Smart Mixes', subtitle: 'Daily Mix & radio seeds', icon: Icons.auto_awesome_rounded, color: const Color(0xFF5CC8A1), tab: 6, count: mixCount),
-      (title: 'Discover Feed', subtitle: 'Moods & recommendations', icon: Icons.explore_rounded, color: const Color(0xFFE9A84C), tab: 0, count: null),
+      (title: 'Discover Feed', subtitle: 'Your playlists, likes & moods', icon: Icons.explore_rounded, color: const Color(0xFFE9A84C), tab: 0, count: null),
       (title: 'Queue', subtitle: queueCount == 0 ? 'empty' : null, icon: Icons.playlist_play_rounded, color: const Color(0xFFC2D14F), tab: -2, count: queueCount > 0 ? queueCount : null),
     ];
 
@@ -1208,15 +1226,28 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   }
 
   Widget _buildLibrary(AppSkin skin) {
-    return ValueListenableBuilder<List<MusicTrack>>(
-      valueListenable: MusicRepository.instance.tracks,
-      builder: (context, tracks, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        MusicRepository.instance.tracks,
+        MusicRepository.instance.likedTracks,
+        MusicRepository.instance.playlists,
+        MusicRepository.instance.listeningHistory,
+        MusicRepository.instance.ytmArtists,
+      ]),
+      builder: (context, _) {
+        final tracks = MusicRepository.instance.tracks.value;
+        final subscribedArtists = MusicRepository.instance.ytmArtists.value;
         final downloaded = tracks
             .where((t) => t.album.isNotEmpty || t.duration > 0)
             .toList();
         final list = downloaded.isNotEmpty ? downloaded : tracks;
 
         final artistGroups = _groupTracksByArtist(list);
+        final localArtistNames = artistGroups.keys.map((n) => n.toLowerCase()).toSet();
+        final totalArtistCount = artistGroups.length +
+            subscribedArtists
+                .where((a) => a.name.trim().isNotEmpty && !localArtistNames.contains(a.name.trim().toLowerCase()))
+                .length;
         final genreGroups = _groupTracksByGenre(list);
         final smartMixes = _generateSmartMixes(list, skin);
 
@@ -1266,7 +1297,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                     ),
                   ),
                   if (_libraryTab != -1) ...[
-                    _buildLibraryTabs(list.length, artistGroups.length,
+                    _buildLibraryTabs(list.length, totalArtistCount,
                         genreGroups.length, smartMixes.length, skin),
                     const SizedBox(height: 8),
                   ],
@@ -1276,7 +1307,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             if (_libraryTab == -1)
               _buildLibraryHubSliver(
                 trackCount: list.length,
-                artistCount: artistGroups.length,
+                artistCount: totalArtistCount,
                 genreCount: genreGroups.length,
                 mixCount: smartMixes.length,
                 skin: skin,
@@ -1341,6 +1372,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                 },
                 onDownloadTrack: (t) => _download(t),
                 onAddToPlaylist: _addToPlaylist,
+                onOpenPlaylist: _openPlaylistDetail,
               )
             else if (_libraryTab == 1) ...[
               SliverToBoxAdapter(
@@ -1396,6 +1428,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             else if (_libraryTab == 4)
               ArtistsSliver(
                 artistGroups: artistGroups,
+                subscribedArtists: subscribedArtists,
                 selectedArtist: _selectedArtist,
                 canPlay: _canPlay,
                 offlineDownloading: _offlineDownloading,
@@ -1442,6 +1475,16 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
               PhoneSongsSliver(
                 phoneSongs: _phoneSongs,
                 playbackController: _pc,
+              )
+            else if (_libraryTab == 9)
+              HistorySliver(
+                canPlay: _canPlay,
+                offlineDownloading: _offlineDownloading,
+                onDownloadOffline: _downloadOffline,
+                onDeleteTrack: _confirmDeleteTrack,
+                onPlayTrackList: _playTrackList,
+                onWebNotice: _webPlaybackNotice,
+                onAddToPlaylist: _addToPlaylist,
               ),
             SliverToBoxAdapter(
               child: SizedBox(
@@ -1582,6 +1625,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                         dailyMixTracks: _dailyMixTracks,
                         onDownloadTrack: _download,
                         onAddToPlaylist: _addToPlaylist,
+                        onOpenPlaylist: _openPlaylistDetail,
                       ),
                     ),
                   ),

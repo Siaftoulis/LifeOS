@@ -18,9 +18,11 @@ class ArtistsSliver extends StatelessWidget {
     required this.onDownloadOffline,
     required this.onDeleteTrack,
     required this.onWebNotice,
+    this.subscribedArtists = const [],
   });
 
   final Map<String, List<MusicTrack>> artistGroups;
+  final List<YtmLibraryArtist> subscribedArtists;
   final String? selectedArtist;
   final bool canPlay;
   final Set<String> offlineDownloading;
@@ -34,7 +36,7 @@ class ArtistsSliver extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
-    if (artistGroups.isEmpty) {
+    if (artistGroups.isEmpty && subscribedArtists.isEmpty) {
       return const SliverToBoxAdapter(child: SizedBox());
     }
 
@@ -102,59 +104,125 @@ class ArtistsSliver extends StatelessWidget {
     }
 
     final artists = artistGroups.keys.toList();
-    return SliverList(
-      delegate: SliverChildBuilderDelegate(
-        (context, i) {
-          final artist = artists[i];
-          final tracks = artistGroups[artist]!;
-          final thumb = tracks.firstWhere(
-            (t) => t.thumbnail.isNotEmpty || t.thumbnailUrl.isNotEmpty,
-            orElse: () => tracks.first,
-          );
-          final thumbUrl = thumb.thumbnail.isNotEmpty ? thumb.thumbnail : thumb.thumbnailUrl;
-          return PowerampStaggeredEntrance(
-            index: i,
-            child: ListTile(
-              leading: ClipOval(
-                child: thumbUrl.isNotEmpty
-                    ? MusicCoverArt(url: thumbUrl, size: 46, borderRadius: 23)
-                    : CircleAvatar(
-                        radius: 23,
-                        backgroundColor: skin.bg2,
-                        child: Icon(Icons.person_rounded, color: skin.aqua),
-                      ),
-              ),
-              title: Text(
-                artist,
+    final localNames = artists.map((n) => n.toLowerCase()).toSet();
+    final remoteOnly = subscribedArtists
+        .where((a) => a.name.trim().isNotEmpty && !localNames.contains(a.name.trim().toLowerCase()))
+        .toList();
+
+    return SliverMainAxisGroup(
+      slivers: [
+        if (artists.isNotEmpty)
+          SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (context, i) {
+                final artist = artists[i];
+                final tracks = artistGroups[artist]!;
+                final thumb = tracks.firstWhere(
+                  (t) => t.thumbnail.isNotEmpty || t.thumbnailUrl.isNotEmpty,
+                  orElse: () => tracks.first,
+                );
+                final thumbUrl = thumb.thumbnail.isNotEmpty ? thumb.thumbnail : thumb.thumbnailUrl;
+                return PowerampStaggeredEntrance(
+                  index: i,
+                  child: ListTile(
+                    leading: ClipOval(
+                      child: thumbUrl.isNotEmpty
+                          ? MusicCoverArt(url: thumbUrl, size: 46, borderRadius: 23)
+                          : CircleAvatar(
+                              radius: 23,
+                              backgroundColor: skin.bg2,
+                              child: Icon(Icons.person_rounded, color: skin.aqua),
+                            ),
+                    ),
+                    title: Text(
+                      artist,
+                      style: TextStyle(
+                          color: skin.fg,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15.5),
+                    ),
+                    subtitle: Text(
+                      '${tracks.length} song${tracks.length > 1 ? 's' : ''} · Tap for artist page',
+                      style: TextStyle(color: skin.textMuted, fontSize: 12.5),
+                    ),
+                    trailing: canPlay
+                        ? IconButton(
+                            icon: Icon(Icons.play_circle_fill_rounded,
+                                color: skin.accent, size: 34),
+                            tooltip: 'Play $artist',
+                            onPressed: () => onPlayTrackList(tracks, 0),
+                          )
+                        : Icon(Icons.phonelink_lock_rounded,
+                            color: skin.textMuted, size: 20),
+                    onTap: () => MusicNavigation.openArtist(
+                      context,
+                      artistId: thumb.artistId,
+                      artistName: artist,
+                      thumbnailHint: thumbUrl,
+                    ),
+                  ),
+                );
+              },
+              childCount: artists.length,
+            ),
+          ),
+        if (remoteOnly.isNotEmpty) ...[
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
+              child: Text(
+                'SUBSCRIBED ON YOUTUBE MUSIC (${remoteOnly.length})',
                 style: TextStyle(
-                    color: skin.fg,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15.5),
-              ),
-              subtitle: Text(
-                '${tracks.length} song${tracks.length > 1 ? 's' : ''} · Tap for artist page',
-                style: TextStyle(color: skin.textMuted, fontSize: 12.5),
-              ),
-              trailing: canPlay
-                  ? IconButton(
-                      icon: Icon(Icons.play_circle_fill_rounded,
-                          color: skin.accent, size: 34),
-                      tooltip: 'Play $artist',
-                      onPressed: () => onPlayTrackList(tracks, 0),
-                    )
-                  : Icon(Icons.phonelink_lock_rounded,
-                      color: skin.textMuted, size: 20),
-              onTap: () => MusicNavigation.openArtist(
-                context,
-                artistId: thumb.artistId,
-                artistName: artist,
-                thumbnailHint: thumbUrl,
+                  color: skin.textMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                ),
               ),
             ),
-          );
-        },
-        childCount: artists.length,
-      ),
+          ),
+          SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (context, i) {
+                final a = remoteOnly[i];
+                return ListTile(
+                  leading: ClipOval(
+                    child: a.thumbnailUrl.isNotEmpty
+                        ? MusicCoverArt(url: a.thumbnailUrl, size: 46, borderRadius: 23)
+                        : CircleAvatar(
+                            radius: 23,
+                            backgroundColor: skin.bg2,
+                            child: Icon(Icons.person_rounded, color: skin.aqua),
+                          ),
+                  ),
+                  title: Text(
+                    a.name,
+                    style: TextStyle(
+                        color: skin.fg,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15),
+                  ),
+                  subtitle: Text(
+                    a.subscribers.isNotEmpty
+                        ? '${a.subscribers} · YouTube Music'
+                        : 'Subscribed · Tap for artist page',
+                    style: TextStyle(color: skin.textMuted, fontSize: 12),
+                  ),
+                  trailing: Icon(Icons.chevron_right_rounded,
+                      color: skin.textMuted.withValues(alpha: 0.6), size: 20),
+                  onTap: () => MusicNavigation.openArtist(
+                    context,
+                    artistId: a.artistId,
+                    artistName: a.name,
+                    thumbnailHint: a.thumbnailUrl,
+                  ),
+                );
+              },
+              childCount: remoteOnly.length,
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

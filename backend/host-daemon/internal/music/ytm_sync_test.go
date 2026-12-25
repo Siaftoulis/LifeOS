@@ -290,11 +290,23 @@ func TestYtmConnectPullAndPushSync(t *testing.T) {
 		t.Fatalf("unexpected synced counts: liked=%d pl=%d hist=%d artists=%d", likedCount, plCount, histCount, artistCount)
 	}
 
-	// Re-sync must NOT duplicate history or playlists
+	// Re-sync must NOT duplicate history or playlists, and stats must keep durable totals (not reset to 0)
 	recSync2 := httptest.NewRecorder()
 	mux.ServeHTTP(recSync2, httptest.NewRequest(http.MethodPost, "/api/v1/music/ytm/sync", nil))
 	if recSync2.Code != http.StatusOK {
 		t.Fatalf("second sync expected 200, got %d", recSync2.Code)
+	}
+	var sync2Resp struct {
+		Stats  YtmSyncStats  `json:"stats"`
+		Status YtmSyncStatus `json:"status"`
+	}
+	if err := json.Unmarshal(recSync2.Body.Bytes(), &sync2Resp); err != nil {
+		t.Fatalf("decode second sync response: %v", err)
+	}
+	if sync2Resp.Stats.HistorySynced != 1 || sync2Resp.Status.Stats.HistorySynced != 1 ||
+		sync2Resp.Status.Stats.PlaylistsSynced != 2 || sync2Resp.Status.Stats.LikedSynced != 1 ||
+		sync2Resp.Status.Stats.ArtistsSynced != 2 {
+		t.Fatalf("expected durable stats on re-sync, got stats=%+v status=%+v", sync2Resp.Stats, sync2Resp.Status.Stats)
 	}
 	_ = DB.QueryRow("SELECT COUNT(*) FROM listening_history WHERE source = 'ytm_sync'").Scan(&histCount)
 	if histCount != 1 {

@@ -6,18 +6,21 @@ import '../../../../../theme/app_skin_manager.dart';
 import '../components/music_cover_art.dart';
 import '../components/poweramp_motion.dart';
 import '../music_formatters.dart';
+import 'history_sliver.dart';
 
 /// YouTube Music-style Home Feed over the ambient blurred backdrop:
 /// 1. Mood / Activity filter pills
-/// 2. Speed Dial (3x3 quick-launch cover grid)
-/// 3. Quick Picks (swipeable 4-row horizontal track columns)
-/// 4. Listen Again (square artwork carousel)
-/// 5. Mixed For You (populated dual-tone mix cards with artwork tint)
-/// 6. Artist Radio Spotlight
-/// 7. Forgotten Favorites / Fresh Picks
+/// 2. Your Synced Playlists carousel
+/// 3. Speed Dial (3x3 quick-launch cover grid)
+/// 4. Quick Picks (swipeable 4-row horizontal track columns)
+/// 5. Listen Again (from real YouTube Music & local listening history)
+/// 6. Subscribed Artists circular carousel
+/// 7. Mixed For You (populated dual-tone mix cards with artwork tint)
+/// 8. Artist Radio Spotlight
+/// 9. Forgotten Favorites / Fresh Picks
 ///
-/// Automatically pulls live YouTube Music tracks per mood when the local
-/// library is empty or sparse, so the feed is always populated.
+/// Prioritizes the connected YouTube Music account (Likes, History, Playlists,
+/// Subscribed Artists) and only falls back to live mood searches when empty.
 class FeedHomeSliver extends StatefulWidget {
   const FeedHomeSliver({
     super.key,
@@ -30,6 +33,7 @@ class FeedHomeSliver extends StatefulWidget {
     required this.onPlayTrackList,
     required this.onDownloadTrack,
     required this.onAddToPlaylist,
+    this.onOpenPlaylist,
   });
 
   final List<MusicTrack> tracks;
@@ -41,6 +45,7 @@ class FeedHomeSliver extends StatefulWidget {
   final void Function(List<MusicTrack> list, int index) onPlayTrackList;
   final void Function(MusicTrack track) onDownloadTrack;
   final void Function(MusicTrack track) onAddToPlaylist;
+  final void Function(Playlist playlist)? onOpenPlaylist;
 
   @override
   State<FeedHomeSliver> createState() => _FeedHomeSliverState();
@@ -68,10 +73,26 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
     _ensureLiveTracksForMood(_activeMood);
   }
 
+  List<MusicTrack> _dedupedHistoryTracks() {
+    final seen = <String>{};
+    final out = <MusicTrack>[];
+    for (final t in HistorySliver.eventsToTracks(MusicRepository.instance.listeningHistory.value)) {
+      if (t.id.isNotEmpty && seen.add(t.id)) out.add(t);
+    }
+    return out;
+  }
+
   Future<void> _ensureLiveTracksForMood(String moodId) async {
     if (_liveMoodCache.containsKey(moodId)) return;
-    final localMatches = _filterByMood(_mergedBaseTracks(), moodId);
-    if (localMatches.length >= 9) return;
+    final personal = _mergedBaseTracks();
+    final hasAccountData = MusicRepository.instance.playlists.value.isNotEmpty ||
+        MusicRepository.instance.ytmArtists.value.isNotEmpty ||
+        MusicRepository.instance.listeningHistory.value.isNotEmpty ||
+        MusicRepository.instance.likedTracks.value.isNotEmpty;
+    // Never overwrite a connected YouTube Music home feed with generic "top hits".
+    if (moodId == 'All' && (hasAccountData || personal.isNotEmpty)) return;
+    final localMatches = _filterByMood(personal, moodId);
+    if (localMatches.length >= 6) return;
 
     final query = _moods.firstWhere((m) => m.$1 == moodId, orElse: () => _moods.first).$4;
     final seq = ++_fetchSeq;
@@ -107,10 +128,13 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
       }
     }
 
-    addAll(widget.tracks);
-    addAll(widget.recommendedTracks);
-    addAll(widget.dailyMixTracks);
+    // Account activity first so Speed Dial & Quick Picks reflect the user's YTM account.
+    addAll(_dedupedHistoryTracks());
     addAll(widget.likedTracks);
+    addAll(MusicRepository.instance.likedTracks.value);
+    addAll(widget.dailyMixTracks);
+    addAll(widget.recommendedTracks);
+    addAll(widget.tracks);
     return out;
   }
 
@@ -176,145 +200,327 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
-    final baseTracks = _mergedBaseTracks();
-    final moodLocal = _filterByMood(baseTracks, _activeMood);
-    final liveForMood = _liveMoodCache[_activeMood] ?? const <MusicTrack>[];
-
-    // Deduplicate combined local + live tracks for this mood.
-    final seen = <String>{};
-    final pool = <MusicTrack>[];
-    for (final t in [...moodLocal, ...liveForMood]) {
-      if (t.id.isNotEmpty && seen.add(t.id)) pool.add(t);
-    }
-
-    // 1. Speed Dial (up to 9 covers in a 3x3 YouTube Music grid)
-    final speedDial = pool.take(9).toList();
-
-    // 2. Quick Picks (up to 12 tracks -> 3 swipeable columns of 4 rows)
-    final quickPicks = (pool.length > 9 ? pool.sublist(0) : pool).take(12).toList();
-
-    // 3. Listen Again (favorites/played first, then remaining pool)
-    final played = pool
-        .where((t) => t.playCount > 0 || widget.likedTracks.any((l) => l.id == t.id))
-        .toList();
-    final listenAgain = (played.length >= 4 ? played : pool.reversed.toList()).take(12).toList();
-
-    // 4. Top Artist for Artist Spotlight Radio
-    String? topArtist;
-    final artistCounts = <String, int>{};
-    for (final t in pool) {
-      final a = t.artist.trim();
-      if (a.isNotEmpty && a.toLowerCase() != 'unknown' && a.toLowerCase() != 'unknown artist') {
-        artistCounts[a] = (artistCounts[a] ?? 0) + 1;
-      }
-    }
-    if (artistCounts.isNotEmpty) {
-      topArtist = artistCounts.entries.reduce((a, b) => a.value > b.value ? a : b).key;
-    }
-    final artistRadioTracks = topArtist != null
-        ? pool.where((t) => t.artist.toLowerCase() == topArtist!.toLowerCase()).toList()
-        : <MusicTrack>[];
-
-    // 5. Daily Mixes (only include populated mixes so zero blank gradient boxes!)
-    final mixes = _buildMixDefinitions(pool, topArtist).where((m) => m.list.isNotEmpty).toList();
-
-    // 6. Forgotten Favorites / Rediscover
-    final forgotten = baseTracks.where((t) => t.playCount > 0).toList().reversed.take(10).toList();
-
-    return SliverList(
-      delegate: SliverChildListDelegate([
-        const SizedBox(height: 4),
-        _buildMoodFilterBar(skin),
-        const SizedBox(height: 16),
-
-        if (_isLoadingLive && pool.isEmpty) ...[
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 48),
-            child: Center(
-              child: SizedBox(
-                width: 28,
-                height: 28,
-                child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white70),
-              ),
-            ),
-          ),
-        ] else if (pool.isEmpty) ...[
-          _buildEmptyDiscoveryPrompt(skin),
-        ] else ...[
-          // 1. YouTube Music Speed Dial (3x3 quick-launch grid)
-          if (speedDial.length >= 3) ...[
-            _buildSectionHeader(
-              title: 'Speed dial',
-              subtitle: 'Instant play & radio',
-              skin: skin,
-            ),
-            const SizedBox(height: 10),
-            _buildSpeedDialGrid(speedDial),
-            const SizedBox(height: 24),
-          ],
-
-          // 2. YouTube Music Quick Picks (swipeable 4-row paged columns)
-          if (quickPicks.isNotEmpty) ...[
-            _buildSectionHeader(
-              title: 'Quick picks',
-              subtitle: 'Start radio from a song',
-              skin: skin,
-              actionLabel: 'Play all',
-              onAction: () => widget.onPlayTrackList(quickPicks, 0),
-            ),
-            const SizedBox(height: 10),
-            _buildPagedQuickPicks(quickPicks, skin),
-            const SizedBox(height: 24),
-          ],
-
-          // 3. Listen Again horizontal square-artwork shelf
-          if (listenAgain.isNotEmpty) ...[
-            _buildSectionHeader(
-              title: 'Listen again',
-              subtitle: 'Jump back into your sound',
-              skin: skin,
-              actionLabel: 'More',
-              onAction: () => widget.onPlayTrackList(listenAgain, 0),
-            ),
-            const SizedBox(height: 10),
-            _buildHorizontalCardCarousel(skin, listenAgain),
-            const SizedBox(height: 24),
-          ],
-
-          // 4. Mixed For You (populated mixes with artwork background tint)
-          if (mixes.isNotEmpty) ...[
-            _buildSectionHeader(
-              title: 'Mixed for you',
-              subtitle: 'Tailored to your mood',
-              skin: skin,
-            ),
-            const SizedBox(height: 10),
-            _buildDailyMixesCarousel(mixes),
-            const SizedBox(height: 24),
-          ],
-
-          // 5. Artist Spotlight Radio
-          if (topArtist != null && artistRadioTracks.isNotEmpty) ...[
-            _buildArtistRadioShelf(skin, topArtist, artistRadioTracks),
-            const SizedBox(height: 24),
-          ],
-
-          // 6. Forgotten Favorites
-          if (forgotten.isNotEmpty) ...[
-            _buildSectionHeader(
-              title: 'Forgotten favorites',
-              subtitle: 'Songs you used to replay',
-              skin: skin,
-              actionLabel: 'Play all',
-              onAction: () => widget.onPlayTrackList(forgotten, 0),
-            ),
-            const SizedBox(height: 10),
-            _buildHorizontalCardCarousel(skin, forgotten),
-            const SizedBox(height: 24),
-          ],
-        ],
-        const SizedBox(height: 12),
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        MusicRepository.instance.likedTracks,
+        MusicRepository.instance.playlists,
+        MusicRepository.instance.listeningHistory,
+        MusicRepository.instance.ytmArtists,
       ]),
+      builder: (context, _) {
+        final historyTracks = _dedupedHistoryTracks();
+        final syncedPlaylists = MusicRepository.instance.playlists.value;
+        final syncedArtists = MusicRepository.instance.ytmArtists.value;
+        final baseTracks = _mergedBaseTracks();
+        final moodLocal = _filterByMood(baseTracks, _activeMood);
+        final hasAccountAll = _activeMood == 'All' &&
+            (syncedPlaylists.isNotEmpty ||
+                syncedArtists.isNotEmpty ||
+                historyTracks.isNotEmpty ||
+                MusicRepository.instance.likedTracks.value.isNotEmpty);
+        final liveForMood = hasAccountAll
+            ? const <MusicTrack>[]
+            : (_liveMoodCache[_activeMood] ?? const <MusicTrack>[]);
+
+        // Deduplicate combined account/local + mood tracks for this mood.
+        final seen = <String>{};
+        final pool = <MusicTrack>[];
+        for (final t in [...moodLocal, ...liveForMood]) {
+          if (t.id.isNotEmpty && seen.add(t.id)) pool.add(t);
+        }
+
+        // 1. Speed Dial (up to 9 covers in a 3x3 YouTube Music grid)
+        final speedDial = pool.take(9).toList();
+
+        // 2. Quick Picks (up to 12 tracks -> 3 swipeable columns of 4 rows)
+        final quickPicks = pool.take(12).toList();
+
+        // 3. Listen Again (prefer real listening history, then liked/played tracks)
+        final likedIds = {
+          ...widget.likedTracks.map((l) => l.id),
+          ...MusicRepository.instance.likedTracks.value.map((l) => l.id),
+        };
+        final played = pool
+            .where((t) => t.playCount > 0 || likedIds.contains(t.id))
+            .toList();
+        final listenAgain = (_activeMood == 'All' && historyTracks.isNotEmpty
+                ? historyTracks
+                : (played.length >= 4 ? played : pool.reversed.toList()))
+            .take(12)
+            .toList();
+
+        // 4. Top Artist for Artist Spotlight Radio
+        String? topArtist;
+        final artistCounts = <String, int>{};
+        for (final t in pool) {
+          final a = t.artist.trim();
+          if (a.isNotEmpty && a.toLowerCase() != 'unknown' && a.toLowerCase() != 'unknown artist') {
+            artistCounts[a] = (artistCounts[a] ?? 0) + 1;
+          }
+        }
+        if (artistCounts.isNotEmpty) {
+          topArtist = artistCounts.entries.reduce((a, b) => a.value > b.value ? a : b).key;
+        }
+        final artistRadioTracks = topArtist != null
+            ? pool.where((t) => t.artist.toLowerCase() == topArtist!.toLowerCase()).toList()
+            : <MusicTrack>[];
+
+        // 5. Daily Mixes (only include populated mixes so zero blank gradient boxes!)
+        final mixes = _buildMixDefinitions(pool, topArtist).where((m) => m.list.isNotEmpty).toList();
+
+        // 6. Forgotten Favorites / Rediscover
+        final forgotten = baseTracks.where((t) => t.playCount > 0).toList().reversed.take(10).toList();
+
+        final showAccountEmpty = pool.isEmpty && syncedPlaylists.isEmpty && syncedArtists.isEmpty;
+
+        return SliverList(
+          delegate: SliverChildListDelegate([
+            const SizedBox(height: 4),
+            _buildMoodFilterBar(skin),
+            const SizedBox(height: 16),
+
+            if (_isLoadingLive && showAccountEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 48),
+                child: Center(
+                  child: SizedBox(
+                    width: 28,
+                    height: 28,
+                    child: CircularProgressIndicator(strokeWidth: 2.4, color: skin.accent),
+                  ),
+                ),
+              ),
+            ] else if (showAccountEmpty) ...[
+              _buildEmptyDiscoveryPrompt(skin),
+            ] else ...[
+              // Account Shelf A: Your Playlists (synced from YouTube Music + LifeOS)
+              if (_activeMood == 'All' && syncedPlaylists.isNotEmpty) ...[
+                _buildSectionHeader(
+                  title: 'Your playlists',
+                  subtitle: 'Synced from YouTube Music',
+                  skin: skin,
+                ),
+                const SizedBox(height: 10),
+                _buildPlaylistsCarousel(skin, syncedPlaylists),
+                const SizedBox(height: 24),
+              ],
+
+              // 1. YouTube Music Speed Dial (3x3 quick-launch grid)
+              if (speedDial.length >= 3) ...[
+                _buildSectionHeader(
+                  title: 'Speed dial',
+                  subtitle: hasAccountAll ? 'From your likes & history' : 'Instant play & radio',
+                  skin: skin,
+                ),
+                const SizedBox(height: 10),
+                _buildSpeedDialGrid(speedDial),
+                const SizedBox(height: 24),
+              ],
+
+              // 2. YouTube Music Quick Picks (swipeable 4-row paged columns)
+              if (quickPicks.isNotEmpty) ...[
+                _buildSectionHeader(
+                  title: 'Quick picks',
+                  subtitle: 'Start radio from a song',
+                  skin: skin,
+                  actionLabel: 'Play all',
+                  onAction: () => widget.onPlayTrackList(quickPicks, 0),
+                ),
+                const SizedBox(height: 10),
+                _buildPagedQuickPicks(quickPicks, skin),
+                const SizedBox(height: 24),
+              ],
+
+              // 3. Listen Again horizontal square-artwork shelf
+              if (listenAgain.isNotEmpty) ...[
+                _buildSectionHeader(
+                  title: 'Listen again',
+                  subtitle: _activeMood == 'All' && historyTracks.isNotEmpty
+                      ? 'Your YouTube Music history'
+                      : 'Jump back into your sound',
+                  skin: skin,
+                  actionLabel: 'More',
+                  onAction: () => widget.onPlayTrackList(listenAgain, 0),
+                ),
+                const SizedBox(height: 10),
+                _buildHorizontalCardCarousel(skin, listenAgain),
+                const SizedBox(height: 24),
+              ],
+
+              // Account Shelf B: Subscribed Artists from YouTube Music
+              if (_activeMood == 'All' && syncedArtists.isNotEmpty) ...[
+                _buildSectionHeader(
+                  title: 'Subscribed artists',
+                  subtitle: '${syncedArtists.length} from YouTube Music',
+                  skin: skin,
+                ),
+                const SizedBox(height: 10),
+                _buildSubscribedArtistsCarousel(skin, syncedArtists.take(20).toList()),
+                const SizedBox(height: 24),
+              ],
+
+              // 4. Mixed For You (populated mixes with artwork background tint)
+              if (mixes.isNotEmpty) ...[
+                _buildSectionHeader(
+                  title: 'Mixed for you',
+                  subtitle: 'Tailored to your mood',
+                  skin: skin,
+                ),
+                const SizedBox(height: 10),
+                _buildDailyMixesCarousel(mixes),
+                const SizedBox(height: 24),
+              ],
+
+              // 5. Artist Spotlight Radio
+              if (topArtist != null && artistRadioTracks.isNotEmpty) ...[
+                _buildArtistRadioShelf(skin, topArtist, artistRadioTracks),
+                const SizedBox(height: 24),
+              ],
+
+              // 6. Forgotten Favorites
+              if (forgotten.isNotEmpty) ...[
+                _buildSectionHeader(
+                  title: 'Forgotten favorites',
+                  subtitle: 'Songs you used to replay',
+                  skin: skin,
+                  actionLabel: 'Play all',
+                  onAction: () => widget.onPlayTrackList(forgotten, 0),
+                ),
+                const SizedBox(height: 10),
+                _buildHorizontalCardCarousel(skin, forgotten),
+                const SizedBox(height: 24),
+              ],
+            ],
+            const SizedBox(height: 12),
+          ]),
+        );
+      },
+    );
+  }
+
+  Widget _buildPlaylistsCarousel(AppSkin skin, List<Playlist> playlists) {
+    return RepaintBoundary(
+      child: SizedBox(
+        height: 174,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: playlists.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 12),
+          itemBuilder: (context, i) {
+            final pl = playlists[i];
+            return PowerampPressScale(
+              onTap: widget.onOpenPlaylist != null ? () => widget.onOpenPlaylist!(pl) : null,
+              child: SizedBox(
+                width: 128,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: pl.coverArtUrl.isNotEmpty
+                          ? MusicCoverArt(
+                              url: pl.coverArtUrl,
+                              size: 128,
+                              borderRadius: 12,
+                              showShadow: false,
+                            )
+                          : Container(
+                              width: 128,
+                              height: 128,
+                              color: skin.bg2,
+                              alignment: Alignment.center,
+                              child: Icon(Icons.queue_music_rounded,
+                                  color: skin.accent, size: 42),
+                            ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      pl.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: skin.fg,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      '${pl.trackCount} track${pl.trackCount == 1 ? '' : 's'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: skin.textMuted, fontSize: 11.5),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSubscribedArtistsCarousel(AppSkin skin, List<YtmLibraryArtist> artists) {
+    return RepaintBoundary(
+      child: SizedBox(
+        height: 124,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          itemCount: artists.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 14),
+          itemBuilder: (context, i) {
+            final a = artists[i];
+            return PowerampPressScale(
+              onTap: () => MusicNavigation.openArtist(
+                context,
+                artistId: a.artistId,
+                artistName: a.name,
+                thumbnailHint: a.thumbnailUrl,
+              ),
+              child: SizedBox(
+                width: 82,
+                child: Column(
+                  children: [
+                    ClipOval(
+                      child: a.thumbnailUrl.isNotEmpty
+                          ? MusicCoverArt(
+                              url: a.thumbnailUrl,
+                              size: 76,
+                              borderRadius: 38,
+                              showShadow: false,
+                            )
+                          : Container(
+                              width: 76,
+                              height: 76,
+                              color: skin.bg2,
+                              alignment: Alignment.center,
+                              child: Icon(Icons.person_rounded, color: skin.aqua, size: 32),
+                            ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      a.name,
+                      maxLines: 2,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: skin.fg,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 

@@ -39,6 +39,14 @@ class MusicRepository extends DaemonRepository {
   /// Reactive list of user playlists.
   final ValueNotifier<List<Playlist>> playlists = ValueNotifier(const []);
 
+  /// Reactive listening history (synced YouTube Music + local plays).
+  final ValueNotifier<List<ListeningEvent>> listeningHistory =
+      ValueNotifier(const []);
+
+  /// Reactive subscribed/library YouTube Music artists.
+  final ValueNotifier<List<YtmLibraryArtist>> ytmArtists =
+      ValueNotifier(const []);
+
   /// Reactive daemon download queue.
   final ValueNotifier<List<DownloadQueueItem>> downloadQueue =
       ValueNotifier(const []);
@@ -87,6 +95,8 @@ class MusicRepository extends DaemonRepository {
     await Future.wait([
       loadLiked(),
       loadPlaylists(),
+      loadHistory(),
+      loadYtmArtists(),
       loadDownloadQueue(),
       loadOffline(),
     ]);
@@ -1141,14 +1151,39 @@ class MusicRepository extends DaemonRepository {
         if (res['error'] != null) {
           return (status: status, error: res['error'].toString());
         }
-        // Refresh client playlists and liked songs immediately after sync.
-        await Future.wait([loadLiked(), loadPlaylists()]);
+        // Refresh client playlists, liked songs, history, and subscribed artists immediately after sync.
+        await Future.wait([loadLiked(), loadPlaylists(), loadHistory(), loadYtmArtists()]);
         return (status: status, error: null);
       }
     } catch (e) {
       return (status: null, error: e.toString());
     }
     return (status: null, error: 'Sync failed');
+  }
+
+  Future<void> loadHistory({int limit = 200}) async {
+    final list = await getListeningHistory(limit: limit);
+    listeningHistory.value = list;
+    for (final ev in list) {
+      if (ev.trackId.isNotEmpty && ev.title.isNotEmpty) {
+        rememberTrack(MusicTrack(
+          id: ev.trackId,
+          title: ev.title,
+          artist: ev.artist,
+          album: ev.album,
+          thumbnail: ev.thumbnailUrl,
+          thumbnailUrl: ev.thumbnailUrl,
+          duration: (ev.durationMs ?? 0) / 1000.0,
+          playCount: 1,
+          lastPlayedAt: ev.playedAt,
+        ));
+      }
+    }
+  }
+
+  Future<void> loadYtmArtists() async {
+    final list = await getYtmArtists();
+    ytmArtists.value = list;
   }
 
   Future<({int imported, int skipped, String? error})> importYtmTakeoutJson(
