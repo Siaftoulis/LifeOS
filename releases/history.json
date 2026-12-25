@@ -518,6 +518,22 @@
       "breaking": false,
       "summary": "Background-isolate DeltaPatcher with buffered sync I/O (10+ min -> ~3.3s bit-exact on 42.8 MB APK), minCopyRun=64 in ldp.go (4x fewer records, 832 KB smaller patch), shared minimalist CompactHubTabBar across all 5 hubs, full AppSkin theme alignment across Music UI, fixed 20x20 ambient backdrop square bug, and opaque bottom nav with clean scroll clearance.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.5",
+      "tag": "v2.2.5",
+      "commit_sha": "d18a9fb0c4956c57ed90e38e01e9345acbe28cb0",
+      "release_date": "2026-12-25",
+      "channel": "stable",
+      "build_number": 101,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Fixed album cover 404 rewriting for non-video browse IDs in innertube.go, removed inner rectangular green border in PowerampSearchView, dropped duplicate top SafeArea padding on EQ/Search tabs, floated playback error SnackBar above bottom dock, removed eager p.play() race in PlaybackEngine, and added live token fallback + 401 refresh retry in playback.",
+      "artifacts": {}
     }
   ]
 }
