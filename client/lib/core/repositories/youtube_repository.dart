@@ -26,7 +26,66 @@ class YoutubeRepository extends DaemonRepository {
     } catch (_) {}
   }
 
-  /// NewPipe search: `POST /api/v1/youtube/search`.
+  /// Shared Google Account status: `GET /api/v1/youtube/account-status`.
+  Future<YoutubeAccountStatus> accountStatus() async {
+    try {
+      final res = await ApiClient.instance.getDaemon('/api/v1/youtube/account-status');
+      if (res is Map) {
+        return YoutubeAccountStatus.fromJson(Map<String, dynamic>.from(res));
+      }
+    } catch (_) {}
+    return const YoutubeAccountStatus();
+  }
+
+  /// Personalized YouTube feed: `GET /api/v1/youtube/feed?tab=...`.
+  Future<YoutubeFeedResult> fetchFeed(String tab) async {
+    try {
+      final res = await ApiClient.instance
+          .getDaemonSlow('/api/v1/youtube/feed?tab=${Uri.encodeComponent(tab)}');
+      if (res is Map) {
+        final rawItems = res['items'];
+        final items = rawItems is List
+            ? rawItems
+                .whereType<Map>()
+                .map((m) => YoutubeVideo.fromJson(Map<String, dynamic>.from(m)))
+                .toList()
+            : const <YoutubeVideo>[];
+        return YoutubeFeedResult(
+          items: items,
+          authenticated: res['authenticated'] == true,
+          authRequired: res['auth_required'] == true,
+          error: res['error']?.toString(),
+        );
+      }
+    } on ApiHttpException catch (e) {
+      if (e.statusCode == 401) {
+        return YoutubeFeedResult(
+          authRequired: true,
+          error: e.message,
+        );
+      }
+      return YoutubeFeedResult(error: e.message);
+    } catch (e) {
+      return YoutubeFeedResult(error: e.toString());
+    }
+    return const YoutubeFeedResult(error: 'Failed to load YouTube feed');
+  }
+
+  /// Subscribed channels: `GET /api/v1/youtube/subscriptions`.
+  Future<List<YoutubeChannel>> fetchSubscriptions() async {
+    try {
+      final res = await ApiClient.instance.getDaemonSlow('/api/v1/youtube/subscriptions');
+      if (res is Map && res['channels'] is List) {
+        return (res['channels'] as List)
+            .whereType<Map>()
+            .map((m) => YoutubeChannel.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  /// NewPipe search (with InnerTube WEB fallback): `POST /api/v1/youtube/search`.
   Future<List<YoutubeVideo>> search(String query) async {
     try {
       final res = await ApiClient.instance

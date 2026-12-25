@@ -578,7 +578,7 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                           radius: 24,
                           backgroundColor: skin.bg2,
                           backgroundImage: first.thumbnail.isNotEmpty
-                              ? NetworkImage(sanitizeMusicThumbnailUrl(first.thumbnail))
+                              ? NetworkImage(sanitizeMusicThumbnailUrl(first.thumbnail, maxSize: 96))
                               : null,
                           child: first.thumbnail.isEmpty
                               ? Icon(Icons.person_rounded, color: skin.accent, size: 24)
@@ -695,7 +695,11 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                 color: skin.bg2,
                 child: t.thumbnail.isNotEmpty
                     ? Image.network(
-                        sanitizeMusicThumbnailUrl(t.thumbnail),
+                        sanitizeMusicThumbnailUrl(t.thumbnail, maxSize: 96),
+                        width: 44,
+                        height: 44,
+                        cacheWidth: 96,
+                        cacheHeight: 96,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => Icon(
                           Icons.music_note_rounded,

@@ -4,8 +4,11 @@ class YoutubeVideo {
     required this.title,
     this.size = '',
     this.uploader = '',
+    this.channelId = '',
     this.thumbnail = '',
     this.duration = 0,
+    this.views = '',
+    this.published = '',
     this.live = false,
   });
 
@@ -14,8 +17,11 @@ class YoutubeVideo {
         title: json['title']?.toString() ?? 'Untitled Video',
         size: json['size']?.toString() ?? '',
         uploader: json['uploader']?.toString() ?? '',
+        channelId: json['channel_id']?.toString() ?? '',
         thumbnail: json['thumbnail']?.toString() ?? '',
         duration: (json['duration'] as num?)?.toInt() ?? 0,
+        views: json['views']?.toString() ?? '',
+        published: json['published']?.toString() ?? '',
         live: json['live'] == true,
       );
 
@@ -23,9 +29,66 @@ class YoutubeVideo {
   final String title;
   final String size;
   final String uploader;
+  final String channelId;
   final String thumbnail;
   final int duration;
+  final String views;
+  final String published;
   final bool live;
+}
+
+class YoutubeChannel {
+  const YoutubeChannel({
+    required this.channelId,
+    required this.title,
+    this.thumbnail = '',
+    this.subscribers = '',
+  });
+
+  factory YoutubeChannel.fromJson(Map<String, dynamic> json) => YoutubeChannel(
+        channelId: json['channel_id']?.toString() ?? '',
+        title: json['title']?.toString() ?? '',
+        thumbnail: json['thumbnail']?.toString() ?? '',
+        subscribers: json['subscribers']?.toString() ?? '',
+      );
+
+  final String channelId;
+  final String title;
+  final String thumbnail;
+  final String subscribers;
+}
+
+class YoutubeAccountStatus {
+  const YoutubeAccountStatus({
+    this.connected = false,
+    this.authValid = false,
+    this.accountLabel = '',
+  });
+
+  factory YoutubeAccountStatus.fromJson(Map<String, dynamic> json) =>
+      YoutubeAccountStatus(
+        connected: json['connected'] == true,
+        authValid: json['auth_valid'] == true,
+        accountLabel: json['account_label']?.toString() ?? '',
+      );
+
+  final bool connected;
+  final bool authValid;
+  final String accountLabel;
+}
+
+class YoutubeFeedResult {
+  const YoutubeFeedResult({
+    this.items = const [],
+    this.authenticated = false,
+    this.authRequired = false,
+    this.error,
+  });
+
+  final List<YoutubeVideo> items;
+  final bool authenticated;
+  final bool authRequired;
+  final String? error;
 }
 
 class YoutubeStreamMeta {
@@ -35,6 +98,7 @@ class YoutubeStreamMeta {
     this.title = '',
     this.hls = '',
     this.mp4 = '',
+    this.streamUrl = '',
   });
 
   factory YoutubeStreamMeta.fromJson(Map<String, dynamic> json) => YoutubeStreamMeta(
@@ -43,6 +107,7 @@ class YoutubeStreamMeta {
         live: json['live'] == true,
         hls: json['hls']?.toString() ?? '',
         mp4: json['mp4']?.toString() ?? '',
+        streamUrl: json['stream_url']?.toString() ?? '',
       );
 
   final String id;
@@ -50,6 +115,7 @@ class YoutubeStreamMeta {
   final bool live;
   final String hls;
   final String mp4;
+  final String streamUrl;
 }
 
 class YoutubeSession {

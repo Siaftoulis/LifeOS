@@ -150,6 +150,16 @@ func TestSignedStreamURLVerification(t *testing.T) {
 	if verifyStreamSignature("H9NJenpBV2I", pastExp, pastSig, time.Now()) {
 		t.Fatalf("expired signature must fail")
 	}
+
+	// Signed YouTube video stream URL must verify for exact ID only.
+	ytSigned := SignStreamURL("/api/v1/youtube/stream?id=H9NJenpBV2I", "H9NJenpBV2I", time.Hour)
+	if !VerifySignedStreamRequest(httptest.NewRequest(http.MethodGet, ytSigned, nil)) {
+		t.Fatalf("expected signed YouTube stream URL to verify: %q", ytSigned)
+	}
+	ytTampered := strings.Replace(ytSigned, "id=H9NJenpBV2I", "id=otherVideo1", 1)
+	if VerifySignedStreamRequest(httptest.NewRequest(http.MethodGet, ytTampered, nil)) {
+		t.Fatalf("tampered YouTube stream ID must fail signature check")
+	}
 }
 
 func TestMusicHandlersRejectInvalidIDAndNoOpenRedirectOrWildcardCORS(t *testing.T) {

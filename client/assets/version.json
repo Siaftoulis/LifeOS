@@ -1,7 +1,7 @@
 {
-    "version": "2.2.7",
-    "build_number": 103,
-    "channel": "stable",
+    "version": "2.2.8-b",
+    "build_number": 104,
+    "channel": "beta",
     "api_version": 1,
     "components": {
         "client_drift_schema": 4,

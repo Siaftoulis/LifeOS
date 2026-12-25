@@ -67,7 +67,11 @@ class DownloadQualitySheet extends StatelessWidget {
                     color: skin.bg2,
                     child: track.thumbnail.isNotEmpty
                         ? Image.network(
-                            sanitizeMusicThumbnailUrl(track.thumbnail),
+                            sanitizeMusicThumbnailUrl(track.thumbnail, maxSize: 120),
+                            width: 50,
+                            height: 50,
+                            cacheWidth: 120,
+                            cacheHeight: 120,
                             fit: BoxFit.cover,
                             errorBuilder: (_, __, ___) => Icon(
                               Icons.music_note_rounded,

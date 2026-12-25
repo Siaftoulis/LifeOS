@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../../../../theme/everforest_colors.dart';
+import '../../../../theme/app_skin_manager.dart';
+import '../../../../theme/life_tokens.dart';
 
 /// Live watch-session chip: counts down to the next 30-min points block
 /// (-10 PTS each). Shown while a YouTube session is active.
@@ -15,7 +16,8 @@ class ActiveSessionTimerOverlay extends StatefulWidget {
   });
 
   @override
-  State<ActiveSessionTimerOverlay> createState() => _ActiveSessionTimerOverlayState();
+  State<ActiveSessionTimerOverlay> createState() =>
+      _ActiveSessionTimerOverlayState();
 }
 
 class _ActiveSessionTimerOverlayState extends State<ActiveSessionTimerOverlay> {
@@ -28,6 +30,7 @@ class _ActiveSessionTimerOverlayState extends State<ActiveSessionTimerOverlay> {
     super.initState();
     _remaining = _nextBlockIn();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
       setState(() => _remaining = _nextBlockIn());
     });
   }
@@ -52,26 +55,43 @@ class _ActiveSessionTimerOverlayState extends State<ActiveSessionTimerOverlay> {
 
   @override
   Widget build(BuildContext context) {
+    final skin = context.skin;
+    final onDanger = LifeTokens.contrastOn(skin.red);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
-        color: EverforestColors.red.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: EverforestColors.red.withValues(alpha: 0.5)),
+        color: skin.red.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: skin.red.withValues(alpha: 0.4)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.timer, color: EverforestColors.red, size: 16),
-          const SizedBox(width: 8),
-          Text('${_fmt(_remaining)} until -${widget.estCost} PTS',
-              style: TextStyle(color: EverforestColors.fg, fontWeight: FontWeight.bold)),
+          Icon(Icons.timer_rounded, color: skin.red, size: 15),
+          const SizedBox(width: 6),
+          Text(
+            '${_fmt(_remaining)} until -${widget.estCost} PTS',
+            style: TextStyle(
+              color: skin.fg,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
           const SizedBox(width: 8),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(color: EverforestColors.red, borderRadius: BorderRadius.circular(4)),
-            child: Text('-10 PTS',
-                style: TextStyle(color: EverforestColors.bg0, fontSize: 10, fontWeight: FontWeight.bold)),
+            decoration: BoxDecoration(
+              color: skin.red,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              '-${widget.estCost} PTS',
+              style: TextStyle(
+                color: onDanger,
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
           ),
         ],
       ),

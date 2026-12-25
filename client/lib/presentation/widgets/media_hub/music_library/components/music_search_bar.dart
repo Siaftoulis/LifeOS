@@ -187,7 +187,8 @@ class MusicSearchResults extends StatelessWidget {
   final void Function(MusicTrack track)? onAddToPlaylist;
 
   Widget _thumbnail(String url, double size, AppSkin skin) {
-    final secureUrl = sanitizeMusicThumbnailUrl(url);
+    final targetPx = (size * 2).round().clamp(48, 256);
+    final secureUrl = sanitizeMusicThumbnailUrl(url, maxSize: targetPx);
     if (secureUrl.isEmpty) {
       return Container(
         width: size,
@@ -205,6 +206,8 @@ class MusicSearchResults extends StatelessWidget {
       child: Image.network(secureUrl,
           width: size,
           height: size,
+          cacheWidth: targetPx,
+          cacheHeight: targetPx,
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => Container(
                 width: size,

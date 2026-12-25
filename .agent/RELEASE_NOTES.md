@@ -1,3 +1,20 @@
+## LifeOS v2.2.8-b (Build #104)
+
+### Hybrid Smart Automix & Audio Playback
+* **Hybrid Server/Client Smart Automix**: Added pure-Go DSP analyzer (`track_audio_features`, `ffmpeg` 8 kHz mono PCM pipe with graceful degrade when absent) computing 50ms RMS envelope, silence lead/tail trim, 500ms-smoothed outro energy cliff, BPM/confidence/beat phase, and loudness. Added pure-Dart `AutomixPlanner` with <= 8% BPM compatibility gate (including 2:1 half/double-time), `introCueMs` and `beatPhaseMs` snapping, and loudness gain matching (`incomingGainFactor`).
+* **Per-Deck Android Bass-Swap & Dual-Deck Stability**: Wired per-deck `AndroidEqualizer` bass-swap offsets on Android alongside Desktop `mpv` lavfi filters in the 0.45-0.55 crossover window, added pitch-preserving `setSpeed()` tempo ramp with guaranteed `1.0x` reset, `Timer.periodic` re-entrancy guard, stall guard recovery, and a live `AutomixPlan` badge pill while crossfading.
+* **Data Saver, Metadata Accuracy & Stream Stability**: Added Data Saver mode (`itag 250/249/139`, `maxSize` thumbnail scaling across 6 remaining raw `Image.network` sites, `lookaheadWindow = 1`, `precacheTrack` no-op guard), fixed `_warmStreamForPlayback(forceFetchUrl: true)` signed proxy fallback, fixed metadata race/cover-overwrite issues while preserving `maxresdefault` covers, added compilation filtering and `metadata_only=1` fast path, added backend JSON error extraction in `ApiClient`, and stopped auto-skip on user-tapped tracks.
+
+### Unified Google Account (YouTube & YouTube Music)
+* **Single Encrypted Session Store**: Shared AES-256-GCM encrypted Google session cookies and `SAPISIDHASH` signer across both YouTube Music and YouTube (`GetGoogleAccountSession`, `BuildSAPISIDHash`, `MarkGoogleAccountExpired`) via a unified `GoogleAccountSheet` accessible from LifeOS Settings, Music Settings, and the YouTube tab.
+* **Bidirectional YouTube Music Sync**: Added pull sync (Liked Songs, Playlists with `ytm_set_video_id`, Listening History deduplicated by shelf section header, Subscribed Artists), safe unlike/playlist-track reconciliation, config-driven `ytm_local_user`, push outbox (Like/Unlike, Playlist Create/Rename/Add/Remove/Delete with `playlist_create` retry guard, History push via `videostatsPlaybackUrl`), reconnect outbox reset, `GET /api/v1/music/ytm/artists`, and streaming 64 MB Google Takeout `watch-history.json` import.
+* **YouTube Feeds, Signed Stream Proxy & Fallbacks**: Added `GET /api/v1/youtube/{account-status,feed,subscriptions}`, InnerTube `WEB` search fallback, ID-scoped signed `/api/v1/youtube/stream` URLs (fixing 401 playback errors), HTTP `Range` (`206`) reverse-proxy with 1x retry on `403`/`410`, 20m stream cache, timeout-bounded (15s) `yt-dlp` VOD MP4 and live HLS fallbacks, and redirect/ID/path security hardening.
+
+### Media Hub & Settings UI Enhancements
+* **Full `AppSkin` Migration & Compact Headers**: Removed all remaining hardcoded `EverforestColors` and dark hex surfaces across `SettingsView`, `YoutubeClientDashboard`, `YoutubePlayerScreen`, `ActiveSessionTimerOverlay`, `MovieLibraryDashboard`, and `GalleryView`, applying `context.skin` and `LifeTokens`. Replaced redundant header bars with compact single-row controls, added YouTube feed tabs (`Home`, `Subscriptions`, `History`, `Watch Later`, `Liked`, `Downloads`), upgraded `YoutubePlayerScreen` with scrubbing/seek/retry controls, added `CHILD` lock handling on the Settings Google Account card, and replaced dead Gallery `search`/`more_vert` buttons with Refresh.
+
+---
+
 ## LifeOS v2.2.7 (Build #103)
 
 ### Design System & WCAG 2.2 AA Accessibility

@@ -56,6 +56,8 @@ class AudioDspService {
   };
 
   final List<AndroidEqualizer> _androidEqualizers = [];
+  final Map<String, AndroidEqualizer> _deckEqMap = {};
+  final Map<AndroidEqualizer, ({double lowCutDb, double midDipDb})> _deckBassOffsets = {};
   final Map<AndroidEqualizer, AndroidEqualizerParameters> _cachedParams = {};
   final Map<AndroidEqualizer, bool> _lastAppliedEnabled = {};
   final Map<AndroidEqualizer, List<double>> _lastAppliedGains = {};
@@ -117,11 +119,14 @@ class AudioDspService {
 
   /// Builds the just_audio [AudioPipeline] for the platform. MUST be called
   /// once before the [AudioPlayer] is constructed so EQ effects attach.
-  AudioPipeline buildAudioPipeline() {
+  AudioPipeline buildAudioPipeline({String? deckKey}) {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android && _hardwareEqSupported) {
       try {
         final eq = AndroidEqualizer();
         _androidEqualizers.add(eq);
+        if (deckKey != null && deckKey.isNotEmpty) {
+          _deckEqMap[deckKey] = eq;
+        }
         // Eagerly resolve parameters on session creation and apply user's saved EQ gains instantly
         eq.parameters.then((params) {
           _cachedParams[eq] = params;
@@ -400,6 +405,28 @@ class AudioDspService {
     }
   }
 
+  /// Applies a transient per-deck bass-swap EQ offset on Android (`AndroidEqualizer`)
+  /// during Hybrid Automix without altering saved user EQ settings.
+  void setDeckBassSwapOffset(
+    String? deckKey, {
+    required double lowCutDb,
+    double midDipDb = 0.0,
+  }) {
+    if (kIsWeb || deckKey == null || deckKey.isEmpty) return;
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    final eq = _deckEqMap[deckKey];
+    if (eq == null) return;
+    if (lowCutDb.abs() < 0.05 && midDipDb.abs() < 0.05) {
+      _deckBassOffsets.remove(eq);
+    } else {
+      _deckBassOffsets[eq] = (
+        lowCutDb: lowCutDb.clamp(-14.0, 0.0),
+        midDipDb: midDipDb.clamp(-6.0, 0.0),
+      );
+    }
+    unawaited(_applyAndroidEq());
+  }
+
   /// Removes all transient DJ transition filters so every deck returns to pure user EQ.
   void clearTransitionFilters() {
     if (kIsWeb) return;
@@ -407,6 +434,10 @@ class AudioDspService {
         defaultTargetPlatform == TargetPlatform.linux ||
         defaultTargetPlatform == TargetPlatform.macOS) {
       NativeAudioDspEngine.clearAllTransitionFilters();
+    } else if (defaultTargetPlatform == TargetPlatform.android &&
+        _deckBassOffsets.isNotEmpty) {
+      _deckBassOffsets.clear();
+      unawaited(_applyAndroidEq(force: true));
     }
   }
 
@@ -522,13 +553,27 @@ class AudioDspService {
     bool force = false,
   }) async {
     try {
-      if (force || _lastAppliedEnabled[eq] != _enabled) {
-        await eq.setEnabled(_enabled);
-        _lastAppliedEnabled[eq] = _enabled;
-      }
-      if (!_enabled) return;
+      final offset = _deckBassOffsets[eq];
+      final hasTransient = offset != null &&
+          (offset.lowCutDb.abs() >= 0.05 || offset.midDipDb.abs() >= 0.05);
+      final targetEnabled = _enabled || hasTransient;
 
-      final gains = _mappedAndroidGains();
+      if (force || _lastAppliedEnabled[eq] != targetEnabled) {
+        await eq.setEnabled(targetEnabled);
+        _lastAppliedEnabled[eq] = targetEnabled;
+      }
+      if (!targetEnabled) return;
+
+      final baseGains = _enabled
+          ? _mappedAndroidGains()
+          : List<double>.filled(5, 0.0);
+      final gains = List<double>.from(baseGains);
+      if (hasTransient) {
+        if (gains.isNotEmpty) gains[0] += offset.lowCutDb; // 60 Hz sub-bass
+        if (gains.length > 1) gains[1] += offset.lowCutDb * 0.7; // 230 Hz punch
+        if (gains.length > 2) gains[2] += offset.midDipDb; // 910 Hz crossover dip
+      }
+
       final minDb = params.minDecibels;
       final maxDb = params.maxDecibels;
       final prevGains = _lastAppliedGains[eq];

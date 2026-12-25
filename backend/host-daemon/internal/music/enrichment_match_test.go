@@ -84,3 +84,39 @@ func TestCleanArtistToken(t *testing.T) {
 		}
 	}
 }
+
+func TestIsCompilationAlbum(t *testing.T) {
+	cases := map[string]bool{
+		"":                         false,
+		"Logia Tis Nihtas":         false,
+		"Tosa Hiliometra [Best Of]": true,
+		"Greatest Hits Vol. 1":     true,
+		"The Essential Collection": true,
+		"Golden Anthology":         true,
+		"Summer Compilation":       true,
+	}
+	for in, want := range cases {
+		if got := isCompilationAlbum(in); got != want {
+			t.Fatalf("isCompilationAlbum(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestCandidateAlbumMatches(t *testing.T) {
+	cases := []struct {
+		wantAlbum string
+		gotAlbum  string
+		want      bool
+	}{
+		{wantAlbum: "", gotAlbum: "Anything", want: true},
+		{wantAlbum: "Logia Tis Nihtas", gotAlbum: "", want: false},
+		{wantAlbum: "Logia Tis Nihtas", gotAlbum: "Logia Tis Nihtas", want: true},
+		{wantAlbum: "Logia Tis Nihtas", gotAlbum: "Logia Tis Nihtas (Deluxe)", want: true},
+		{wantAlbum: "Logia Tis Nihtas", gotAlbum: "Tosa Hiliometra [Best Of]", want: false},
+	}
+	for _, tc := range cases {
+		if got := candidateAlbumMatches(tc.wantAlbum, tc.gotAlbum); got != tc.want {
+			t.Fatalf("candidateAlbumMatches(%q, %q) = %v, want %v", tc.wantAlbum, tc.gotAlbum, got, tc.want)
+		}
+	}
+}

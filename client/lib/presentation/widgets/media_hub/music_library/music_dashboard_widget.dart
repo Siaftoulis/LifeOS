@@ -335,11 +335,13 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     if (tracks.isEmpty || _hasPrecachedMixesOnLaunch) return;
     _hasPrecachedMixesOnLaunch = true;
 
-    // Immediately pre-cache top items from instant smart playlists
-    final quick = tracks.where((t) => t.duration > 0 && t.duration <= 210).take(1);
-    final recent = tracks.where((t) => t.duration > 0 && t.duration <= 600).toList().reversed.take(1);
-    for (final t in [...quick, ...recent]) {
-      PlaybackController.instance.precacheTrack(t.id);
+    if (!PlaybackController.instance.dataSaver) {
+      // Immediately pre-cache top items from instant smart playlists
+      final quick = tracks.where((t) => t.duration > 0 && t.duration <= 210).take(1);
+      final recent = tracks.where((t) => t.duration > 0 && t.duration <= 600).toList().reversed.take(1);
+      for (final t in [...quick, ...recent]) {
+        PlaybackController.instance.precacheTrack(t.id);
+      }
     }
 
     // Eagerly fetch remote recommendations and daily mix from host daemon
@@ -351,8 +353,10 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       final recs = await MusicRepository.instance.getRecommendations(limit: 12);
       if (mounted && recs.isNotEmpty) {
         setState(() => _recommendedTracks = recs);
-        for (final t in recs.where((t) => t.duration > 0 && t.duration <= 600).take(1)) {
-          PlaybackController.instance.precacheTrack(t.id);
+        if (!PlaybackController.instance.dataSaver) {
+          for (final t in recs.where((t) => t.duration > 0 && t.duration <= 600).take(1)) {
+            PlaybackController.instance.precacheTrack(t.id);
+          }
         }
       }
     } catch (e) {

@@ -460,41 +460,51 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     if (_feedbackText == null) return const SizedBox.shrink();
     return Positioned.fill(
       child: Center(
-        child: IgnorePointer(
-          child: AnimatedOpacity(
-            opacity: _feedbackText != null ? 1.0 : 0.0,
-            duration: const Duration(milliseconds: 150),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.85),
-                borderRadius: BorderRadius.circular(28),
-                border: Border.all(color: Colors.white24, width: 1),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Colors.black54,
-                    blurRadius: 16,
-                    offset: Offset(0, 6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              opacity: _feedbackText != null ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 150),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.88),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: Colors.white24, width: 1),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Colors.black54,
+                        blurRadius: 16,
+                        offset: Offset(0, 6),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_feedbackIcon != null) ...[
-                    Icon(_feedbackIcon, color: skin.accent, size: 24),
-                    const SizedBox(width: 10),
-                  ],
-                  Text(
-                    _feedbackText!,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.5,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_feedbackIcon != null) ...[
+                        Icon(_feedbackIcon, color: skin.accent, size: 22),
+                        const SizedBox(width: 10),
+                      ],
+                      Flexible(
+                        child: Text(
+                          _feedbackText!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.2,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -1321,9 +1331,11 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                             color: skin.bg0,
                             child: thumbUrl.isNotEmpty
                                 ? Image.network(
-                                    thumbUrl,
+                                    sanitizeMusicThumbnailUrl(thumbUrl, maxSize: 96),
                                     width: 38,
                                     height: 38,
+                                    cacheWidth: 96,
+                                    cacheHeight: 96,
                                     fit: BoxFit.cover,
                                     errorBuilder: (_, __, ___) => Icon(
                                       Icons.music_note_rounded,
@@ -1523,6 +1535,26 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                           letterSpacing: 0.7,
                         ),
                       ),
+                      if (PlaybackController.instance.isCrossfading &&
+                          PlaybackController.instance.activeAutomixPlan != null) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: skin.accent.withValues(alpha: 0.25),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            PlaybackController.instance.activeAutomixPlan!.label,
+                            style: TextStyle(
+                              color: skin.accent,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.2,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -1672,39 +1704,6 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                 ),
                 child: _buildCenterCardContent(cardSize, skin),
               ),
-
-              // HUD Feedback
-              if (_feedbackText != null)
-                Positioned(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.85),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: skin.accent.withValues(alpha: 0.5)),
-                      boxShadow: const [
-                        BoxShadow(color: Colors.black54, blurRadius: 15),
-                      ],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_feedbackIcon != null) ...[
-                          Icon(_feedbackIcon, color: skin.accent, size: 20),
-                          const SizedBox(width: 8),
-                        ],
-                        Text(
-                          _feedbackText!,
-                          style: TextStyle(
-                            color: skin.fg,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 14,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
             ],
           ),
         );

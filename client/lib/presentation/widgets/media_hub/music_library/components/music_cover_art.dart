@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
+import '../../../../../core/music_playback/playback_controller.dart';
 import '../../../../../core/services/local_audio_metadata_service.dart';
 import '../../../../../theme/app_skin_manager.dart';
 import '../music_formatters.dart';
@@ -59,7 +60,9 @@ class MusicCoverArt extends StatelessWidget {
     final effectiveTrackId = (trackId ?? '').trim();
     final effectiveFilePath = (filePath ?? '').trim();
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
-    final targetDecodePx = (decodeSize ?? (size * dpr).round()).clamp(16, 512);
+    final dataSaver = PlaybackController.instance.dataSaver;
+    final maxDecode = dataSaver ? 360 : (size > 120 ? 720 : 256);
+    final targetDecodePx = (decodeSize ?? (size * dpr).round()).clamp(16, maxDecode);
 
     final imageWidget = _buildImage(
       rawUrl,
@@ -156,18 +159,24 @@ class MusicCoverArt extends StatelessWidget {
 
     // 3. HTTP / HTTPS Network URL
     if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) {
-      final sanitized = sanitizeMusicThumbnailUrl(pathOrUrl);
-      return Image.network(
+      final sanitized = sanitizeMusicThumbnailUrl(pathOrUrl, maxSize: decodePx);
+      final img = Image.network(
         sanitized,
+        key: ValueKey('cov_${trackId}_$sanitized'),
         width: size,
         height: size,
         cacheWidth: decodePx,
         cacheHeight: decodePx,
         fit: fit,
         filterQuality: FilterQuality.medium,
-        gaplessPlayback: true,
+        gaplessPlayback: false,
         errorBuilder: (_, __, ___) => _buildFallback(skin),
       );
+      if (isLetterboxedYouTubeThumb(sanitized)) {
+        final scaled = Transform.scale(scale: 1.35, child: img);
+        return borderRadius <= 0 ? ClipRect(child: scaled) : scaled;
+      }
+      return img;
     }
 
     // 4. Local File System handling (Image file vs Embedded Audio metadata)

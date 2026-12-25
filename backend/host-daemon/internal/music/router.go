@@ -65,6 +65,19 @@ func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/music/maintenance/repair-metadata", HandleRepairMetadata)
 	mux.HandleFunc("POST /api/v1/music/maintenance/repair-metadata", HandleRepairMetadata)
 
+	// Hybrid Automix DSP Audio Analysis
+	mux.HandleFunc("GET /api/v1/music/analysis/{id}", HandleGetTrackAnalysis)
+	mux.HandleFunc("POST /api/v1/music/analysis/batch", HandleBatchTrackAnalysis)
+
+	// YouTube Music Bidirectional Account Sync
+	mux.HandleFunc("GET /api/v1/music/ytm/status", HandleYtmStatus)
+	mux.HandleFunc("GET /api/v1/music/ytm/artists", HandleYtmArtists)
+	mux.HandleFunc("POST /api/v1/music/ytm/connect", HandleYtmConnect)
+	mux.HandleFunc("POST /api/v1/music/ytm/disconnect", HandleYtmDisconnect)
+	mux.HandleFunc("POST /api/v1/music/ytm/sync", HandleYtmSyncNow)
+	mux.HandleFunc("POST /api/v1/music/ytm/settings", HandleYtmSaveSettings)
+	mux.HandleFunc("POST /api/v1/music/ytm/import-takeout", HandleYtmImportTakeout)
+
 	// Lossless & Engine Settings
 	mux.HandleFunc("GET /api/v1/music/config", HandleGetConfig)
 	mux.HandleFunc("POST /api/v1/music/config", HandleSaveConfig)
@@ -72,6 +85,7 @@ func RegisterRoutes(mux *http.ServeMux) {
 
 	StartQueueWorker()
 	StartMetadataRepairWorker()
+	StartYtmSyncWorker()
 }
 
 type Track struct {
@@ -93,10 +107,14 @@ func HandleGetTracks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	query := "SELECT id, title, artist, album, file_path, duration, COALESCE(NULLIF(thumbnail, ''), thumbnail_url, '') FROM music_tracks"
+	includeRemote := r.URL.Query().Get("include_remote") == "1"
+	query := "SELECT id, title, artist, album, file_path, duration, COALESCE(NULLIF(thumbnail, ''), thumbnail_url, '') FROM music_tracks WHERE 1=1"
 	var args []any
+	if !includeRemote {
+		query += " AND file_path != ''"
+	}
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
-		query += " WHERE title LIKE ? OR artist LIKE ? OR album LIKE ?"
+		query += " AND (title LIKE ? OR artist LIKE ? OR album LIKE ?)"
 		args = append(args, "%"+q+"%", "%"+q+"%", "%"+q+"%")
 	}
 	query += " ORDER BY artist, title"
@@ -218,8 +236,9 @@ func HandleDeleteTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Keep playlist memberships and cached track counts accurate when a track is deleted
+	// Keep playlist memberships, cached track counts, and DSP analysis clean on delete
 	_, _ = DB.Exec("DELETE FROM playlist_tracks WHERE track_id = ?", id)
+	_, _ = DB.Exec("DELETE FROM track_audio_features WHERE track_id = ?", id)
 	_, _ = DB.Exec(`UPDATE playlists SET
 		track_count = (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = playlists.id),
 		total_duration = (SELECT COALESCE(SUM(COALESCE(mt.duration, 0)), 0) FROM playlist_tracks pt LEFT JOIN music_tracks mt ON mt.id = pt.track_id WHERE pt.playlist_id = playlists.id)

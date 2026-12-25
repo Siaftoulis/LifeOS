@@ -182,6 +182,7 @@ func (t *streamTee) commit(expected int64) {
 	releaseStreamTeeSlot(t.videoID)
 	log.Printf("music cache tee %s: stored on disk (%d bytes)", t.videoID, t.written)
 	evictStreamCache(cacheFillMaxBytes())
+	EnqueueTrackAnalysis(t.videoID, t.finalPath)
 }
 
 // abort throws the partial copy away.

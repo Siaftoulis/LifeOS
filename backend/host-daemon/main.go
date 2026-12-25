@@ -175,6 +175,12 @@ func main() {
 	infinity.RegisterRoutes(mux)
 	vm.RegisterRoutes(mux)
 	youtube.RegisterRoutes(mux)
+	youtube.SetGoogleAuthProvider(&youtube.GoogleAuthProvider{
+		GetSession:  music.GetGoogleAccountSession,
+		SignOrigin:  music.BuildSAPISIDHash,
+		MarkExpired: music.MarkGoogleAccountExpired,
+		SignStream:  music.SignStreamURL,
+	})
 	devsim.RegisterRoutes(mux)
 	illness.RegisterRoutes(mux)
 	player.RegisterRoutes(mux)

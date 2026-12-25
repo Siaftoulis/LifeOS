@@ -101,6 +101,9 @@ func HandleCreatePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if !req.IsSmart {
+		EnqueueYtmPlaylistCreatePush(id, req.Name, req.Description)
+	}
 	json.NewEncoder(w).Encode(map[string]any{"id": id, "status": "created", "user_id": req.UserID})
 }
 
@@ -179,6 +182,9 @@ func HandleUpdatePlaylist(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if strings.TrimSpace(req.Name) != "" || strings.TrimSpace(req.Description) != "" {
+		EnqueueYtmPlaylistRenamePush(id, strings.TrimSpace(req.Name), strings.TrimSpace(req.Description))
+	}
 	json.NewEncoder(w).Encode(map[string]any{"status": "updated", "id": id})
 }
 
@@ -196,11 +202,18 @@ func HandleDeletePlaylist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var ytmID string
+	_ = DB.QueryRow("SELECT ytm_id FROM ytm_sync_map WHERE entity_type = 'playlist' AND local_id = ?", id).Scan(&ytmID)
+
 	_, err := DB.Exec("DELETE FROM playlists WHERE id = ?", id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if ytmID != "" {
+		EnqueueYtmPlaylistDeletePush(id, ytmID)
+	}
+	_, _ = DB.Exec("DELETE FROM ytm_sync_map WHERE entity_type = 'playlist' AND local_id = ?", id)
 	json.NewEncoder(w).Encode(map[string]any{"status": "deleted", "id": id})
 }
 
@@ -353,6 +366,7 @@ func HandleAddPlaylistTrack(w http.ResponseWriter, r *http.Request) {
 		total_duration = (SELECT COALESCE(SUM(COALESCE(mt.duration, 0)), 0) FROM playlist_tracks pt LEFT JOIN music_tracks mt ON mt.id = pt.track_id WHERE pt.playlist_id = ?),
 		updated_at = ? WHERE id = ?`, id, id, now, id)
 
+	EnqueueYtmPlaylistTrackPush(id, req.TrackID, true, "")
 	json.NewEncoder(w).Encode(map[string]any{"status": "added", "playlist_id": id, "track_id": req.TrackID})
 }
 
@@ -371,6 +385,9 @@ func HandleRemovePlaylistTrack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var setVideoID string
+	_ = DB.QueryRow("SELECT COALESCE(ytm_set_video_id, '') FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?", id, trackID).Scan(&setVideoID)
+
 	_, err := DB.Exec("DELETE FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?", id, trackID)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -383,6 +400,7 @@ func HandleRemovePlaylistTrack(w http.ResponseWriter, r *http.Request) {
 		total_duration = (SELECT COALESCE(SUM(mt.duration), 0) FROM playlist_tracks pt JOIN music_tracks mt ON mt.id = pt.track_id WHERE pt.playlist_id = ?),
 		updated_at = ? WHERE id = ?`, id, id, now, id)
 
+	EnqueueYtmPlaylistTrackPush(id, trackID, false, setVideoID)
 	json.NewEncoder(w).Encode(map[string]any{"status": "removed", "playlist_id": id, "track_id": trackID})
 }
 

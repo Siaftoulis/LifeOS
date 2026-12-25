@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../../../core/domain_repositories.dart';
 import '../../../../../theme/app_skin_manager.dart';
+import '../music_formatters.dart';
 
 class DownloadQueueSheet extends StatefulWidget {
   const DownloadQueueSheet({super.key});
@@ -259,9 +260,11 @@ class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
                                 ClipRRect(
                                   borderRadius: BorderRadius.circular(8),
                                   child: Image.network(
-                                    thumb,
+                                    sanitizeMusicThumbnailUrl(thumb, maxSize: 96),
                                     width: 38,
                                     height: 38,
+                                    cacheWidth: 96,
+                                    cacheHeight: 96,
                                     fit: BoxFit.cover,
                                     errorBuilder: (_, __, ___) => Container(
                                       width: 38,

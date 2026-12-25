@@ -253,3 +253,79 @@ func TestHandleResolveCacheOnly(t *testing.T) {
 		t.Fatalf("cache_only hit must not invoke resolver, got %d calls", resolveCalls)
 	}
 }
+
+func TestHandleResolveMetadataOnlyAndPreservesHighResCover(t *testing.T) {
+	cleanupDB, _ := setupLocalLibraryTestDB(t)
+	defer cleanupDB()
+
+	origResolve := resolveAudioStreamFn
+	defer func() { resolveAudioStreamFn = origResolve }()
+
+	var resolveCalls int32
+	resolveAudioStreamFn = func(ctx context.Context, videoID string) (StreamCacheItem, error) {
+		atomic.AddInt32(&resolveCalls, 1)
+		return StreamCacheItem{URL: "https://example.invalid/live", ExpiresAt: time.Now().Add(time.Hour)}, nil
+	}
+
+	origCover := "https://lh3.googleusercontent.com/authentic-cover=w544-h544-l90-rj"
+	_, err := DB.Exec(
+		`INSERT INTO music_tracks (id, title, artist, album, year, genre, file_path, thumbnail, thumbnail_url, yt_dlp_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"meta_01", "Logia Song", "Artist A", "Logia Tis Nihtas", 2012, "Laiko", "", origCover, origCover, "ytMeta12345",
+	)
+	if err != nil {
+		t.Fatalf("insert track failed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/music/resolve?metadata_only=1&id=ytMeta12345&title=Logia+Song&artist=Artist+A&album=Logia+Tis+Nihtas", nil)
+	rec := httptest.NewRecorder()
+	HandleResolveStreamURL(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metadata_only expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if atomic.LoadInt32(&resolveCalls) != 0 {
+		t.Fatalf("metadata_only must not invoke audio resolver, got %d calls", resolveCalls)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if body["stream_resolved"] != false {
+		t.Fatalf("metadata_only expected stream_resolved=false, got %+v", body)
+	}
+	if body["cover_art_url"] != origCover {
+		t.Fatalf("expected original high-res cover %q, got %v", origCover, body["cover_art_url"])
+	}
+	if body["album"] != "Logia Tis Nihtas" {
+		t.Fatalf("expected original album to be preserved, got %v", body["album"])
+	}
+
+	var dbCover string
+	if err := DB.QueryRow(`SELECT thumbnail_url FROM music_tracks WHERE id = ?`, "meta_01").Scan(&dbCover); err != nil {
+		t.Fatalf("query db cover failed: %v", err)
+	}
+	if dbCover != origCover {
+		t.Fatalf("SQLite cover was overwritten: got %q, want %q", dbCover, origCover)
+	}
+}
+
+func TestIsLowResCoverURLPreservesMaxResDefault(t *testing.T) {
+	if isLowResCoverURL("https://i.ytimg.com/vi/H9NJenpBV2I/maxresdefault.jpg") {
+		t.Fatalf("expected maxresdefault.jpg to be treated as high-res")
+	}
+	if isLowResCoverURL("https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj") {
+		t.Fatalf("expected googleusercontent artwork to be treated as high-res")
+	}
+	for _, low := range []string{
+		"",
+		"https://i.ytimg.com/vi/H9NJenpBV2I/hqdefault.jpg",
+		"https://i.ytimg.com/vi/H9NJenpBV2I/sddefault.jpg",
+		"https://i.ytimg.com/vi/H9NJenpBV2I/mqdefault.jpg",
+		"https://i.ytimg.com/vi/H9NJenpBV2I/default.jpg",
+	} {
+		if !isLowResCoverURL(low) {
+			t.Fatalf("expected %q to be treated as low-res", low)
+		}
+	}
+}

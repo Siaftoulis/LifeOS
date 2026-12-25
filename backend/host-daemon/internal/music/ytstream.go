@@ -175,6 +175,36 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	title := strings.TrimSpace(r.URL.Query().Get("title"))
+	artist := strings.TrimSpace(r.URL.Query().Get("artist"))
+	albumHint := strings.TrimSpace(r.URL.Query().Get("album"))
+
+	// Metadata-only fast path: enriches tags without resolving an audio stream
+	// on the server (used when the device is already streaming directly via InnerTube).
+	if r.URL.Query().Get("metadata_only") == "1" {
+		enrichedCover, enrichedAlbum, enrichedGenre, enrichedYear := enrichTrackFields(r.Context(), id, title, artist, albumHint, false)
+		resp := map[string]any{
+			"id":              id,
+			"is_cached":       diskCached,
+			"disk_cached":     diskCached,
+			"stream_resolved": false,
+		}
+		if enrichedCover != "" {
+			resp["cover_art_url"] = enrichedCover
+		}
+		if enrichedAlbum != "" {
+			resp["album"] = enrichedAlbum
+		}
+		if enrichedGenre != "" {
+			resp["genre"] = enrichedGenre
+		}
+		if enrichedYear > 0 {
+			resp["year"] = enrichedYear
+		}
+		json.NewEncoder(w).Encode(resp)
+		return
+	}
+
 	stream, err := resolveAudioStreamFn(r.Context(), id)
 	if err != nil {
 		log.Printf("music ytstream resolve %s error: %v", id, err)
@@ -182,46 +212,10 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	title := strings.TrimSpace(r.URL.Query().Get("title"))
-	artist := strings.TrimSpace(r.URL.Query().Get("artist"))
-
-	var enrichedCover, enrichedAlbum, enrichedGenre string
-	var enrichedYear int
-
-	// 1. Check local SQLite DB first
-	if DB != nil {
-		_ = DB.QueryRowContext(r.Context(),
-			"SELECT album, genre, year, COALESCE(NULLIF(thumbnail, ''), thumbnail_url, '') FROM music_tracks WHERE id = ? OR yt_dlp_id = ? LIMIT 1",
-			id, id,
-		).Scan(&enrichedAlbum, &enrichedGenre, &enrichedYear, &enrichedCover)
-	}
-
 	// ?warm=1 only prepares the stream URL (used before playback starts), so
 	// the player does not wait for the Deezer/iTunes lookup.
 	skipEnrich := r.URL.Query().Get("warm") == "1"
-
-	// 2. Query Deezer/iTunes concurrent enrichment if tags are missing or cover is low-res
-	isLowResCover := enrichedCover == "" || strings.Contains(enrichedCover, "ytimg.com") || strings.Contains(enrichedCover, "hqdefault") || strings.Contains(enrichedCover, "mqdefault")
-	if !skipEnrich && (isLowResCover || enrichedGenre == "" || enrichedAlbum == "") && (title != "" || artist != "") {
-		enrichCtx, cancel := context.WithTimeout(r.Context(), 3500*time.Millisecond)
-		meta := EnrichMetadata(enrichCtx, title, artist)
-		cancel()
-		if meta.CoverArtURL != "" {
-			enrichedCover = meta.CoverArtURL
-			if DB != nil {
-				_, _ = DB.ExecContext(r.Context(), "UPDATE music_tracks SET thumbnail = ?, thumbnail_url = ? WHERE id = ? OR yt_dlp_id = ?", enrichedCover, enrichedCover, id, id)
-			}
-		}
-		if meta.Album != "" && enrichedAlbum == "" {
-			enrichedAlbum = meta.Album
-		}
-		if meta.Genre != "" && enrichedGenre == "" {
-			enrichedGenre = meta.Genre
-		}
-		if meta.Year > 0 && enrichedYear == 0 {
-			enrichedYear = meta.Year
-		}
-	}
+	enrichedCover, enrichedAlbum, enrichedGenre, enrichedYear := enrichTrackFields(r.Context(), id, title, artist, albumHint, skipEnrich)
 
 	if !diskCached && r.URL.Query().Get("prefetch") == "1" {
 		StartBackgroundStreamPrefetch(id, stream)
@@ -250,6 +244,58 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json.NewEncoder(w).Encode(resp)
+}
+
+// isLowResCoverURL reports whether a stored cover art URL is missing or a
+// low-res / letterboxed YouTube thumbnail that should be upgraded by enrichment.
+// High-res `maxresdefault` covers are preserved.
+func isLowResCoverURL(u string) bool {
+	lower := strings.ToLower(strings.TrimSpace(u))
+	if lower == "" {
+		return true
+	}
+	if strings.Contains(lower, "maxresdefault") {
+		return false
+	}
+	return strings.Contains(lower, "hqdefault") ||
+		strings.Contains(lower, "sddefault") ||
+		strings.Contains(lower, "mqdefault") ||
+		strings.Contains(lower, "/default.")
+}
+
+func enrichTrackFields(ctx context.Context, id, title, artist, albumHint string, skipEnrich bool) (cover, album, genre string, year int) {
+	if DB != nil {
+		_ = DB.QueryRowContext(ctx,
+			"SELECT album, genre, year, COALESCE(NULLIF(thumbnail, ''), thumbnail_url, '') FROM music_tracks WHERE id = ? OR yt_dlp_id = ? LIMIT 1",
+			id, id,
+		).Scan(&album, &genre, &year, &cover)
+	}
+	effectiveAlbum := album
+	if effectiveAlbum == "" {
+		effectiveAlbum = albumHint
+	}
+	lowRes := isLowResCoverURL(cover)
+	if !skipEnrich && (lowRes || genre == "" || effectiveAlbum == "") && (title != "" || artist != "") {
+		enrichCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+		meta := EnrichMetadataWithHint(enrichCtx, title, artist, effectiveAlbum)
+		cancel()
+		if lowRes && meta.CoverArtURL != "" {
+			cover = meta.CoverArtURL
+			if DB != nil {
+				_, _ = DB.ExecContext(ctx, "UPDATE music_tracks SET thumbnail = ?, thumbnail_url = ? WHERE id = ? OR yt_dlp_id = ?", cover, cover, id, id)
+			}
+		}
+		if meta.Album != "" && effectiveAlbum == "" {
+			album = meta.Album
+		}
+		if meta.Genre != "" && genre == "" {
+			genre = meta.Genre
+		}
+		if meta.Year > 0 && year == 0 {
+			year = meta.Year
+		}
+	}
+	return cover, album, genre, year
 }
 
 // HandleYTStream serves the audio stream. If locally archived/downloaded on disk, serves with 206 Range.

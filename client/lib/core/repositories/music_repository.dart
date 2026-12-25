@@ -1054,4 +1054,227 @@ class MusicRepository extends DaemonRepository {
 
     return const [];
   }
+
+  // --- YouTube Music Bidirectional Account Sync ---
+
+  Future<YtmSyncStatus> getYtmSyncStatus() async {
+    try {
+      final res = await ApiClient.instance.getDaemon('/api/v1/music/ytm/status');
+      if (res is Map) {
+        return YtmSyncStatus.fromJson(Map<String, dynamic>.from(res));
+      }
+    } catch (e) {
+      debugPrint('Get YTM sync status error: $e');
+    }
+    return const YtmSyncStatus();
+  }
+
+  Future<({YtmSyncStatus? status, String? error})> connectYtm({
+    required String cookies,
+    String authUser = '0',
+    bool syncEnabled = true,
+    bool historyPushEnabled = true,
+  }) async {
+    try {
+      final res = await ApiClient.instance.postDaemonSlow(
+        '/api/v1/music/ytm/connect',
+        {
+          'cookies': cookies,
+          'auth_user': authUser,
+          'sync_enabled': syncEnabled,
+          'history_push_enabled': historyPushEnabled,
+        },
+      );
+      if (res is Map) {
+        if (res['error'] != null) {
+          return (status: null, error: res['error'].toString());
+        }
+        return (
+          status: YtmSyncStatus.fromJson(Map<String, dynamic>.from(res)),
+          error: null,
+        );
+      }
+    } catch (e) {
+      return (status: null, error: e.toString());
+    }
+    return (status: null, error: 'Failed to connect YouTube Music account');
+  }
+
+  Future<YtmSyncStatus?> disconnectYtm() async {
+    try {
+      final res = await ApiClient.instance.postDaemon('/api/v1/music/ytm/disconnect', {});
+      if (res is Map) {
+        return YtmSyncStatus.fromJson(Map<String, dynamic>.from(res));
+      }
+    } catch (e) {
+      debugPrint('Disconnect YTM error: $e');
+    }
+    return null;
+  }
+
+  Future<YtmSyncStatus?> updateYtmSyncSettings({
+    bool? syncEnabled,
+    bool? historyPushEnabled,
+  }) async {
+    try {
+      final body = <String, dynamic>{};
+      if (syncEnabled != null) body['sync_enabled'] = syncEnabled;
+      if (historyPushEnabled != null) body['history_push_enabled'] = historyPushEnabled;
+      final res = await ApiClient.instance.postDaemon('/api/v1/music/ytm/settings', body);
+      if (res is Map) {
+        return YtmSyncStatus.fromJson(Map<String, dynamic>.from(res));
+      }
+    } catch (e) {
+      debugPrint('Update YTM sync settings error: $e');
+    }
+    return null;
+  }
+
+  Future<({YtmSyncStatus? status, String? error})> triggerYtmSync() async {
+    try {
+      final res = await ApiClient.instance.postDaemonSlow('/api/v1/music/ytm/sync', {});
+      if (res is Map) {
+        final rawStatus = res['status'];
+        final status = rawStatus is Map
+            ? YtmSyncStatus.fromJson(Map<String, dynamic>.from(rawStatus))
+            : null;
+        if (res['error'] != null) {
+          return (status: status, error: res['error'].toString());
+        }
+        // Refresh client playlists and liked songs immediately after sync.
+        await Future.wait([loadLiked(), loadPlaylists()]);
+        return (status: status, error: null);
+      }
+    } catch (e) {
+      return (status: null, error: e.toString());
+    }
+    return (status: null, error: 'Sync failed');
+  }
+
+  Future<({int imported, int skipped, String? error})> importYtmTakeoutJson(
+    String rawJson,
+  ) async {
+    try {
+      final decoded = jsonDecode(rawJson);
+      final Map<String, dynamic> body = decoded is List
+          ? {'entries': decoded}
+          : (decoded is Map
+              ? Map<String, dynamic>.from(decoded)
+              : {'entries': const []});
+      final res = await ApiClient.instance.postDaemonSlow(
+        '/api/v1/music/ytm/import-takeout',
+        body,
+      );
+      if (res is Map) {
+        if (res['error'] != null) {
+          return (imported: 0, skipped: 0, error: res['error'].toString());
+        }
+        return (
+          imported: (res['imported'] as num?)?.toInt() ?? 0,
+          skipped: (res['skipped'] as num?)?.toInt() ?? 0,
+          error: null,
+        );
+      }
+    } catch (e) {
+      return (imported: 0, skipped: 0, error: e.toString());
+    }
+    return (imported: 0, skipped: 0, error: 'Import failed');
+  }
+
+  Future<List<YtmLibraryArtist>> getYtmArtists() async {
+    try {
+      final res = await ApiClient.instance.getDaemon('/api/v1/music/ytm/artists');
+      if (res is Map && res['artists'] is List) {
+        return (res['artists'] as List)
+            .whereType<Map>()
+            .map((m) => YtmLibraryArtist.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      }
+    } catch (e) {
+      debugPrint('Fetch YTM artists error: $e');
+    }
+    return const [];
+  }
 }
+
+/// Synced YouTube Music library/subscribed artist summary.
+class YtmLibraryArtist {
+  final String artistId;
+  final String name;
+  final String thumbnailUrl;
+  final String subscribers;
+
+  const YtmLibraryArtist({
+    required this.artistId,
+    required this.name,
+    this.thumbnailUrl = '',
+    this.subscribers = '',
+  });
+
+  factory YtmLibraryArtist.fromJson(Map<String, dynamic> json) {
+    return YtmLibraryArtist(
+      artistId: json['artist_id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      thumbnailUrl: json['thumbnail_url']?.toString() ?? '',
+      subscribers: json['subscribers']?.toString() ?? '',
+    );
+  }
+}
+
+/// Masked status of the host-daemon YouTube Music bidirectional sync bridge.
+class YtmSyncStatus {
+  final bool connected;
+  final bool authValid;
+  final String accountLabel;
+  final bool syncEnabled;
+  final bool historyPushEnabled;
+  final bool syncing;
+  final int lastSyncAt;
+  final String lastError;
+  final int likedSynced;
+  final int playlistsSynced;
+  final int historySynced;
+  final int artistsSynced;
+  final int outboxPushed;
+  final int outboxPending;
+
+  const YtmSyncStatus({
+    this.connected = false,
+    this.authValid = false,
+    this.accountLabel = '',
+    this.syncEnabled = false,
+    this.historyPushEnabled = true,
+    this.syncing = false,
+    this.lastSyncAt = 0,
+    this.lastError = '',
+    this.likedSynced = 0,
+    this.playlistsSynced = 0,
+    this.historySynced = 0,
+    this.artistsSynced = 0,
+    this.outboxPushed = 0,
+    this.outboxPending = 0,
+  });
+
+  factory YtmSyncStatus.fromJson(Map<String, dynamic> json) {
+    final stats = json['stats'] is Map
+        ? Map<String, dynamic>.from(json['stats'] as Map)
+        : const <String, dynamic>{};
+    return YtmSyncStatus(
+      connected: json['connected'] == true,
+      authValid: json['auth_valid'] == true,
+      accountLabel: json['account_label']?.toString() ?? '',
+      syncEnabled: json['sync_enabled'] == true,
+      historyPushEnabled: json['history_push_enabled'] != false,
+      syncing: json['syncing'] == true,
+      lastSyncAt: (json['last_sync_at'] as num?)?.toInt() ?? 0,
+      lastError: json['last_error']?.toString() ?? '',
+      likedSynced: (stats['liked_synced'] as num?)?.toInt() ?? 0,
+      playlistsSynced: (stats['playlists_synced'] as num?)?.toInt() ?? 0,
+      historySynced: (stats['history_synced'] as num?)?.toInt() ?? 0,
+      artistsSynced: (stats['artists_synced'] as num?)?.toInt() ?? 0,
+      outboxPushed: (stats['outbox_pushed'] as num?)?.toInt() ?? 0,
+      outboxPending: (stats['outbox_pending'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+

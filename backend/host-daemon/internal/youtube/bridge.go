@@ -2,6 +2,7 @@ package youtube
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,10 +21,34 @@ const bridgeBase = "http://127.0.0.1:18785"
 
 const bridgeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 
+type cachedStreamEntry struct {
+	meta      streamMeta
+	expiresAt time.Time
+}
+
 var (
 	bridgeMu  sync.Mutex
 	bridgeCmd *exec.Cmd
+
+	ytStreamCacheMu sync.RWMutex
+	ytStreamCache   = make(map[string]cachedStreamEntry)
+
+	ytProxyHTTPClient = &http.Client{
+		Timeout: 0, // streaming responses can last for the full video duration
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: 15 * time.Second,
+			MaxIdleConns:          32,
+			IdleConnTimeout:       60 * time.Second,
+		},
+	}
+
+	// Injectable hooks for deterministic unit tests.
+	bridgeStreamsFn  = bridgeStreams
+	ytDlpVodStreamFn = ytDlpResolveStream
+	liveHlsFallbackFn = liveHlsFallback
 )
+
+const ytStreamCacheTTL = 20 * time.Minute
 
 type searchResult struct {
 	ID        string `json:"id"`
@@ -43,6 +68,7 @@ type streamMeta struct {
 	Live      bool   `json:"live"`
 	Hls       string `json:"hls"`
 	Mp4       string `json:"mp4"`
+	StreamURL string `json:"stream_url,omitempty"`
 }
 
 // ensureBridge starts the JVM bridge if it isn't answering /health yet.
@@ -123,7 +149,8 @@ func bridgeCall(method, path string, body *bytes.Buffer, out any) error {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := http.DefaultClient.Do(req)
+	c := &http.Client{Timeout: 15 * time.Second}
+	res, err := c.Do(req)
 	if err != nil {
 		return fmt.Errorf("bridge %s: %v", path, err)
 	}
@@ -134,13 +161,142 @@ func bridgeCall(method, path string, body *bytes.Buffer, out any) error {
 	return json.NewDecoder(res.Body).Decode(out)
 }
 
-// liveHlsFallback resolves the HLS manifest for live streams when the bridge
-// cannot (same yt-dlp pattern as the music module).
-func liveHlsFallback(id string) (string, error) {
-	out, err := exec.Command("yt-dlp", "-f", "hls/live/best", "-g", "--no-playlist",
-		"https://www.youtube.com/watch?v="+id).Output()
+func getCachedVideoStream(id string) (*streamMeta, bool) {
+	ytStreamCacheMu.RLock()
+	e, ok := ytStreamCache[id]
+	ytStreamCacheMu.RUnlock()
+	if !ok || time.Now().After(e.expiresAt) {
+		return nil, false
+	}
+	cp := e.meta
+	return &cp, true
+}
+
+func setCachedVideoStream(id string, meta streamMeta) {
+	ytStreamCacheMu.Lock()
+	defer ytStreamCacheMu.Unlock()
+	if len(ytStreamCache) > 200 {
+		now := time.Now()
+		for k, v := range ytStreamCache {
+			if now.After(v.expiresAt) {
+				delete(ytStreamCache, k)
+			}
+		}
+	}
+	ytStreamCache[id] = cachedStreamEntry{
+		meta:      meta,
+		expiresAt: time.Now().Add(ytStreamCacheTTL),
+	}
+}
+
+func evictCachedVideoStream(id string) {
+	ytStreamCacheMu.Lock()
+	delete(ytStreamCache, id)
+	ytStreamCacheMu.Unlock()
+}
+
+// resolveVideoStream resolves a YouTube video/live stream using an in-memory cache,
+// NewPipe bridge first, then timeout-bounded yt-dlp VOD/HLS fallbacks.
+func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*streamMeta, error) {
+	if !forceRefresh {
+		if cached, ok := getCachedVideoStream(id); ok {
+			return cached, nil
+		}
+	}
+
+	meta, err := bridgeStreamsFn(id)
+	if err == nil && meta != nil && (meta.Mp4 != "" || meta.Hls != "") {
+		if meta.ID == "" {
+			meta.ID = id
+		}
+		setCachedVideoStream(id, *meta)
+		return meta, nil
+	}
+
+	// Fallback 1: yt-dlp progressive MP4 / live stream resolver (15s timeout).
+	if ytMeta, yErr := ytDlpVodStreamFn(ctx, id); yErr == nil && ytMeta != nil && (ytMeta.Mp4 != "" || ytMeta.Hls != "") {
+		setCachedVideoStream(id, *ytMeta)
+		return ytMeta, nil
+	}
+
+	// Fallback 2: yt-dlp HLS manifest specifically for live streams (15s timeout).
+	if hls, herr := liveHlsFallbackFn(ctx, id); herr == nil && hls != "" {
+		liveMeta := streamMeta{ID: id, Live: true, Hls: hls}
+		setCachedVideoStream(id, liveMeta)
+		return &liveMeta, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("no playable stream found for %s", id)
+}
+
+// ytDlpResolveStream resolves a direct progressive MP4 or live HLS URL with a strict 15s timeout.
+func ytDlpResolveStream(ctx context.Context, id string) (*streamMeta, error) {
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(
+		runCtx,
+		"yt-dlp",
+		"--no-playlist",
+		"--no-warnings",
+		"-f", "best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
+		"--print", "%(is_live)s\t%(title)s\t%(url)s",
+		"https://www.youtube.com/watch?v="+id,
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	line := strings.TrimSpace(string(out))
+	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	parts := strings.SplitN(line, "\t", 3)
+	if len(parts) < 3 {
+		return nil, fmt.Errorf("unexpected yt-dlp output")
+	}
+	isLive := strings.EqualFold(strings.TrimSpace(parts[0]), "true")
+	title := strings.TrimSpace(parts[1])
+	streamURL := strings.TrimSpace(parts[2])
+	if !isAllowedVideoRedirectURL(streamURL) {
+		return nil, fmt.Errorf("yt-dlp returned untrusted stream host")
+	}
+	m := &streamMeta{ID: id, Title: title, Live: isLive}
+	if isLive || strings.Contains(strings.ToLower(streamURL), ".m3u8") {
+		m.Live = true
+		m.Hls = streamURL
+	} else {
+		m.Mp4 = streamURL
+	}
+	return m, nil
+}
+
+// liveHlsFallback resolves the HLS manifest for live streams with a strict 15s timeout.
+func liveHlsFallback(ctx context.Context, id string) (string, error) {
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(
+		runCtx,
+		"yt-dlp",
+		"-f", "hls/live/best",
+		"-g",
+		"--no-playlist",
+		"--no-warnings",
+		"https://www.youtube.com/watch?v="+id,
+	).Output()
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	hls := strings.TrimSpace(string(out))
+	if idx := strings.IndexByte(hls, '\n'); idx >= 0 {
+		hls = strings.TrimSpace(hls[:idx])
+	}
+	if !isAllowedVideoRedirectURL(hls) {
+		return "", fmt.Errorf("untrusted hls url")
+	}
+	return hls, nil
 }

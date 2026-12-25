@@ -1,31 +1,68 @@
 
-/// Sanitizes music thumbnail URLs and scales them to studio high definition (1000-1400px).
-String sanitizeMusicThumbnailUrl(String url) {
+/// Sanitizes music thumbnail URLs and scales them appropriately for [maxSize].
+///
+/// When [maxSize] is 0 (default), selects studio high definition (1000–1200px).
+/// For smaller list icons or Data Saver mode, pass the target decode pixel size
+/// to cut image bandwidth dramatically.
+String sanitizeMusicThumbnailUrl(String url, {int maxSize = 0}) {
   var trimmed = url.trim();
   if (trimmed.isEmpty) return '';
   if (trimmed.startsWith('http://')) {
     trimmed = trimmed.replaceFirst('http://', 'https://');
   }
 
-  // 1. iTunes high-definition upscaling (up to 1400x1400)
+  final int itunesSize;
+  final int ytmSize;
+  final int deezerSize;
+  if (maxSize > 0 && maxSize <= 180) {
+    itunesSize = 300;
+    ytmSize = 240;
+    deezerSize = 250;
+  } else if (maxSize > 0 && maxSize <= 420) {
+    itunesSize = 600;
+    ytmSize = 544;
+    deezerSize = 500;
+  } else {
+    itunesSize = 1200;
+    ytmSize = 1200;
+    deezerSize = 1000;
+  }
+
+  // 1. iTunes artwork scaling
   if (trimmed.contains('mzstatic.com')) {
-    trimmed = trimmed.replaceAll(RegExp(r'\d+x\d+bb\.jpg'), '1400x1400bb.jpg');
-    trimmed = trimmed.replaceAll(RegExp(r'\d+x\d+bb\.png'), '1400x1400bb.png');
+    trimmed = trimmed.replaceAll(
+        RegExp(r'\d+x\d+bb\.jpg'), '${itunesSize}x${itunesSize}bb.jpg');
+    trimmed = trimmed.replaceAll(
+        RegExp(r'\d+x\d+bb\.png'), '${itunesSize}x${itunesSize}bb.png');
   }
 
-  // 2. YouTube Music high-definition upscaling (up to 1200x1200)
+  // 2. YouTube Music artwork scaling
   if (trimmed.contains('googleusercontent.com')) {
-    trimmed = trimmed.replaceAll(RegExp(r'=w\d+-h\d+[^?]*'), '=w1200-h1200-l90-rj');
-    trimmed = trimmed.replaceAll(RegExp(r'=s\d+[^?]*'), '=s1200-rj');
+    trimmed = trimmed.replaceAll(
+        RegExp(r'=w\d+-h\d+[^?]*'), '=w$ytmSize-h$ytmSize-l90-rj');
+    trimmed =
+        trimmed.replaceAll(RegExp(r'=s\d+[^?]*'), '=s$ytmSize-rj');
   }
 
-  // 3. Deezer cover art upscaling (up to 1000x1000)
+  // 3. Deezer cover art scaling
   if (trimmed.contains('dzcdn.net')) {
-    trimmed = trimmed.replaceAll(RegExp(r'/\d+x\d+-\d+\.jpg'), '/1000x1000-000000-80-0-0.jpg');
-    trimmed = trimmed.replaceAll(RegExp(r'/\d+x\d+\.jpg'), '/1000x1000.jpg');
+    trimmed = trimmed.replaceAllMapped(
+      RegExp(r'/\d+x\d+((?:-\d+)*\.jpg)'),
+      (m) => '/${deezerSize}x$deezerSize${m[1]}',
+    );
   }
 
   return trimmed;
+}
+
+/// True for 4:3 YouTube video thumbnails (`hqdefault` / `sddefault` / `default`)
+/// that bake horizontal black letterbox bars around 16:9 content.
+bool isLetterboxedYouTubeThumb(String url) {
+  final lower = url.toLowerCase();
+  if (!lower.contains('ytimg.com')) return false;
+  return lower.contains('/hqdefault.') ||
+      lower.contains('/sddefault.') ||
+      lower.contains('/default.');
 }
 
 /// Formats duration in seconds into `m:ss` or `h:mm:ss`.

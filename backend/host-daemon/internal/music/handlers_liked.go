@@ -109,6 +109,7 @@ func HandleToggleLiked(w http.ResponseWriter, r *http.Request) {
 		}
 		art, gen := FindTrackArtistAndGenre(r.Context(), req.TrackID)
 		UpdateUserAffinity(r.Context(), art, gen, 1.0, false, true)
+		EnqueueYtmLikePush(req.TrackID, true)
 		json.NewEncoder(w).Encode(map[string]any{"status": "liked", "track_id": req.TrackID})
 		return
 	}
@@ -124,6 +125,7 @@ func HandleToggleLiked(w http.ResponseWriter, r *http.Request) {
 	}
 	art, gen := FindTrackArtistAndGenre(r.Context(), req.TrackID)
 	UpdateUserAffinity(r.Context(), art, gen, 0.0, false, false)
+	EnqueueYtmLikePush(req.TrackID, false)
 	json.NewEncoder(w).Encode(map[string]any{"status": "unliked", "track_id": req.TrackID})
 }
 
@@ -146,5 +148,6 @@ func HandleRemoveLiked(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	EnqueueYtmLikePush(id, false)
 	json.NewEncoder(w).Encode(map[string]any{"status": "removed", "track_id": id})
 }

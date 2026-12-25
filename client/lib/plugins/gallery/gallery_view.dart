@@ -6,7 +6,8 @@ import '../../core/device_gallery_service.dart';
 import '../../database/preferences_service.dart';
 import '../../presentation/widgets/media_hub/photo_video_gallery/aves_viewer_screen.dart';
 import '../../presentation/widgets/media_hub/photo_video_gallery/gallery_item.dart';
-import '../../theme/everforest_colors.dart';
+import '../../theme/app_skin_manager.dart';
+import '../../theme/life_tokens.dart';
 import '../../core/cloud_gallery_service.dart';
 
 class GalleryView extends StatefulWidget {
@@ -188,8 +189,11 @@ class _GalleryViewState extends State<GalleryView> {
 
   @override
   Widget build(BuildContext context) {
+    final skin = context.skin;
+    final onAccent = LifeTokens.contrastOn(skin.accent);
+
     if (_isLoading) {
-      return Center(child: CircularProgressIndicator(color: EverforestColors.green));
+      return Center(child: CircularProgressIndicator(color: skin.accent));
     }
 
     if (!_hasPermission) {
@@ -197,17 +201,20 @@ class _GalleryViewState extends State<GalleryView> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(Icons.photo_library, size: 64, color: EverforestColors.fg),
+            Icon(Icons.photo_library_rounded, size: 60, color: skin.textMuted),
             const SizedBox(height: 16),
             Text(
               'Permission required to access device photos.',
-              style: TextStyle(color: EverforestColors.fg),
+              style: TextStyle(color: skin.fg),
             ),
             const SizedBox(height: 16),
-            ElevatedButton(
+            FilledButton(
               onPressed: _loadMedia,
-              style: ElevatedButton.styleFrom(backgroundColor: EverforestColors.green),
-              child: Text('Grant Permission', style: TextStyle(color: EverforestColors.bg0)),
+              style: FilledButton.styleFrom(
+                backgroundColor: skin.accent,
+                foregroundColor: onAccent,
+              ),
+              child: const Text('Grant Permission'),
             ),
           ],
         ),
@@ -216,19 +223,21 @@ class _GalleryViewState extends State<GalleryView> {
 
     if (_items.isEmpty && _sourceMode == 'local') {
       return Center(
-        child: Text('No media found on device.', style: TextStyle(color: EverforestColors.fg)),
+        child: Text('No media found on device.', style: TextStyle(color: skin.textMuted)),
       );
     }
 
     final slivers = <Widget>[
       SliverAppBar(
-        backgroundColor: EverforestColors.bg0,
+        primary: false,
+        toolbarHeight: 46,
+        backgroundColor: skin.bg0,
         floating: true,
         pinned: false,
         title: SegmentedButton<String>(
           segments: const [
-            ButtonSegment(value: 'local', label: Text('Local'), icon: Icon(Icons.phone_android, size: 18)),
-            ButtonSegment(value: 'cloud', label: Text('Cloud'), icon: Icon(Icons.cloud_outlined, size: 18)),
+            ButtonSegment(value: 'local', label: Text('Local'), icon: Icon(Icons.phone_android_rounded, size: 16)),
+            ButtonSegment(value: 'cloud', label: Text('Cloud'), icon: Icon(Icons.cloud_outlined, size: 16)),
           ],
           selected: {_sourceMode},
           onSelectionChanged: (Set<String> newSelection) {
@@ -238,33 +247,37 @@ class _GalleryViewState extends State<GalleryView> {
             });
           },
           style: SegmentedButton.styleFrom(
-            backgroundColor: EverforestColors.bg1,
-            selectedForegroundColor: EverforestColors.bg0,
-            selectedBackgroundColor: EverforestColors.green,
-            side: BorderSide(color: EverforestColors.bg2),
+            backgroundColor: skin.bg1,
+            foregroundColor: skin.fg,
+            selectedForegroundColor: onAccent,
+            selectedBackgroundColor: skin.accent,
+            side: BorderSide(color: skin.fg.withValues(alpha: 0.12)),
           ),
         ),
         actions: [
           IconButton(
-            icon: Icon(_isFolderView ? Icons.grid_view : Icons.folder_copy_outlined, color: EverforestColors.fg), 
+            icon: Icon(_isFolderView ? Icons.grid_view_rounded : Icons.folder_copy_outlined, color: skin.fg),
             onPressed: _toggleFolderView,
             tooltip: 'Toggle Folders',
           ),
-          IconButton(icon: Icon(Icons.search, color: EverforestColors.fg), onPressed: () {}),
-          IconButton(icon: Icon(Icons.more_vert, color: EverforestColors.fg), onPressed: () {}),
+          IconButton(
+            icon: Icon(Icons.refresh_rounded, color: skin.textMuted),
+            onPressed: _loadMedia,
+            tooltip: 'Refresh Gallery',
+          ),
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(50.0),
+          preferredSize: const Size.fromHeight(46.0),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+            padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 6.0),
             child: Row(
               children: [
-                _buildFilterChip('Favorite', Icons.favorite, EverforestColors.red, _filterFavorite),
+                _buildFilterChip('Favorite', Icons.favorite_rounded, skin.red, _filterFavorite, skin),
                 const SizedBox(width: 8),
-                _buildFilterChip('Videos', Icons.play_circle_filled, EverforestColors.blue, _filterVideos),
+                _buildFilterChip('Videos', Icons.play_circle_filled_rounded, skin.blue, _filterVideos, skin),
                 const SizedBox(width: 8),
-                _buildFilterChip('Photos', Icons.image, EverforestColors.yellow, _filterPhotos),
+                _buildFilterChip('Photos', Icons.image_rounded, skin.yellow, _filterPhotos, skin),
               ],
             ),
           ),
@@ -308,9 +321,9 @@ class _GalleryViewState extends State<GalleryView> {
               child: Text(
                 dateKey,
                 style: TextStyle(
-                  color: EverforestColors.fg,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+                  color: skin.fg,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
             ),
@@ -365,6 +378,7 @@ class _GalleryViewState extends State<GalleryView> {
   }
 
   Widget _buildThumbnail(GalleryItem item) {
+    final skin = context.skin;
     Widget imageWidget;
     if (item.assetEntity != null) {
       imageWidget = AssetEntityImage(
@@ -395,13 +409,13 @@ class _GalleryViewState extends State<GalleryView> {
                 Positioned(
                   top: 4,
                   right: 4,
-                  child: Icon(Icons.cloud_done, color: EverforestColors.green, size: 20),
+                  child: Icon(Icons.cloud_done_rounded, color: skin.green, size: 18),
                 ),
               if (isFavorite)
                 Positioned(
                   bottom: 4,
                   right: 4,
-                  child: Icon(Icons.favorite, color: EverforestColors.red, size: 18),
+                  child: Icon(Icons.favorite_rounded, color: skin.red, size: 17),
                 ),
             ],
           ),
@@ -410,36 +424,28 @@ class _GalleryViewState extends State<GalleryView> {
     );
   }
 
-  Widget _buildFilterChip(String label, IconData icon, Color color, bool isActive) {
+  Widget _buildFilterChip(String label, IconData icon, Color color, bool isActive, AppSkin skin) {
     return GestureDetector(
       onTap: () => _toggleFilter(label),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         decoration: BoxDecoration(
-          color: isActive ? color.withValues(alpha: 0.2) : EverforestColors.bg1,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: isActive ? color : color.withValues(alpha: 0.5)),
-          boxShadow: [
-            if (!isActive)
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.1),
-                blurRadius: 4,
-                offset: const Offset(0, 2),
-              ),
-          ],
+          color: isActive ? color.withValues(alpha: 0.18) : skin.bg1,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: isActive ? color : skin.fg.withValues(alpha: 0.12)),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 18, color: color),
-            const SizedBox(width: 8),
+            Icon(icon, size: 16, color: isActive ? color : skin.textMuted),
+            const SizedBox(width: 6),
             Text(
-              label, 
+              label,
               style: TextStyle(
-                color: isActive ? color : EverforestColors.fg, 
+                color: isActive ? color : skin.fg,
                 fontWeight: FontWeight.w600,
-                fontSize: 13,
+                fontSize: 12.5,
               ),
             ),
           ],
@@ -449,17 +455,18 @@ class _GalleryViewState extends State<GalleryView> {
   }
 
   Widget _buildDateFolderCard(String title, List<GalleryItem> items) {
+    final skin = context.skin;
     final previews = items.take(4).toList();
     
     return GestureDetector(
       onTap: () {
         Navigator.push(context, MaterialPageRoute(
           builder: (context) => Scaffold(
-            backgroundColor: EverforestColors.bg0,
+            backgroundColor: skin.bg0,
             appBar: AppBar(
-              backgroundColor: EverforestColors.bg0,
-              title: Text(title, style: TextStyle(color: EverforestColors.fg)),
-              iconTheme: IconThemeData(color: EverforestColors.fg),
+              backgroundColor: skin.bg0,
+              title: Text(title, style: TextStyle(color: skin.fg)),
+              iconTheme: IconThemeData(color: skin.fg),
             ),
             body: GridView.builder(
               padding: const EdgeInsets.all(2),
@@ -472,10 +479,10 @@ class _GalleryViewState extends State<GalleryView> {
               itemBuilder: (context, index) {
                 final item = items[index];
                 return GestureDetector(
-                   onTap: () => Navigator.push(context, PageRouteBuilder(
-                     pageBuilder: (_, __, ___) => AvesViewerScreen(items: items, initialIndex: index),
-                   )),
-                   child: Hero(tag: 'folder_hero_${item.id}', child: _buildThumbnail(item)),
+                  onTap: () => Navigator.push(context, PageRouteBuilder(
+                    pageBuilder: (_, __, ___) => AvesViewerScreen(items: items, initialIndex: index),
+                  )),
+                  child: Hero(tag: 'folder_hero_${item.id}', child: _buildThumbnail(item)),
                 );
               },
             ),
@@ -488,8 +495,8 @@ class _GalleryViewState extends State<GalleryView> {
           Expanded(
             child: Container(
               decoration: BoxDecoration(
-                color: EverforestColors.bg1,
-                borderRadius: BorderRadius.circular(16),
+                color: skin.bg1,
+                borderRadius: BorderRadius.circular(LifeTokens.r16),
                 boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 4, offset: Offset(0, 2))],
               ),
               clipBehavior: Clip.antiAlias,
@@ -521,7 +528,7 @@ class _GalleryViewState extends State<GalleryView> {
             padding: const EdgeInsets.symmetric(horizontal: 4.0),
             child: Text(
               title,
-              style: TextStyle(color: EverforestColors.fg, fontWeight: FontWeight.bold, fontSize: 14),
+              style: TextStyle(color: skin.fg, fontWeight: FontWeight.bold, fontSize: 13.5),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -530,7 +537,7 @@ class _GalleryViewState extends State<GalleryView> {
             padding: const EdgeInsets.symmetric(horizontal: 4.0),
             child: Text(
               '${items.length} items',
-              style: TextStyle(color: EverforestColors.grey, fontSize: 12),
+              style: TextStyle(color: skin.textMuted, fontSize: 12),
             ),
           ),
         ],

@@ -57,6 +57,7 @@ func HandleRecordHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	UpdateUserAffinity(r.Context(), artist, genre, req.CompletionRate, req.Skipped, false)
+	EnqueueYtmHistoryPush(req.TrackID, req.PositionMs, req.DurationMs, req.CompletionRate, req.Skipped, req.Source)
 
 	json.NewEncoder(w).Encode(map[string]any{"id": id, "status": "recorded"})
 }

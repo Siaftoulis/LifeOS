@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../../core/movie_repository.dart';
-import '../../../../theme/everforest_colors.dart';
 import '../../../../theme/app_skin_manager.dart';
+import '../../../../theme/life_tokens.dart';
 import 'movie_detail_sheet.dart';
 import 'movie_search_dialog.dart';
 
@@ -34,8 +34,8 @@ class _MovieLibraryDashboardState extends State<MovieLibraryDashboard>
   List<Movie> _filterList(List<Movie> list, int tabIndex) {
     var filtered = list;
     if (_searchFilter.isNotEmpty) {
+      final query = _searchFilter.toLowerCase();
       filtered = filtered.where((m) {
-        final query = _searchFilter.toLowerCase();
         return m.title.toLowerCase().contains(query) ||
             m.director.toLowerCase().contains(query) ||
             m.genres.toLowerCase().contains(query);
@@ -61,183 +61,160 @@ class _MovieLibraryDashboardState extends State<MovieLibraryDashboard>
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: AppSkinManager.currentSkinNotifier,
-      builder: (context, _) => Scaffold(
-      backgroundColor: EverforestColors.bg0,
-      appBar: AppBar(
-        primary: false,
-        toolbarHeight: 44,
-        backgroundColor: EverforestColors.bg0,
-        elevation: 0,
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: EverforestColors.purple.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(Icons.movie_filter_rounded,
-                  color: EverforestColors.purple, size: 22),
+    final skin = context.skin;
+    return Scaffold(
+      backgroundColor: skin.bg0,
+      body: Column(
+        children: [
+          // Compact single-row filter + TMDb search + refresh (no redundant AppBar!)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              LifeTokens.s12,
+              LifeTokens.s8,
+              LifeTokens.s8,
+              LifeTokens.s4,
             ),
-            const SizedBox(width: 12),
-            Text(
-              'Cinema Vault',
-              style: TextStyle(
-                color: EverforestColors.fg,
-                fontWeight: FontWeight.bold,
-                fontSize: 20,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: Icon(Icons.search_rounded,
-                color: EverforestColors.green, size: 24),
-            tooltip: 'Search & Add from TMDb',
-            onPressed: () => MovieSearchDialog.show(context),
-          ),
-          IconButton(
-            icon: Icon(Icons.refresh_rounded,
-                color: EverforestColors.grey, size: 22),
-            tooltip: 'Refresh Movies',
-            onPressed: () => MovieRepository.instance.refresh(),
-          ),
-          const SizedBox(width: 8),
-        ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(100),
-          child: Column(
-            children: [
-              // Local Search Field
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: TextField(
-                  controller: _filterController,
-                  style: TextStyle(color: EverforestColors.fg, fontSize: 14),
-                  decoration: InputDecoration(
-                    hintText: 'Filter your library by title, director, genre...',
-                    hintStyle:
-                        TextStyle(color: EverforestColors.grey, fontSize: 13),
-                    prefixIcon: Icon(Icons.filter_list_rounded,
-                        color: EverforestColors.grey, size: 18),
-                    suffixIcon: _searchFilter.isNotEmpty
-                        ? IconButton(
-                            icon: Icon(Icons.clear_rounded,
-                                color: EverforestColors.grey, size: 18),
-                            onPressed: () {
-                              _filterController.clear();
-                              setState(() => _searchFilter = '');
-                            },
-                          )
-                        : null,
-                    filled: true,
-                    fillColor: EverforestColors.bg1,
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 10),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _filterController,
+                    style: TextStyle(color: skin.fg, fontSize: 14),
+                    decoration: InputDecoration(
+                      hintText: 'Filter movies, directors, genres...',
+                      hintStyle: TextStyle(color: skin.textMuted, fontSize: 13),
+                      prefixIcon: Icon(Icons.filter_list_rounded,
+                          color: skin.textMuted, size: 19),
+                      suffixIcon: _searchFilter.isNotEmpty
+                          ? IconButton(
+                              icon: Icon(Icons.clear_rounded,
+                                  color: skin.textMuted, size: 18),
+                              onPressed: () {
+                                _filterController.clear();
+                                setState(() => _searchFilter = '');
+                              },
+                            )
+                          : null,
+                      filled: true,
+                      fillColor: skin.bg1,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(LifeTokens.r12),
+                        borderSide: BorderSide.none,
+                      ),
                     ),
+                    onChanged: (val) =>
+                        setState(() => _searchFilter = val.trim()),
                   ),
-                  onChanged: (val) => setState(() => _searchFilter = val.trim()),
                 ),
-              ),
-              const SizedBox(height: 8),
+                const SizedBox(width: LifeTokens.s4),
+                IconButton(
+                  icon: Icon(Icons.add_circle_outline_rounded,
+                      color: skin.accent, size: 23),
+                  tooltip: 'Search & Add from TMDb',
+                  onPressed: () => MovieSearchDialog.show(context),
+                ),
+                IconButton(
+                  icon: Icon(Icons.refresh_rounded,
+                      color: skin.textMuted, size: 21),
+                  tooltip: 'Refresh Movies',
+                  onPressed: () => MovieRepository.instance.refresh(),
+                ),
+              ],
+            ),
+          ),
 
-              // Segmented Filter Tabs
-              TabBar(
-                controller: _tabController,
-                indicatorColor: EverforestColors.purple,
-                indicatorWeight: 3,
-                labelColor: EverforestColors.purple,
-                unselectedLabelColor: EverforestColors.grey,
-                labelStyle: const TextStyle(
-                    fontWeight: FontWeight.bold, fontSize: 13),
-                tabs: const [
-                  Tab(text: 'All'),
-                  Tab(text: 'Watchlist'),
-                  Tab(text: 'Watched'),
-                  Tab(text: 'Available'),
-                ],
-              ),
+          // Compact segmented filter tabs
+          TabBar(
+            controller: _tabController,
+            indicatorColor: skin.accent,
+            indicatorWeight: 2.5,
+            labelColor: skin.accent,
+            unselectedLabelColor: skin.textMuted,
+            dividerColor: skin.fg.withValues(alpha: 0.08),
+            labelStyle:
+                const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+            tabs: const [
+              Tab(height: 36, text: 'All'),
+              Tab(height: 36, text: 'Watchlist'),
+              Tab(height: 36, text: 'Watched'),
+              Tab(height: 36, text: 'Available'),
             ],
           ),
-        ),
-      ),
-      body: ValueListenableBuilder<List<Movie>>(
-        valueListenable: MovieRepository.instance.movies,
-        builder: (context, movies, _) {
-          return ValueListenableBuilder<Set<String>>(
-            valueListenable: MovieRepository.instance.watchlistIds,
-            builder: (context, _, __) {
-              return TabBarView(
-                controller: _tabController,
-                children: List.generate(4, (tabIndex) {
-                  final items = _filterList(movies, tabIndex);
 
-                  if (items.isEmpty) {
-                    return Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.movie_outlined,
-                              color: EverforestColors.grey, size: 48),
-                          const SizedBox(height: 14),
-                          Text(
-                            _searchFilter.isNotEmpty
-                                ? 'No movies matching "$_searchFilter"'
-                                : 'No movies in this list',
-                            style: TextStyle(
-                              color: EverforestColors.fg,
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
+          Expanded(
+            child: ValueListenableBuilder<List<Movie>>(
+              valueListenable: MovieRepository.instance.movies,
+              builder: (context, movies, _) {
+                return ValueListenableBuilder<Set<String>>(
+                  valueListenable: MovieRepository.instance.watchlistIds,
+                  builder: (context, _, __) {
+                    return TabBarView(
+                      controller: _tabController,
+                      children: List.generate(4, (tabIndex) {
+                        final items = _filterList(movies, tabIndex);
+
+                        if (items.isEmpty) {
+                          return Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.movie_outlined,
+                                    color: skin.textMuted, size: 44),
+                                const SizedBox(height: LifeTokens.s12),
+                                Text(
+                                  _searchFilter.isNotEmpty
+                                      ? 'No movies matching "$_searchFilter"'
+                                      : 'No movies in this list',
+                                  style: TextStyle(
+                                    color: skin.fg,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: LifeTokens.s8),
+                                FilledButton.icon(
+                                  icon: const Icon(Icons.add_rounded, size: 18),
+                                  label: const Text('Search & Add from TMDb'),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: skin.accent,
+                                    foregroundColor:
+                                        LifeTokens.contrastOn(skin.accent),
+                                  ),
+                                  onPressed: () =>
+                                      MovieSearchDialog.show(context),
+                                ),
+                              ],
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          ElevatedButton.icon(
-                            icon: const Icon(Icons.add_rounded, size: 18),
-                            label: const Text('Search & Add from TMDb'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: EverforestColors.purple,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 14, vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10)),
+                          );
+                        }
+
+                        return Padding(
+                          padding: const EdgeInsets.all(LifeTokens.s12),
+                          child: GridView.builder(
+                            gridDelegate:
+                                const SliverGridDelegateWithMaxCrossAxisExtent(
+                              maxCrossAxisExtent: 200,
+                              childAspectRatio: 0.62,
+                              crossAxisSpacing: 12,
+                              mainAxisSpacing: 12,
                             ),
-                            onPressed: () => MovieSearchDialog.show(context),
+                            itemCount: items.length,
+                            itemBuilder: (context, index) =>
+                                _MovieCard(movie: items[index]),
                           ),
-                        ],
-                      ),
+                        );
+                      }),
                     );
-                  }
-
-                  return Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: GridView.builder(
-                      gridDelegate:
-                          const SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 220,
-                        childAspectRatio: 0.62,
-                        crossAxisSpacing: 14,
-                        mainAxisSpacing: 14,
-                      ),
-                      itemCount: items.length,
-                      itemBuilder: (context, index) =>
-                          _MovieCard(movie: items[index]),
-                    ),
-                  );
-                }),
-              );
-            },
-          );
-        },
+                  },
+                );
+              },
+            ),
+          ),
+        ],
       ),
-    ),
     );
   }
 }
@@ -247,34 +224,35 @@ class _MovieCard extends StatelessWidget {
 
   final Movie movie;
 
-  Color _getStatusColor(String status) {
+  Color _getStatusColor(String status, AppSkin skin) {
     switch (status.toUpperCase()) {
       case 'WATCHED':
-        return EverforestColors.green;
+        return skin.green;
       case 'DOWNLOADING':
-        return EverforestColors.yellow;
+        return skin.yellow;
       case 'AVAILABLE':
       default:
-        return EverforestColors.blue;
+        return skin.blue;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final statusColor = _getStatusColor(movie.status);
+    final skin = context.skin;
+    final statusColor = _getStatusColor(movie.status, skin);
     final isInWatchlist = MovieRepository.instance.isInWatchlist(movie.id);
 
     return InkWell(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(LifeTokens.r16),
       onTap: () => MovieDetailSheet.show(context, movie),
       child: Container(
         decoration: BoxDecoration(
-          color: EverforestColors.bg1,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+          color: skin.bg1,
+          borderRadius: BorderRadius.circular(LifeTokens.r16),
+          border: Border.all(color: skin.fg.withValues(alpha: 0.06)),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.35),
+              color: Colors.black.withValues(alpha: 0.28),
               blurRadius: 10,
               offset: const Offset(0, 4),
             ),
@@ -284,7 +262,6 @@ class _MovieCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Poster with Overlays
             Expanded(
               child: Stack(
                 fit: StackFit.expand,
@@ -293,23 +270,22 @@ class _MovieCard extends StatelessWidget {
                       ? Image.network(
                           movie.posterUrl,
                           fit: BoxFit.cover,
+                          cacheWidth: 360,
                           errorBuilder: (_, __, ___) => Container(
-                            color: EverforestColors.bg2,
+                            color: skin.bg2,
                             child: Center(
                               child: Icon(Icons.movie_rounded,
-                                  size: 48, color: EverforestColors.grey),
+                                  size: 44, color: skin.textMuted),
                             ),
                           ),
                         )
                       : Container(
-                          color: EverforestColors.bg2,
+                          color: skin.bg2,
                           child: Center(
                             child: Icon(Icons.movie_rounded,
-                                size: 48, color: EverforestColors.grey),
+                                size: 44, color: skin.textMuted),
                           ),
                         ),
-
-                  // Rating Badge
                   if (movie.tmdbRating > 0)
                     Positioned(
                       top: 8,
@@ -321,19 +297,18 @@ class _MovieCard extends StatelessWidget {
                           color: Colors.black87,
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(
-                              color: EverforestColors.yellow
-                                  .withValues(alpha: 0.4)),
+                              color: skin.yellow.withValues(alpha: 0.4)),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(Icons.star_rounded,
-                                color: EverforestColors.yellow, size: 13),
+                                color: skin.yellow, size: 13),
                             const SizedBox(width: 3),
                             Text(
                               movie.tmdbRating.toStringAsFixed(1),
                               style: TextStyle(
-                                color: EverforestColors.yellow,
+                                color: skin.yellow,
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -342,8 +317,6 @@ class _MovieCard extends StatelessWidget {
                         ),
                       ),
                     ),
-
-                  // Watchlist Bookmark Icon
                   if (isInWatchlist)
                     Positioned(
                       top: 8,
@@ -355,14 +328,12 @@ class _MovieCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Icon(Icons.bookmark_rounded,
-                            color: EverforestColors.green, size: 16),
+                            color: skin.accent, size: 16),
                       ),
                     ),
                 ],
               ),
             ),
-
-            // Card Footer info
             Padding(
               padding: const EdgeInsets.all(10),
               child: Column(
@@ -373,7 +344,7 @@ class _MovieCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: EverforestColors.fg,
+                      color: skin.fg,
                       fontWeight: FontWeight.bold,
                       fontSize: 13.5,
                     ),
@@ -385,7 +356,7 @@ class _MovieCard extends StatelessWidget {
                       Text(
                         movie.year.isNotEmpty ? movie.year : 'Movie',
                         style: TextStyle(
-                          color: EverforestColors.grey,
+                          color: skin.textMuted,
                           fontSize: 11.5,
                         ),
                       ),

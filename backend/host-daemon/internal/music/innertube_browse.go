@@ -129,6 +129,13 @@ func setCachedBrowse(key string, val any) {
 }
 
 func innerTubePost(ctx context.Context, endpoint string, body map[string]any) (map[string]any, error) {
+	return innerTubePostAuth(ctx, endpoint, body, nil)
+}
+
+// innerTubePostAuth calls a YouTube Music WEB_REMIX InnerTube endpoint. When
+// creds is non-nil, attaches Cookie, SAPISIDHASH Authorization, and X-Goog-AuthUser
+// headers. Marks auth state as expired on HTTP 401/403 without breaking anonymous calls.
+func innerTubePostAuth(ctx context.Context, endpoint string, body map[string]any, creds *YtmCredentials) (map[string]any, error) {
 	payload := map[string]any{
 		"context": map[string]any{
 			"client": map[string]any{
@@ -155,7 +162,14 @@ func innerTubePost(ctx context.Context, endpoint string, body map[string]any) (m
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0")
 	req.Header.Set("Referer", "https://music.youtube.com/")
-	req.Header.Set("Origin", "https://music.youtube.com")
+	req.Header.Set("Origin", ytmOrigin)
+	if creds != nil && creds.Cookie != "" && creds.SAPISID != "" {
+		req.Header.Set("Cookie", creds.Cookie)
+		req.Header.Set("Authorization", buildSAPISIDHash(creds.SAPISID, ytmOrigin, time.Now()))
+		req.Header.Set("X-Origin", ytmOrigin)
+		req.Header.Set("X-Goog-AuthUser", creds.AuthUser)
+		req.Header.Set("X-Youtube-Client-Name", "67")
+	}
 
 	resp, err := innerTubeHTTPClient.Do(req)
 	if err != nil {
@@ -163,6 +177,13 @@ func innerTubePost(ctx context.Context, endpoint string, body map[string]any) (m
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		if creds != nil {
+			_ = SetMusicConfig(cfgYtmAuthState, "expired")
+			_ = SetMusicConfig(cfgYtmLastError, fmt.Sprintf("YouTube Music session expired (HTTP %d) — please reconnect", resp.StatusCode))
+		}
+		return nil, fmt.Errorf("innertube %s returned HTTP %d (auth expired)", endpoint, resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("innertube %s returned HTTP %d", endpoint, resp.StatusCode)
 	}

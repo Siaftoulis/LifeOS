@@ -50,7 +50,7 @@ class DirectYouTubeStreamResolver {
   DirectYouTubeStreamResolver({
     http.Client? client,
     this.perClientTimeout = const Duration(seconds: 3),
-    this.probeTimeout = const Duration(seconds: 2),
+    this.probeTimeout = const Duration(milliseconds: 2500),
   }) : _client = client ?? http.Client();
 
   static final DirectYouTubeStreamResolver instance = DirectYouTubeStreamResolver();
@@ -65,7 +65,7 @@ class DirectYouTubeStreamResolver {
   static const _playerEndpoint =
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
 
-  static const List<_InnerTubeClientSpec> _clients = [
+  static const List<_InnerTubeClientSpec> _primaryWave = [
     _InnerTubeClientSpec(
       name: 'VISIONOS',
       version: '0.1',
@@ -89,6 +89,9 @@ class DirectYouTubeStreamResolver {
         'deviceModel': 'Quest 3',
       },
     ),
+  ];
+
+  static const List<_InnerTubeClientSpec> _fallbackWave = [
     _InnerTubeClientSpec(
       name: 'IOS',
       version: '20.10.4',
@@ -112,6 +115,9 @@ class DirectYouTubeStreamResolver {
     ),
   ];
 
+  static String _cacheKey(String videoId, bool dataSaver) =>
+      '${dataSaver ? "low" : "hi"}:$videoId';
+
   static bool isYouTubeVideoId(String id) {
     final trimmed = id.trim();
     if (trimmed.length != 11) return false;
@@ -120,18 +126,25 @@ class DirectYouTubeStreamResolver {
   }
 
   /// Returns a cached valid direct stream URL for [videoId], if present.
-  DirectAudioStream? getCached(String videoId) {
-    final entry = _cache[videoId];
-    if (entry == null) return null;
-    if (entry.isExpired) {
-      _cache.remove(videoId);
-      return null;
+  DirectAudioStream? getCached(String videoId, {bool? dataSaver}) {
+    final keys = dataSaver == null
+        ? [_cacheKey(videoId, false), _cacheKey(videoId, true)]
+        : [_cacheKey(videoId, dataSaver)];
+    for (final key in keys) {
+      final entry = _cache[key];
+      if (entry == null) continue;
+      if (entry.isExpired) {
+        _cache.remove(key);
+        continue;
+      }
+      return entry;
     }
-    return entry;
+    return null;
   }
 
   void evict(String videoId) {
-    _cache.remove(videoId);
+    _cache.remove(_cacheKey(videoId, false));
+    _cache.remove(_cacheKey(videoId, true));
   }
 
   @visibleForTesting
@@ -141,40 +154,75 @@ class DirectYouTubeStreamResolver {
 
   /// Resolves a verified direct audio stream URL on the device, or returns `null`
   /// so the caller can fall back seamlessly to the server proxy.
-  Future<DirectAudioStream?> resolve(String videoId) async {
+  Future<DirectAudioStream?> resolve(
+    String videoId, {
+    bool dataSaver = false,
+  }) async {
     if (kIsWeb || !isYouTubeVideoId(videoId)) return null;
-    final cached = getCached(videoId);
+    final key = _cacheKey(videoId, dataSaver);
+    final cached = getCached(videoId, dataSaver: dataSaver);
     if (cached != null) return cached;
 
-    final running = _inFlight[videoId];
+    final running = _inFlight[key];
     if (running != null) return running;
 
-    final future = _resolveInternal(videoId);
-    _inFlight[videoId] = future;
+    final future = _resolveInternal(videoId, dataSaver: dataSaver);
+    _inFlight[key] = future;
     try {
       return await future;
     } finally {
-      _inFlight.remove(videoId);
+      _inFlight.remove(key);
     }
   }
 
-  Future<DirectAudioStream?> _resolveInternal(String videoId) async {
-    for (final spec in _clients) {
-      try {
-        final candidate = await _queryClient(videoId, spec);
-        if (candidate == null) continue;
-        final ok = await _probeStream(candidate);
-        if (ok) {
-          if (_cache.length >= 120) {
-            _cache.remove(_cache.keys.first);
+  Future<DirectAudioStream?> _resolveWave(
+    String videoId,
+    List<_InnerTubeClientSpec> wave, {
+    required bool dataSaver,
+  }) {
+    final completer = Completer<DirectAudioStream?>();
+    int remaining = wave.length;
+
+    for (final spec in wave) {
+      () async {
+        try {
+          final candidate = await _queryClient(videoId, spec, dataSaver: dataSaver);
+          if (candidate != null && !completer.isCompleted) {
+            final ok = await _probeStream(candidate);
+            if (ok && !completer.isCompleted) {
+              debugPrint(
+                  'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, low=$dataSaver)');
+              completer.complete(candidate);
+              return;
+            }
           }
-          _cache[videoId] = candidate;
-          debugPrint(
-              'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType})');
-          return candidate;
+        } catch (e) {
+          debugPrint('DirectYouTubeStreamResolver ${spec.name} note: $e');
+        } finally {
+          remaining--;
+          if (remaining == 0 && !completer.isCompleted) {
+            completer.complete(null);
+          }
         }
-      } catch (e) {
-        debugPrint('DirectYouTubeStreamResolver ${spec.name} note: $e');
+      }();
+    }
+
+    return completer.future;
+  }
+
+  Future<DirectAudioStream?> _resolveInternal(
+    String videoId, {
+    required bool dataSaver,
+  }) async {
+    final key = _cacheKey(videoId, dataSaver);
+    for (final wave in const [_primaryWave, _fallbackWave]) {
+      final winner = await _resolveWave(videoId, wave, dataSaver: dataSaver);
+      if (winner != null) {
+        if (_cache.length >= 120) {
+          _cache.remove(_cache.keys.first);
+        }
+        _cache[key] = winner;
+        return winner;
       }
     }
     return null;
@@ -182,8 +230,9 @@ class DirectYouTubeStreamResolver {
 
   Future<DirectAudioStream?> _queryClient(
     String videoId,
-    _InnerTubeClientSpec spec,
-  ) async {
+    _InnerTubeClientSpec spec, {
+    required bool dataSaver,
+  }) async {
     final body = jsonEncode({
       'videoId': videoId,
       'contentCheckOk': true,
@@ -213,16 +262,25 @@ class DirectYouTubeStreamResolver {
     if (resp.statusCode != 200) return null;
     final decoded = jsonDecode(resp.body);
     if (decoded is! Map<String, dynamic>) return null;
-    return parsePlayerAudioFormat(decoded, spec.name, spec.userAgent);
+    return parsePlayerAudioFormat(
+      decoded,
+      spec.name,
+      spec.userAgent,
+      dataSaver: dataSaver,
+    );
   }
 
   /// Picks the best direct (non-ciphered) audio format from an InnerTube `/player` payload.
+  ///
+  /// When [dataSaver] is true, prefers efficient ~50–70 kbps streams (`itag 250`,
+  /// `249`, `139`) to cut mobile data usage by ~55% compared to `itag 251`.
   @visibleForTesting
   static DirectAudioStream? parsePlayerAudioFormat(
     Map<String, dynamic> payload,
     String clientName,
-    String userAgent,
-  ) {
+    String userAgent, {
+    bool dataSaver = false,
+  }) {
     final playability = payload['playabilityStatus'];
     if (playability is Map && playability['status'] != 'OK') {
       return null;
@@ -245,15 +303,34 @@ class DirectYouTubeStreamResolver {
 
       final itag = (fmt['itag'] as num?)?.toInt() ?? 0;
       final bitrate = (fmt['bitrate'] as num?)?.toInt() ?? 0;
-      int codecBonus = 0;
-      if (itag == 251 || (mime.contains('opus') && bitrate >= 100000)) {
-        codecBonus = 500000;
-      } else if (itag == 140 || mime.contains('mp4a')) {
-        codecBonus = 400000;
-      } else if (mime.contains('opus')) {
-        codecBonus = 300000;
+      int score;
+      if (dataSaver) {
+        if (itag == 250) {
+          score = 600000;
+        } else if (itag == 249) {
+          score = 550000;
+        } else if (itag == 139) {
+          score = 500000;
+        } else if (mime.contains('opus') && bitrate > 0 && bitrate <= 90000) {
+          score = 450000 - bitrate;
+        } else if (itag == 251) {
+          score = 300000;
+        } else if (itag == 140 || mime.contains('mp4a')) {
+          score = 200000;
+        } else {
+          score = 100000 - bitrate.clamp(0, 99999);
+        }
+      } else {
+        int codecBonus = 0;
+        if (itag == 251 || (mime.contains('opus') && bitrate >= 100000)) {
+          codecBonus = 500000;
+        } else if (itag == 140 || mime.contains('mp4a')) {
+          codecBonus = 400000;
+        } else if (mime.contains('opus')) {
+          codecBonus = 300000;
+        }
+        score = codecBonus + bitrate;
       }
-      final score = codecBonus + bitrate;
       if (score > bestScore) {
         bestScore = score;
         best = fmt;

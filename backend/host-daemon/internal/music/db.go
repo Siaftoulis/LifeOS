@@ -161,6 +161,57 @@ func createTables() error {
 		discovery_score REAL DEFAULT 0.0,
 		updated_at INTEGER NOT NULL DEFAULT 0
 	);
+
+	CREATE TABLE IF NOT EXISTS track_audio_features (
+		track_id TEXT PRIMARY KEY,
+		duration_ms INTEGER NOT NULL DEFAULT 0,
+		bpm REAL NOT NULL DEFAULT 0.0,
+		bpm_confidence REAL NOT NULL DEFAULT 0.0,
+		beat_phase_ms INTEGER NOT NULL DEFAULT 0,
+		intro_cue_ms INTEGER NOT NULL DEFAULT 0,
+		outro_cue_ms INTEGER NOT NULL DEFAULT 0,
+		silence_lead_ms INTEGER NOT NULL DEFAULT 0,
+		silence_tail_ms INTEGER NOT NULL DEFAULT 0,
+		energy_avg REAL NOT NULL DEFAULT 0.5,
+		energy_tail REAL NOT NULL DEFAULT 0.5,
+		camelot_key TEXT DEFAULT '',
+		loudness_lufs REAL NOT NULL DEFAULT -14.0,
+		energy_profile TEXT DEFAULT '',
+		analyzer_ver INTEGER NOT NULL DEFAULT 1,
+		analyzed_at INTEGER NOT NULL DEFAULT 0
+	);
+
+	CREATE TABLE IF NOT EXISTS ytm_sync_map (
+		entity_type TEXT NOT NULL,
+		local_id TEXT NOT NULL,
+		ytm_id TEXT NOT NULL,
+		last_synced_at INTEGER NOT NULL DEFAULT 0,
+		content_hash TEXT DEFAULT '',
+		PRIMARY KEY (entity_type, local_id)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_ytm_sync_map_remote ON ytm_sync_map(entity_type, ytm_id);
+
+	CREATE TABLE IF NOT EXISTS ytm_library_artists (
+		artist_id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		thumbnail_url TEXT DEFAULT '',
+		subscribers TEXT DEFAULT '',
+		synced_at INTEGER NOT NULL DEFAULT 0
+	);
+
+	CREATE TABLE IF NOT EXISTS ytm_sync_outbox (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		op_type TEXT NOT NULL,
+		payload_json TEXT NOT NULL,
+		dedup_key TEXT DEFAULT '',
+		attempts INTEGER NOT NULL DEFAULT 0,
+		next_retry_at INTEGER NOT NULL DEFAULT 0,
+		last_error TEXT DEFAULT '',
+		created_at INTEGER NOT NULL
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_ytm_outbox_due ON ytm_sync_outbox(next_retry_at, attempts);
 	`
 
 	_, err := DB.Exec(query)
@@ -174,6 +225,7 @@ func createTables() error {
 		{"duration", "ALTER TABLE music_tracks ADD COLUMN duration REAL NOT NULL DEFAULT 0"},
 		{"thumbnail", "ALTER TABLE music_tracks ADD COLUMN thumbnail TEXT NOT NULL DEFAULT ''"},
 		{"thumbnail_url", "ALTER TABLE music_tracks ADD COLUMN thumbnail_url TEXT DEFAULT ''"},
+		{"updated_at", "ALTER TABLE music_tracks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0"},
 	} {
 		var has int
 		if err := DB.QueryRow("SELECT COUNT(*) FROM pragma_table_info('music_tracks') WHERE name=?", col.name).Scan(&has); err == nil && has == 0 {
@@ -193,6 +245,12 @@ func createTables() error {
 				return fmt.Errorf("failed to migrate download_queue (%s): %v", col.name, err)
 			}
 		}
+	}
+
+	// Migrate playlist_tracks with ytm_set_video_id for YouTube Music removal sync
+	var hasSetVideoID int
+	if err := DB.QueryRow("SELECT COUNT(*) FROM pragma_table_info('playlist_tracks') WHERE name='ytm_set_video_id'").Scan(&hasSetVideoID); err == nil && hasSetVideoID == 0 {
+		_, _ = DB.Exec("ALTER TABLE playlist_tracks ADD COLUMN ytm_set_video_id TEXT DEFAULT ''")
 	}
 
 	// Migrate playlists with user_id

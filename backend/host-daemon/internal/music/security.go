@@ -208,10 +208,11 @@ func extractStreamTrackID(r *http.Request) string {
 }
 
 // VerifySignedStreamRequest reports whether r carries a valid short-lived HMAC
-// stream signature matching the requested track ID on stream/ytstream routes.
+// stream signature matching the requested track/video ID on stream routes.
 func VerifySignedStreamRequest(r *http.Request) bool {
 	if !strings.HasPrefix(r.URL.Path, "/api/v1/music/stream/") &&
-		!strings.HasPrefix(r.URL.Path, "/api/v1/music/ytstream/") {
+		!strings.HasPrefix(r.URL.Path, "/api/v1/music/ytstream/") &&
+		r.URL.Path != "/api/v1/youtube/stream" {
 		return false
 	}
 	id := extractStreamTrackID(r)

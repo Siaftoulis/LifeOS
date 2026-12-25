@@ -1,7 +1,7 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../../../theme/app_skin_manager.dart';
 import '../../../../core/music_playback/playback_models.dart';
+import 'music_formatters.dart';
 
 class PowerampQueueSheet extends StatefulWidget {
   final List<PlaybackItem> queue;
@@ -220,9 +220,11 @@ class _PowerampQueueSheetState extends State<PowerampQueueSheet> {
                                     height: 40,
                                     child: item.thumbnail.isNotEmpty
                                         ? Image.network(
-                                            (kIsWeb && Uri.base.scheme == 'https' && item.thumbnail.startsWith('http://'))
-                                                ? item.thumbnail.replaceFirst('http://', 'https://')
-                                                : item.thumbnail,
+                                            sanitizeMusicThumbnailUrl(item.thumbnail, maxSize: 96),
+                                            width: 40,
+                                            height: 40,
+                                            cacheWidth: 96,
+                                            cacheHeight: 96,
                                             fit: BoxFit.cover,
                                             errorBuilder: (_, __, ___) => _buildPlaceholder(skin),
                                           )

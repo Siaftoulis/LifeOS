@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import '../audio_dsp_service.dart';
+import 'automix_planner.dart';
 import 'playback_models.dart';
 
 /// Web audio engine backed by a single, ultra-responsive just_audio_web player.
@@ -90,6 +91,7 @@ class PlaybackEngine {
     required Duration duration,
     PlaybackTransitionMode mode = PlaybackTransitionMode.smooth,
     String? expectedUrl,
+    AutomixPlan? plan,
     VoidCallback? onSwapped,
   }) async {
     return false;

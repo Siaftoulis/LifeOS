@@ -365,5 +365,6 @@ func processNextDownload(baseCtx context.Context) (bool, error) {
 	})
 
 	log.Printf("music download done: %s - %s -> %s", artist, title, savedPath)
+	EnqueueTrackAnalysis(trackID, savedPath)
 	return true, nil
 }

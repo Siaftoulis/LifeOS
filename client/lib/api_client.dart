@@ -356,6 +356,20 @@ class ApiClient {
     throw ApiHttpException(res.statusCode, 'Delete failed with status: ${res.statusCode}');
   }
 
+  String _extractErrorMessage(String fallback, String body) {
+    final trimmed = body.trim();
+    if (trimmed.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map && decoded['error'] != null) {
+          final msg = decoded['error'].toString().trim();
+          if (msg.isNotEmpty) return msg;
+        }
+      } catch (_) {}
+    }
+    return fallback;
+  }
+
   // Slow daemon calls (NewPipe bridge spawn + extraction can take ~30s).
   Future<dynamic> postDaemonSlow(String endpoint, Map<String, dynamic> body) async {
     final encoded = jsonEncode(body);
@@ -366,7 +380,10 @@ class ApiClient {
           .timeout(const Duration(seconds: 120)),
     );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw ApiHttpException(res.statusCode, 'POST $endpoint failed (${res.statusCode})');
+    throw ApiHttpException(
+      res.statusCode,
+      _extractErrorMessage('POST $endpoint failed (${res.statusCode})', res.body),
+    );
   }
 
   Future<dynamic> getDaemonSlow(String endpoint) async {
@@ -377,7 +394,10 @@ class ApiClient {
           .timeout(const Duration(seconds: 120)),
     );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw ApiHttpException(res.statusCode, 'GET $endpoint failed (${res.statusCode})');
+    throw ApiHttpException(
+      res.statusCode,
+      _extractErrorMessage('GET $endpoint failed (${res.statusCode})', res.body),
+    );
   }
 
   /// Sends one queued row. Returns the status code, or null when the daemon
