@@ -470,6 +470,22 @@
       "breaking": false,
       "summary": "Hybrid fast YouTube streaming: instant ?cache_only=1 server disk check, device-direct InnerTube /player stream extraction (VISIONOS, ANDROID_VR, IOS, ANDROID) for new tracks, automatic background server caching of current and next tracks after playback begins, and seamless proxy fallback.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.2",
+      "tag": "v2.2.2",
+      "commit_sha": "306f9ce3b4062ee6fb57ea8d0d3e27adfb58fc14",
+      "release_date": "2026-12-25",
+      "channel": "stable",
+      "build_number": 98,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Music API security hardening (JWT/HMAC signed streams, rate limiting, ID/path/redirect validation, strict CORS, scoped client Bearer headers), keyboard popup fix on artist navigation, split-per-abi Android APKs with self-hosted LDP1 binary delta updater, ambient Library hub & mini-player fix, fluid drag/carousel/slide motions, and YouTube Music Home Feed.",
+      "artifacts": {}
     }
   ]
 }
