@@ -566,6 +566,22 @@
       "breaking": false,
       "summary": "AI-agent design critic Phase 1: centralized Material 3 LifeTokens and full AppSkin ThemeData with exact WCAG luminance contrast pairs, tuned 5 failing skins so 13/13 pass WCAG 2.2 AA (>=4.5:1) with automated regression test, fixed invisible-text skin picker bug, removed competitor branding and dead settings items, stripped live blur shaders from MobileNavigationBar/spectrogram/waveform seekbar, themed FeedHomeSliver and HomeWidgetCustomizerSheet for light/dark skins, wired bottom dock Tooltip/Semantics, and enlarged ZenWorkspace icon touch targets.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.8-b",
+      "tag": "v2.2.8-b",
+      "commit_sha": "74a471c3cdc2812eadef762c988ba2a8c7c9a0c7",
+      "release_date": "2026-12-25",
+      "channel": "beta",
+      "build_number": 104,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Hybrid Smart Automix (pure-Go DSP analyzer, AutomixPlanner with <=8% BPM/half-double-time gate, intro/outro/beat-phase/loudness cues, Android per-deck bass-swap + tempo ramp + stall guard), Data Saver mode & metadata/maxresdefault fixes, unified AES-256-GCM Google Account powering both bidirectional YouTube Music sync (likes, playlists, shelf-bucketed history, artists, streaming 64 MB Takeout import) and YouTube feeds (Home, Subscriptions, History, Watch Later, Liked, Downloads) with ID-scoped signed /api/v1/youtube/stream Range proxy and 15s-bounded yt-dlp VOD/live fallback, plus full AppSkin theming across Settings, YouTube, Movies, and Gallery.",
+      "artifacts": {}
     }
   ]
 }
