@@ -1118,28 +1118,30 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     ];
 
     return SliverPadding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      padding: const EdgeInsets.fromLTRB(10, 2, 10, 4),
       sliver: SliverList.builder(
         itemCount: entries.length,
         itemBuilder: (context, idx) {
           final e = entries[idx];
           return ListTile(
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            dense: true,
+            visualDensity: const VisualDensity(vertical: -2),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
             leading: Container(
-              width: 40,
-              height: 40,
+              width: 34,
+              height: 34,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: e.color.withValues(alpha: 0.22),
+                color: e.color.withValues(alpha: 0.18),
               ),
-              child: Icon(e.icon, color: e.color, size: 21),
+              child: Icon(e.icon, color: e.color, size: 18),
             ),
             title: Text(
               e.title,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 16.5,
+              style: TextStyle(
+                color: skin.fg,
+                fontSize: 15,
                 fontWeight: FontWeight.w600,
                 letterSpacing: -0.2,
               ),
@@ -1148,8 +1150,8 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                 ? Text(
                     e.subtitle!,
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.50),
-                      fontSize: 12,
+                      color: skin.textMuted,
+                      fontSize: 11.5,
                     ),
                   )
                 : null,
@@ -1160,14 +1162,14 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                   Text(
                     '${e.count}',
                     style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.55),
-                      fontSize: 13.5,
+                      color: skin.textMuted,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 Icon(Icons.chevron_right_rounded,
-                    color: Colors.white.withValues(alpha: 0.30), size: 20),
+                    color: skin.textMuted.withValues(alpha: 0.55), size: 18),
               ],
             ),
             onTap: () {
@@ -1207,34 +1209,37 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 14, 8),
+                    padding: const EdgeInsets.fromLTRB(16, 6, 8, 2),
                     child: Row(
                       children: [
                         Text(
                           _libraryTab == -1 ? 'Library' : 'Music',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 28,
+                          style: TextStyle(
+                            color: skin.fg,
+                            fontSize: 20,
                             fontWeight: FontWeight.w700,
-                            letterSpacing: -0.6,
+                            letterSpacing: -0.4,
                           ),
                         ),
                         const Spacer(),
                         IconButton(
+                          visualDensity: VisualDensity.compact,
                           icon: Icon(Icons.insights_rounded,
-                              color: Colors.white.withValues(alpha: 0.8), size: 21),
+                              color: skin.textMuted, size: 20),
                           tooltip: 'Listening Analytics',
                           onPressed: () => MusicStatsSheet.show(context),
                         ),
                         IconButton(
+                          visualDensity: VisualDensity.compact,
                           icon: Icon(Icons.download_rounded,
-                              color: Colors.white.withValues(alpha: 0.8), size: 21),
+                              color: skin.textMuted, size: 20),
                           tooltip: 'Download Manager',
                           onPressed: () => DownloadQueueSheet.show(context),
                         ),
                         IconButton(
+                          visualDensity: VisualDensity.compact,
                           icon: Icon(Icons.refresh_rounded,
-                              color: Colors.white.withValues(alpha: 0.7), size: 20),
+                              color: skin.textMuted, size: 19),
                           tooltip: 'Refresh Library',
                           onPressed: () =>
                               MusicRepository.instance.refresh(),
@@ -1245,7 +1250,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                   if (_libraryTab != -1) ...[
                     _buildLibraryTabs(list.length, artistGroups.length,
                         genreGroups.length, smartMixes.length, skin),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                   ],
                 ],
               ),
@@ -1421,7 +1426,11 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                 playbackController: _pc,
               ),
             SliverToBoxAdapter(
-                child: SizedBox(height: _hasActivePlayback ? 140 : 80)),
+              child: SizedBox(
+                height: (_hasActivePlayback ? 156 : 72) +
+                    MediaQuery.paddingOf(context).bottom,
+              ),
+            ),
           ],
         );
       },
@@ -1435,7 +1444,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       builder: (context, _) {
         final skin = AppSkinManager.currentSkin;
         return Scaffold(
-          backgroundColor: skin.isOled ? Colors.black : const Color(0xFF0E1115),
+          backgroundColor: skin.bg0,
           body: Stack(
             children: [
               // Isolated ambient artwork backdrop (zero full-screen blur shader).

@@ -25,7 +25,7 @@ const (
 
 	anchorLen      = 32
 	indexStride    = 16
-	minCopyRun     = 16
+	minCopyRun     = 64
 	maxChunkBytes  = 4 * 1024 * 1024
 	maxBucketsLoad = 4
 )

@@ -706,7 +706,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             width: double.infinity,
             height: size.height * (isDesktop ? 0.95 : 0.96),
             decoration: BoxDecoration(
-              color: skin.isOled ? Colors.black : const Color(0xFF0E1115),
+              color: skin.bg0,
               borderRadius: BorderRadius.vertical(
                 top: Radius.circular(cornerRadius),
                 bottom: Radius.circular(dragFrac * 24.0),

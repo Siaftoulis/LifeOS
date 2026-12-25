@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import '../../../../../theme/app_skin_manager.dart';
 import 'music_cover_art.dart';
 
-/// Lightweight ambient artwork backdrop derived from the active track's cover.
-/// Decodes the cover at ~20x20px and stretches it bilinearly under a smooth
-/// dark scrim so it achieves the same soft ambient diffusion as a heavy blur
-/// shader at near-zero GPU cost (60/120 fps on mobile).
+/// Lightweight theme-matched ambient artwork backdrop derived from the active
+/// track's cover. Decodes the cover at ~24x24px and expands it edge-to-edge
+/// under a smooth [AppSkin.bg0] gradient scrim so the active LifeOS theme
+/// remains dominant at near-zero GPU cost (60/120 fps on mobile).
 class MusicAmbientBackdrop extends StatelessWidget {
   const MusicAmbientBackdrop({
     super.key,
@@ -26,10 +26,10 @@ class MusicAmbientBackdrop extends StatelessWidget {
   Widget build(BuildContext context) {
     final skin = context.skin;
     final hasArt = thumbnailUrl.trim().isNotEmpty || trackId.startsWith('phone_');
-    final baseColor = skin.isOled ? Colors.black : const Color(0xFF0E1115);
+    final baseColor = skin.bg0;
 
-    return DecoratedBox(
-      decoration: BoxDecoration(color: baseColor),
+    return ColoredBox(
+      color: baseColor,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -38,30 +38,41 @@ class MusicAmbientBackdrop extends StatelessWidget {
               child: RepaintBoundary(
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 420),
+                  layoutBuilder: (currentChild, previousChildren) {
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        ...previousChildren,
+                        if (currentChild != null) currentChild,
+                      ],
+                    );
+                  },
                   switchInCurve: Curves.easeOut,
                   switchOutCurve: Curves.easeIn,
-                  child: Opacity(
+                  child: SizedBox.expand(
                     key: ValueKey('amb_${trackId}_$thumbnailUrl'),
-                    opacity: skin.isOled ? 0.34 : 0.48,
-                    child: FittedBox(
-                      fit: BoxFit.cover,
-                      clipBehavior: Clip.hardEdge,
-                      child: MusicCoverArt(
-                        url: thumbnailUrl,
-                        trackId: trackId,
-                        filePath: filePath,
-                        size: 20,
-                        decodeSize: 20,
-                        borderRadius: 0,
-                        showShadow: false,
+                    child: Opacity(
+                      opacity: skin.isOled ? 0.24 : 0.26,
+                      child: FittedBox(
                         fit: BoxFit.cover,
+                        clipBehavior: Clip.hardEdge,
+                        child: MusicCoverArt(
+                          url: thumbnailUrl,
+                          trackId: trackId,
+                          filePath: filePath,
+                          size: 24,
+                          decodeSize: 24,
+                          borderRadius: 0,
+                          showShadow: false,
+                          fit: BoxFit.cover,
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          // Smooth dark scrim for crisp contrast and readability.
+          // Smooth theme-matched scrim so LifeOS skin colors stay crisp and dominant.
           Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
@@ -69,10 +80,11 @@ class MusicAmbientBackdrop extends StatelessWidget {
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
                   colors: [
-                    baseColor.withValues(alpha: skin.isOled ? 0.45 : 0.36),
-                    baseColor.withValues(alpha: skin.isOled ? 0.78 : 0.70),
-                    baseColor.withValues(alpha: skin.isOled ? 0.94 : 0.90),
+                    baseColor.withValues(alpha: skin.isOled ? 0.55 : 0.52),
+                    baseColor.withValues(alpha: skin.isOled ? 0.84 : 0.82),
+                    baseColor,
                   ],
+                  stops: const [0.0, 0.58, 1.0],
                 ),
               ),
             ),

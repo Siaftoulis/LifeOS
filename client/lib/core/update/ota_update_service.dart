@@ -811,7 +811,7 @@ class OtaUpdateService {
           sink.add(chunk);
           received += chunk.length;
           if (totalBytes > 0) {
-            downloadProgress.value = (received / totalBytes).clamp(0.0, 0.85);
+            downloadProgress.value = (received / totalBytes).clamp(0.0, 0.75);
           }
         }).asFuture();
       } finally {
@@ -829,22 +829,17 @@ class OtaUpdateService {
       }
       await patchPart.rename(patchFile.path);
 
-      statusMessage.value = 'Applying delta update ${release.tagName}...';
+      statusMessage.value = 'Installing delta update ${release.tagName}...';
       await DeltaPatcher.applyPatch(
         baseFile: baseApk,
         patchFile: patchFile,
         outFile: saveFile,
         knownBaseSha256: baseSha,
+        expectedTargetSha256: patch.targetSha256.length == 64 ? patch.targetSha256 : null,
         onProgress: (p) {
-          downloadProgress.value = 0.85 + (p.clamp(0.0, 1.0) * 0.15);
+          downloadProgress.value = 0.75 + (p.clamp(0.0, 1.0) * 0.25);
         },
       );
-
-      if (patch.targetSha256.length == 64 && !await verifyFileSha256(saveFile, patch.targetSha256)) {
-        await saveFile.delete().catchError((_) => saveFile);
-        debugPrint('[OTA] Reconstructed APK SHA-256 mismatch; falling back to full APK');
-        return null;
-      }
 
       debugPrint('[OTA] Applied delta patch ${patch.file} (${patch.size} bytes) successfully');
       return saveFile.path;

@@ -103,7 +103,9 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       builder: (context, _) => Scaffold(
         backgroundColor: EverforestColors.bg0,
         appBar: AppBar(
-          backgroundColor: EverforestColors.bg1,
+          primary: false,
+          toolbarHeight: 44,
+          backgroundColor: EverforestColors.bg0,
           title: Row(
             children: [
               Icon(Icons.play_circle_filled, color: EverforestColors.red, size: 28),

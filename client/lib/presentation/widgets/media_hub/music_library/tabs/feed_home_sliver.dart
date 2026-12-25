@@ -319,6 +319,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
   }
 
   Widget _buildMoodFilterBar(AppSkin skin) {
+    final onAccent = skin.accent.computeLuminance() > 0.45 ? Colors.black : Colors.white;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -331,7 +332,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
               avatar: Icon(
                 m.$3,
                 size: 15,
-                color: isSelected ? Colors.black : Colors.white70,
+                color: isSelected ? onAccent : skin.textMuted,
               ),
               label: Text(m.$2),
               selected: isSelected,
@@ -339,20 +340,18 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                 setState(() => _activeMood = m.$1);
                 unawaited(_ensureLiveTracksForMood(m.$1));
               },
-              selectedColor: Colors.white,
-              backgroundColor: Colors.white.withValues(alpha: 0.10),
+              selectedColor: skin.accent,
+              backgroundColor: skin.bg1,
               labelStyle: TextStyle(
-                color: isSelected ? Colors.black : Colors.white,
+                color: isSelected ? onAccent : skin.fg,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                fontSize: 13,
+                fontSize: 12.5,
               ),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
                 side: BorderSide(
-                  color: isSelected
-                      ? Colors.white
-                      : Colors.white.withValues(alpha: 0.10),
-                  width: 0.8,
+                  color: isSelected ? skin.accent : skin.bg2,
+                  width: 0.9,
                 ),
               ),
               showCheckmark: false,
@@ -383,8 +382,8 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                 Text(
                   subtitle.toUpperCase(),
                   style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.55),
-                    fontSize: 10.5,
+                    color: skin.textMuted,
+                    fontSize: 10,
                     fontWeight: FontWeight.w600,
                     letterSpacing: 0.8,
                   ),
@@ -392,11 +391,11 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                 const SizedBox(height: 1),
                 Text(
                   title,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 22,
+                  style: TextStyle(
+                    color: skin.fg,
+                    fontSize: 20,
                     fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
+                    letterSpacing: -0.4,
                   ),
                 ),
               ],
@@ -409,14 +408,14 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.08),
+                  color: skin.bg1,
                   borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                  border: Border.all(color: skin.bg2),
                 ),
                 child: Text(
                   actionLabel,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: skin.fg,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),

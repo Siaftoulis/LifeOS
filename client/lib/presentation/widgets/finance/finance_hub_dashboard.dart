@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../common/compact_hub_tab_bar.dart';
 import 'accounting/accounting_view.dart';
 import 'banking/banking_dashboard_view.dart';
 
@@ -17,30 +18,30 @@ class FinanceHubDashboard extends StatelessWidget {
           length: 2,
           child: Scaffold(
             backgroundColor: skin.bg0,
-            appBar: AppBar(
-              backgroundColor: skin.bg1,
-              title: Text('Finance Hub', style: TextStyle(color: skin.fg, fontWeight: FontWeight.bold)),
-              elevation: 0,
-              bottom: TabBar(
-                tabs: const [
-                  Tab(text: 'Banking & Ledger'),
-                  Tab(text: 'Accounting & Tax'),
-                ],
-                labelColor: skin.accent,
-                unselectedLabelColor: skin.textMuted,
-                indicatorColor: skin.accent,
-              ),
-            ),
-            body: TabBarView(
-              physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+            body: Column(
               children: [
-                KeyedSubtree(
-                  key: ValueKey('banking_${skin.id}'),
-                  child: const BankingDashboardView(),
+                const CompactHubTabBar(
+                  hubIcon: Icons.account_balance_wallet_rounded,
+                  hubLabel: 'Finance Hub',
+                  tabs: [
+                    Tab(text: 'Banking & Ledger'),
+                    Tab(text: 'Accounting & Tax'),
+                  ],
                 ),
-                KeyedSubtree(
-                  key: ValueKey('accounting_${skin.id}'),
-                  child: const AccountingView(),
+                Expanded(
+                  child: TabBarView(
+                    physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                    children: [
+                      KeyedSubtree(
+                        key: ValueKey('banking_${skin.id}'),
+                        child: const BankingDashboardView(),
+                      ),
+                      KeyedSubtree(
+                        key: ValueKey('accounting_${skin.id}'),
+                        child: const AccountingView(),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),

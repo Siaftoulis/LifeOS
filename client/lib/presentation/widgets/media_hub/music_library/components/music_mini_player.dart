@@ -62,25 +62,24 @@ class MusicMiniPlayer extends StatelessWidget {
       child: RepaintBoundary(
         child: Container(
           decoration: BoxDecoration(
-            color: (skin.isOled ? Colors.black : const Color(0xFF15191F))
-                .withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(18),
+            color: skin.bg1.withValues(alpha: skin.isOled ? 0.96 : 0.95),
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: playbackController.isCrossfading
-                  ? skin.accent.withValues(alpha: 0.55)
-                  : Colors.white.withValues(alpha: 0.12),
-              width: playbackController.isCrossfading ? 1.2 : 0.8,
+                  ? skin.accent.withValues(alpha: 0.7)
+                  : skin.bg2,
+              width: playbackController.isCrossfading ? 1.2 : 0.9,
             ),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.36),
+                color: Colors.black.withValues(alpha: skin.isOled ? 0.55 : 0.28),
                 blurRadius: 12,
                 offset: const Offset(0, 4),
               )
             ],
           ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(16),
             child: StreamBuilder<PlayerState>(
               stream: player.playerStateStream,
               builder: (context, snapshot) {
@@ -336,11 +335,11 @@ class MusicMiniPlayer extends StatelessWidget {
                                         width: double.infinity,
                                         child: Stack(
                                           children: [
-                                            Container(color: Colors.white.withValues(alpha: 0.14)),
+                                            Container(color: skin.bg2),
                                             FractionallySizedBox(
                                               widthFactor: ratio,
                                               child: Container(
-                                                color: Colors.white.withValues(alpha: 0.90),
+                                                color: skin.accent,
                                               ),
                                             ),
                                           ],

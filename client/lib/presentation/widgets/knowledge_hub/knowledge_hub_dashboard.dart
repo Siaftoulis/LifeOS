@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import '../../../theme/everforest_colors.dart';
+import '../../../theme/app_skin_manager.dart';
+import '../common/compact_hub_tab_bar.dart';
 import '../book_library/book_library_dashboard.dart';
 import '../flashcards/flashcards_dashboard.dart';
 import '../knowledge_base/knowledge_base_dashboard.dart';
@@ -11,40 +12,46 @@ class KnowledgeHubDashboard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 5,
-      child: Scaffold(
-        backgroundColor: EverforestColors.bg0,
-        appBar: AppBar(
-          backgroundColor: EverforestColors.bg1,
-          title: Text('Knowledge Hub', style: TextStyle(color: EverforestColors.fg, fontWeight: FontWeight.bold)),
-          elevation: 0,
-          bottom: TabBar(
-            isScrollable: true,
-            tabs: [
-              Tab(text: 'Knowledge Base'),
-              Tab(text: 'Book Library'),
-              Tab(text: 'Flashcards'),
-              Tab(text: 'Project Infinity'),
-              Tab(text: 'Zen Editor'),
-
-            ],
-            labelColor: EverforestColors.green,
-            unselectedLabelColor: EverforestColors.grey,
-            indicatorColor: EverforestColors.green,
+    return ListenableBuilder(
+      listenable: AppSkinManager.currentSkinNotifier,
+      builder: (context, _) {
+        final skin = context.skin;
+        return DefaultTabController(
+          length: 5,
+          child: Scaffold(
+            backgroundColor: skin.bg0,
+            body: Column(
+              children: [
+                const CompactHubTabBar(
+                  hubIcon: Icons.menu_book_rounded,
+                  hubLabel: 'Knowledge Hub',
+                  tabs: [
+                    Tab(text: 'Base'),
+                    Tab(text: 'Books'),
+                    Tab(text: 'Flashcards'),
+                    Tab(text: 'Infinity'),
+                    Tab(text: 'Zen'),
+                  ],
+                ),
+                Expanded(
+                  child: TabBarView(
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+                    children: [
+                      const KnowledgeBaseDashboard(),
+                      const BookLibraryDashboard(),
+                      const FlashcardsDashboard(),
+                      const ProjectInfinityDashboard(),
+                      ZenWorkspace(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        body: TabBarView(
-          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-          children: [
-            const KnowledgeBaseDashboard(),
-            const BookLibraryDashboard(),
-            const FlashcardsDashboard(),
-            const ProjectInfinityDashboard(),
-            ZenWorkspace(),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 }

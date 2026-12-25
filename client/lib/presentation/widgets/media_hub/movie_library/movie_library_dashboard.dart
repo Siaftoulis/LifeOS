@@ -66,6 +66,8 @@ class _MovieLibraryDashboardState extends State<MovieLibraryDashboard>
       builder: (context, _) => Scaffold(
       backgroundColor: EverforestColors.bg0,
       appBar: AppBar(
+        primary: false,
+        toolbarHeight: 44,
         backgroundColor: EverforestColors.bg0,
         elevation: 0,
         title: Row(

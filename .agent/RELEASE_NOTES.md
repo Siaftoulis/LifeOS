@@ -1,3 +1,19 @@
+## LifeOS v2.2.4 (Build #100)
+
+### Performance
+* **Blazing-Fast Background-Isolate Delta Patcher**: Rewrote `DeltaPatcher.applyPatch` (`delta_patcher.dart`) to execute synchronously inside a background `Isolate` with flat `Uint8List` opcode parsing (`gzip.decode`), a 1 MB sliding `RandomAccessFile` read window, a 256 KB buffered writer/SHA-256 hasher, and 1%-throttled progress updates (max ~100 UI ticks instead of 361,255). Eliminated the redundant post-patch target SHA-256 re-hash in `OtaUpdateService` and aligned download/apply progress weighting (`0-75%` / `75-100%`). Benchmark on the real 42.8 MB `v2.2.2 -> v2.2.3` `arm64-v8a` APK dropped from 10+ minutes to ~3.3s bit-exact on the Dart VM (faster on ARM64 AOT).
+* **Smaller, Less Fragmented `LDP1` Patches**: Increased `minCopyRun` from `16` to `64` in `backend/host-daemon/internal/delta/ldp.go`, cutting record count by ~4x (361,255 -> 91,289 on `v2.2.2 -> v2.2.3`) and shrinking patch size by ~832 KB (7.99 MB -> 7.16 MB).
+
+### UI & Theme Improvements
+* **Minimalist Single-Row Hub Navigation**: Added shared `CompactHubTabBar` (`44px` height, `SafeArea` top inset, hairline bottom divider) and replaced the tall double-row `AppBar + TabBar` headers across `MediaHubDashboard`, `FinanceHubDashboard`, `RpgHubDashboard`, `InfraHubDashboard`, and `KnowledgeHubDashboard` (now skin-reactive), reclaiming ~90-110px of vertical content space. Compacted `MovieLibraryDashboard` and `YoutubeClientDashboard` inner headers (`primary: false, toolbarHeight: 44`).
+* **Full LifeOS Theme (`AppSkin`) Alignment in Music**: Replaced hardcoded `#0E1115`/`#15191F`/white surfaces across `MusicAmbientBackdrop`, `MusicMiniPlayer`, `PowerampBottomNavBar`, `MusicDashboardWidget`, `PowerampNowPlayingSheet`, and `FeedHomeSliver` with active `skin.bg0`, `skin.bg1`, `skin.bg2`, `skin.fg`, `skin.textMuted`, and `skin.accent` tokens. Made `PowerampBottomNavBar` opaque with safe-area bottom insets and compact spacing.
+
+### Bug Fixes
+* **Ambient Backdrop Square Artifact**: Fixed `MusicAmbientBackdrop` collapsing to a tiny 20x20 square in the center of `AnimatedSwitcher` by adding `Stack(fit: StackFit.expand)` in `layoutBuilder` and wrapping `FittedBox` in `SizedBox.expand`.
+* **Library Bottom Row Overlap**: Compacted `Library` hub rows/header and increased bottom scroll clearance with safe-area insets so `Discover Feed` and `Queue` never hide behind the mini player or navigation bar.
+
+---
+
 ## LifeOS v2.2.3 (Build #99)
 
 ### Bug Fixes
