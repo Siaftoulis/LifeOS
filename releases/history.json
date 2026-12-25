@@ -550,6 +550,22 @@
       "breaking": false,
       "summary": "Eliminated EQ UI/audio jitter (zero-blur painters, ValueNotifier/RepaintBoundary isolation, 45ms DSP throttle, 350ms debounced persist, serialized AndroidEqualizer IPC), redesigned LIFEOS EQUALIZER with pinned Preamp, scrollable wide capsule faders, direct Gaussian curve sculpting with viewport sync, independent EQ/Tone/Limit toggles, Auto-Preamp compensation, inline Hz fine-tune nudges, custom saved presets with mini curve previews, and full AppSkin theming verified overflow-free on 360x620.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.7",
+      "tag": "v2.2.7",
+      "commit_sha": "cb759a75d689a4e3faade181c53e6965f7c735fc",
+      "release_date": "2026-12-25",
+      "channel": "stable",
+      "build_number": 103,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "AI-agent design critic Phase 1: centralized Material 3 LifeTokens and full AppSkin ThemeData with exact WCAG luminance contrast pairs, tuned 5 failing skins so 13/13 pass WCAG 2.2 AA (>=4.5:1) with automated regression test, fixed invisible-text skin picker bug, removed competitor branding and dead settings items, stripped live blur shaders from MobileNavigationBar/spectrogram/waveform seekbar, themed FeedHomeSliver and HomeWidgetCustomizerSheet for light/dark skins, wired bottom dock Tooltip/Semantics, and enlarged ZenWorkspace icon touch targets.",
+      "artifacts": {}
     }
   ]
 }
