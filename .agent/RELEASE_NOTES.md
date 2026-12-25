@@ -1,3 +1,18 @@
+## LifeOS v2.2.6 (Build #102)
+
+### Equalizer Performance & Jitter Fixes
+* **Zero-Blur Rendering Pipeline**: Removed all `MaskFilter.blur` Gaussian shaders from `EqCurvePainter` and `KnobDialPainter` (previously 12+ blur passes per drag frame) and switched to crisp layered translucent strokes for silky 60/120 fps rendering.
+* **Fine-Grained State Isolation**: Rewrote `PowerampEqualizerModal` and `PowerampToneReverbView` to update individual `ValueNotifier`s inside isolated `RepaintBoundary` widgets instead of calling `setState` across the entire screen on every drag pixel.
+* **Throttled Native DSP & Serialized Android IPC**: Added `deferIo` throttling (~45ms trailing native updates, ~350ms debounced `SharedPreferences` persistence) and `flush()` on drag end/dispose in `AudioDspService`, plus serialized `AndroidEqualizer` IPC with delta skipping (`< 0.05 dB`) to stop audio stutter and platform-channel contention while dragging faders or dials.
+
+### Equalizer Redesign & Studio Controls
+* **Tactile Capsule Faders & Pinned Preamp**: Replaced cramped 10-column skinny sliders with a pinned `Preamp` capsule fader on the left and wide horizontally scrollable 10-band capsule faders (`44px+` touch columns, relative delta drag to prevent accidental jumps, center `0 dB` ticks, haptic zero-crossing ticks, and double-tap reset to `0.0 dB`).
+* **Interactive Curve Sculpting & Viewport Sync**: Upgraded the frequency response card (`78px`, `+12 / 0 / -12 dB` grid, `AppSkin`-derived spectrum gradient, viewport highlight synced to horizontal scroll) with direct touch/drag Gaussian curve sculpting across neighboring bands.
+* **Expanded DSP Controls & Custom Presets**: Renamed the header to `LIFEOS EQUALIZER`, tightened the top `EQ` / `Tone` / `Spatial` pill selector, added independent `EQ`, `Tone`, and `Limit` toggles, added `Auto-Preamp` clipping compensation (with live dB offset badge and preamp rail marker), added inline `Hz` precision fine-tune nudges (`-0.5` / `+0.5` / `0`), added `Bass`/`Treble` rotary dials with `+-5%` steppers, and added a preset picker bottom sheet with mini curve previews plus save/overwrite/delete support for custom user presets.
+* **Compact Layout & `AppSkin` Compliance**: Eliminated hardcoded dark-only `Colors.white12`/`Colors.white24` borders and verified zero overflows across `EQ`, `Tone`, `Spatial`, and modal sheet modes on `360x620` viewports.
+
+---
+
 ## LifeOS v2.2.5 (Build #101)
 
 ### Bug Fixes

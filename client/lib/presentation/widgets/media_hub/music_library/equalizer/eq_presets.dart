@@ -1,10 +1,11 @@
-/// Preset configurations for Poweramp Equalizer
+/// Preset configurations for LifeOS Equalizer
 class EqPreset {
   final String name;
   final List<double> bands; // 10 bands from 31Hz to 16kHz (-12.0 to +12.0 dB)
   final double preamp;
   final double bassBoost;
   final double trebleBoost;
+  final bool isCustom;
 
   const EqPreset({
     required this.name,
@@ -12,7 +13,37 @@ class EqPreset {
     this.preamp = 0.0,
     this.bassBoost = 0.0,
     this.trebleBoost = 0.0,
+    this.isCustom = false,
   });
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'bands': bands,
+        'preamp': preamp,
+        'bassBoost': bassBoost,
+        'trebleBoost': trebleBoost,
+      };
+
+  static EqPreset? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final name = raw['name']?.toString().trim() ?? '';
+    final rawBands = raw['bands'];
+    if (name.isEmpty || rawBands is! List) return null;
+    final parsedBands = List<double>.generate(10, (i) {
+      final v = i < rawBands.length ? rawBands[i] : 0.0;
+      return ((v is num) ? v.toDouble() : double.tryParse('$v') ?? 0.0)
+          .clamp(-12.0, 12.0);
+    });
+    return EqPreset(
+      name: name,
+      bands: parsedBands,
+      preamp: ((raw['preamp'] as num?)?.toDouble() ?? 0.0).clamp(-12.0, 12.0),
+      bassBoost: ((raw['bassBoost'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+      trebleBoost:
+          ((raw['trebleBoost'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+      isCustom: true,
+    );
+  }
 }
 
 const List<String> kEqBandFrequencies = [

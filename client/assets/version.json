@@ -1,6 +1,6 @@
 {
-    "version": "2.2.5",
-    "build_number": 101,
+    "version": "2.2.6",
+    "build_number": 102,
     "channel": "stable",
     "api_version": 1,
     "components": {

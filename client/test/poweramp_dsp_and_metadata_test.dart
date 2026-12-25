@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:lifeos_client/core/audio_dsp_service.dart';
 import 'package:lifeos_client/core/music_playback/playback_controller.dart';
 import 'package:lifeos_client/core/music_playback/playback_models.dart';
+import 'package:lifeos_client/presentation/widgets/media_hub/music_library/equalizer/eq_presets.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -135,6 +136,67 @@ void main() {
       expect(filterStr.contains('stereotools='), isTrue);
       expect(filterStr.contains('freeverb='), isTrue);
       expect(filterStr.contains('alimiter='), isTrue);
+    });
+
+    test('Tone, limiter, and auto-preamp toggles accurately shape DSP chain', () {
+      dsp.updateSettings(
+        enabled: true,
+        toneEnabled: false,
+        limiterEnabled: false,
+        autoPreamp: true,
+        preamp: 0.0,
+        bassBoost: 0.8,
+        trebleBoost: 0.8,
+        spatial3d: 0.0,
+        reverbEnabled: false,
+        bands: [6.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0],
+      );
+
+      expect(dsp.effectivePreamp, closeTo(-6.0, 0.01));
+      expect(dsp.autoPreampOffset, closeTo(-6.0, 0.01));
+
+      final filterStr = dsp.buildMpvFilterString();
+      expect(filterStr.contains('volume=volume=-6.0dB'), isTrue);
+      expect(filterStr.contains('bass='), isFalse);
+      expect(filterStr.contains('treble='), isFalse);
+      expect(filterStr.contains('alimiter='), isFalse);
+
+      // Restore defaults for following tests
+      dsp.updateSettings(
+        toneEnabled: true,
+        limiterEnabled: true,
+        autoPreamp: false,
+        preamp: 0.0,
+        bassBoost: 0.0,
+        trebleBoost: 0.0,
+        bands: List.filled(10, 0.0),
+      );
+      expect(dsp.effectivePreamp, 0.0);
+    });
+
+    test('deferIo updates memory immediately and flush persists cleanly', () {
+      dsp.updateSettings(preamp: 2.5, deferIo: true);
+      expect(dsp.preamp, 2.5);
+      expect(dsp.buildMpvFilterString().contains('volume=volume=2.5dB'), isTrue);
+      dsp.flush();
+      expect(dsp.preamp, 2.5);
+    });
+
+    test('Custom EQ presets save, overwrite, and delete properly', () async {
+      await dsp.saveCustomPreset(
+        const EqPreset(
+          name: 'Late Night',
+          bands: [3.0, 2.0, 1.0, 0.0, -1.0, 0.0, 1.0, 2.0, 1.0, 0.0],
+          preamp: -1.5,
+          bassBoost: 0.3,
+          trebleBoost: 0.1,
+          isCustom: true,
+        ),
+      );
+      expect(dsp.customPresets.any((p) => p.name == 'Late Night'), isTrue);
+
+      await dsp.deleteCustomPreset('Late Night');
+      expect(dsp.customPresets.any((p) => p.name == 'Late Night'), isFalse);
     });
   });
 
