@@ -20,6 +20,7 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.lifeos.app/ota_installer"
+    private val dspBridge = AndroidDspBridge()
     private var pendingLaunchArgs: Map<String, Any>? = null
     private var pendingMediaAction: String? = null
 
@@ -102,6 +103,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        dspBridge.releaseAll()
         if (activityInstance == this) {
             activityInstance = null
             mediaMethodChannel = null
@@ -144,6 +146,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        dspBridge.register(flutterEngine.dartExecutor.binaryMessenger)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {

@@ -11,6 +11,37 @@ import 'direct_youtube_stream_resolver.dart';
 import 'playback_engine.dart';
 import 'playback_models.dart';
 
+/// Real-time dual-deck DJ mixer telemetry exposed to the Equalizer/Spatial UI.
+class MixTelemetry {
+  final bool isMixing;
+  final bool isPreparing;
+  final double progress;
+  final String planLabel;
+  final double gainOut;
+  final double gainIn;
+  final double outLowDb;
+  final double outMidDb;
+  final double outHighDb;
+  final double inLowDb;
+  final double inMidDb;
+  final double inHighDb;
+
+  const MixTelemetry({
+    this.isMixing = false,
+    this.isPreparing = false,
+    this.progress = 0.0,
+    this.planLabel = '',
+    this.gainOut = 1.0,
+    this.gainIn = 0.0,
+    this.outLowDb = 0.0,
+    this.outMidDb = 0.0,
+    this.outHighDb = 0.0,
+    this.inLowDb = 0.0,
+    this.inMidDb = 0.0,
+    this.inHighDb = 0.0,
+  });
+}
+
 /// Central playback state coordinator managing playlist queues, smart pre-caching,
 /// telemetry recording, and studio-grade Dual-Player DJ Crossfade / Gapless transitions.
 class PlaybackController extends ChangeNotifier {
@@ -19,6 +50,10 @@ class PlaybackController extends ChangeNotifier {
   }
 
   static final PlaybackController instance = PlaybackController._();
+
+  /// High-frequency DJ mixer telemetry (updates independently of full app tree rebuilds).
+  final ValueNotifier<MixTelemetry> mixTelemetry =
+      ValueNotifier(const MixTelemetry());
 
   PlaybackQueueState _state = const PlaybackQueueState();
   PlaybackQueueState get state => _state;
@@ -726,6 +761,13 @@ class PlaybackController extends ChangeNotifier {
         _isCrossfadingTrack = false;
         _crossfadeProgress = 0.0;
         _activeAutomixPlan = null;
+        mixTelemetry.value = const MixTelemetry();
+      } else {
+        mixTelemetry.value = MixTelemetry(
+          isMixing: true,
+          progress: _crossfadeProgress,
+          planLabel: _activeAutomixPlan?.label ?? 'Automix DJ · Bass-Swap',
+        );
       }
       notifyListeners();
     };
@@ -733,6 +775,25 @@ class PlaybackController extends ChangeNotifier {
       if ((progress - _crossfadeProgress).abs() >= 0.03 || progress == 0.0 || progress >= 1.0) {
         _crossfadeProgress = progress;
         notifyListeners();
+      }
+    };
+    playbackEngine.onMixerTelemetry = (outIso, inIso, gainOut, gainIn) {
+      if (playbackEngine.isCrossfading) {
+        mixTelemetry.value = MixTelemetry(
+          isMixing: true,
+          progress: playbackEngine.crossfadeProgress,
+          planLabel: _activeAutomixPlan?.label ?? 'Automix DJ · Bass-Swap',
+          gainOut: gainOut,
+          gainIn: gainIn,
+          outLowDb: outIso.lowDb,
+          outMidDb: outIso.midDb,
+          outHighDb: outIso.highDb,
+          inLowDb: inIso.lowDb,
+          inMidDb: inIso.midDb,
+          inHighDb: inIso.highDb,
+        );
+      } else if (mixTelemetry.value.isMixing) {
+        mixTelemetry.value = const MixTelemetry();
       }
     };
     await playbackEngine.init();
@@ -1198,7 +1259,6 @@ class PlaybackController extends ChangeNotifier {
             _hasPrecachedMidpoint = false;
             _hasPrecachedEightyPercent = false;
             _standbyPreloadAttempted = false;
-            _isCrossfadingTrack = false;
             _playbackError = null;
             _consecutiveFailures = 0;
             if (usedDirect) {
@@ -1560,7 +1620,7 @@ class PlaybackController extends ChangeNotifier {
       return;
     }
 
-    // Crisp 1.4s DJ blend on manual skip when enabled and standby deck is already primed.
+    // Crisp 2.2s DJ bass-swap blend on manual skip when enabled and standby deck is already primed.
     if (!kIsWeb &&
         userInitiated &&
         wasPlaying &&
@@ -1568,8 +1628,31 @@ class PlaybackController extends ChangeNotifier {
         _transitionMode != PlaybackTransitionMode.gapless &&
         target < _state.queue.length) {
       if (_readyStandbyUrlFor(_state.queue[target]) != null) {
+        final curItem = currentItem;
+        final skipPlan = AutomixPlanner.build(
+          outgoing: curItem != null ? _audioFeaturesCache[curItem.id] : null,
+          incoming: _audioFeaturesCache[_state.queue[target].id],
+          outgoingDurationMs: (player?.duration ?? const Duration(seconds: 180)).inMilliseconds,
+          userDurationSec: 2,
+          mode: _transitionMode,
+        );
+        final planned = AutomixPlan(
+          triggerRemainingMs: skipPlan.triggerRemainingMs,
+          incomingStartMs: skipPlan.incomingStartMs,
+          blendDurationMs: 2200,
+          useTempoMatch: false,
+          incomingGainFactor: skipPlan.incomingGainFactor,
+          useBassSwap: _transitionMode == PlaybackTransitionMode.automix,
+          harmonicScore: skipPlan.harmonicScore,
+          label: 'Quick DJ Mix · 2.2s',
+        );
         _isCrossfadingTrack = true;
-        await _performCrossfadeTransition(target, const Duration(milliseconds: 1400));
+        _activeAutomixPlan = planned;
+        await _performCrossfadeTransition(
+          target,
+          const Duration(milliseconds: 2200),
+          plan: planned,
+        );
         return;
       }
     }
@@ -1578,6 +1661,62 @@ class PlaybackController extends ChangeNotifier {
     playbackEngine.cancelCrossfade();
     // Instant switch when standby isn't primed or DJ skip blend is disabled
     await playAt(target);
+  }
+
+  /// Immediately buffers the next track (if not yet primed) and executes a full
+  /// live DJ Automix transition so users can test and hear Deck A -> Deck B anytime.
+  Future<String?> mixNextNow() async {
+    if (kIsWeb || !isAvailable) return 'DJ Automix requires Android/Desktop app.';
+    if (_isCrossfadingTrack || playbackEngine.isCrossfading) return null;
+    if (_state.queue.isEmpty) return 'Play a song first to mix.';
+    final nextIdx = computeNextIndex();
+    if (nextIdx == null || nextIdx >= _state.queue.length) {
+      if (_infiniteRadio) {
+        await _fetchAndAppendRadio();
+      }
+      final retryIdx = computeNextIndex();
+      if (retryIdx == null || retryIdx >= _state.queue.length) {
+        return 'Add another song to the queue to mix.';
+      }
+      return _executeManualMix(retryIdx);
+    }
+    return _executeManualMix(nextIdx);
+  }
+
+  Future<String?> _executeManualMix(int nextIdx) async {
+    final nextItem = _state.queue[nextIdx];
+    final curItem = currentItem;
+    if (_readyStandbyUrlFor(nextItem) == null) {
+      mixTelemetry.value = const MixTelemetry(
+        isPreparing: true,
+        planLabel: 'Buffering Deck B…',
+      );
+      await _preloadStandbyHybrid(nextItem);
+      if (_readyStandbyUrlFor(nextItem) == null) {
+        mixTelemetry.value = const MixTelemetry();
+        return 'Could not buffer next track for mixing.';
+      }
+    }
+    final durSec = _crossfadeDuration > 0 ? _crossfadeDuration.clamp(4, 10) : 6;
+    final mode = _transitionMode == PlaybackTransitionMode.gapless
+        ? PlaybackTransitionMode.automix
+        : _transitionMode;
+    final plan = AutomixPlanner.build(
+      outgoing: curItem != null ? _audioFeaturesCache[curItem.id] : null,
+      incoming: _audioFeaturesCache[nextItem.id],
+      outgoingDurationMs: (player?.duration ?? const Duration(seconds: 180)).inMilliseconds,
+      userDurationSec: durSec,
+      mode: mode,
+    );
+    _isCrossfadingTrack = true;
+    _activeAutomixPlan = plan;
+    _lastSkipDirection = 1;
+    await _performCrossfadeTransition(
+      nextIdx,
+      Duration(milliseconds: plan.blendDurationMs),
+      plan: plan,
+    );
+    return null;
   }
 
   Future<void> previous() async {

@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	automixAnalyzerVersion = 1
+	automixAnalyzerVersion = 2
 	automixSampleRate      = 8000
 	automixFrameMs         = 50
 	automixFrameSamples    = automixSampleRate * automixFrameMs / 1000 // 400 samples per 50ms
@@ -326,7 +326,10 @@ func AnalyzePCMFeatures(trackID string, samples []float32, sampleRate int) Track
 	feat.BPMConfidence = conf
 	feat.BeatPhaseMs = phaseMs
 
-	// 4. 32-bucket quantized energy profile for compact UI visualization
+	// 4. Harmonic key estimation (Goertzel 12-bin chroma + Temperley profiles -> Camelot wheel)
+	feat.CamelotKey = estimateCamelotKey(samples, sampleRate, firstAudible*frameSize, (lastAudible+1)*frameSize)
+
+	// 5. 32-bucket quantized energy profile for compact UI visualization
 	feat.EnergyProfile = buildEnergyProfile(rms, peakRMS, 32)
 
 	return feat
@@ -489,6 +492,139 @@ func estimateBPMAndPhase(samples []float32, sampleRate, startIdx, endIdx int) (f
 	}
 	phaseMs := (winStartMs + int64(bestPhaseStep*10)) % beatPeriodMs
 	return bpm, conf, phaseMs
+}
+
+// Temperley (1999) major/minor key profiles (higher accuracy than classic Krumhansl-Schmuckler).
+var (
+	temperleyMajor = [12]float64{5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0}
+	temperleyMinor = [12]float64{5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0}
+	// Pitch class index 0=C .. 11=B -> Camelot Wheel notation.
+	camelotMajor = [12]string{"8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"}
+	camelotMinor = [12]string{"5A", "12A", "7A", "2A", "9A", "4A", "11A", "6A", "1A", "8A", "3A", "10A"}
+)
+
+// estimateCamelotKey extracts a 12-bin chromagram across octaves C3..B5 (130.8..987.8 Hz)
+// via Hann-windowed Goertzel resonators, correlates against all 24 Temperley major/minor
+// key profiles, and maps the winning key to Camelot Wheel notation (e.g. "8A", "9B").
+func estimateCamelotKey(samples []float32, sampleRate, startIdx, endIdx int) string {
+	if endIdx > len(samples) {
+		endIdx = len(samples)
+	}
+	if startIdx < 0 {
+		startIdx = 0
+	}
+	span := endIdx - startIdx
+	if span < sampleRate*4 {
+		return ""
+	}
+	maxSpan := sampleRate * 45
+	if span > maxSpan {
+		startIdx += (span - maxSpan) / 2
+		endIdx = startIdx + maxSpan
+	}
+
+	const winSize = 2048
+	if endIdx-startIdx < winSize {
+		return ""
+	}
+	hop := sampleRate / 2 // 2 windows/sec keeps CPU cost tiny (~90 frames for 45s)
+	if hop < winSize/2 {
+		hop = winSize / 2
+	}
+
+	// Precompute Hann window and Goertzel coefficients for MIDI 48 (C3) .. 83 (B5).
+	hann := make([]float64, winSize)
+	for n := 0; n < winSize; n++ {
+		hann[n] = 0.5 * (1.0 - math.Cos(2.0*math.Pi*float64(n)/float64(winSize-1)))
+	}
+	const minMidi = 48
+	const numNotes = 36
+	var coeffs [numNotes]float64
+	var nyquist = float64(sampleRate) * 0.48
+	for m := 0; m < numNotes; m++ {
+		freq := 440.0 * math.Pow(2.0, float64(minMidi+m-69)/12.0)
+		if freq >= nyquist {
+			continue
+		}
+		omega := 2.0 * math.Pi * freq / float64(sampleRate)
+		coeffs[m] = 2.0 * math.Cos(omega)
+	}
+
+	var chroma [12]float64
+	frames := 0
+	for off := startIdx; off+winSize <= endIdx; off += hop {
+		for m := 0; m < numNotes; m++ {
+			c := coeffs[m]
+			if c == 0 {
+				continue
+			}
+			var s1, s2 float64
+			for n := 0; n < winSize; n++ {
+				s0 := float64(samples[off+n])*hann[n] + c*s1 - s2
+				s2 = s1
+				s1 = s0
+			}
+			power := s1*s1 + s2*s2 - c*s1*s2
+			if power > 0 {
+				chroma[(minMidi+m)%12] += math.Sqrt(power)
+			}
+		}
+		frames++
+	}
+	if frames == 0 {
+		return ""
+	}
+	total := 0.0
+	for i := 0; i < 12; i++ {
+		total += chroma[i]
+	}
+	if total < 1e-6 {
+		return ""
+	}
+
+	bestCorr := -2.0
+	bestKey := ""
+	for root := 0; root < 12; root++ {
+		var rotated [12]float64
+		for i := 0; i < 12; i++ {
+			rotated[i] = chroma[(root+i)%12]
+		}
+		if r := pearsonCorr12(rotated, temperleyMajor); r > bestCorr {
+			bestCorr = r
+			bestKey = camelotMajor[root]
+		}
+		if r := pearsonCorr12(rotated, temperleyMinor); r > bestCorr {
+			bestCorr = r
+			bestKey = camelotMinor[root]
+		}
+	}
+	if bestCorr < 0.35 {
+		return ""
+	}
+	return bestKey
+}
+
+func pearsonCorr12(a, b [12]float64) float64 {
+	var sumA, sumB float64
+	for i := 0; i < 12; i++ {
+		sumA += a[i]
+		sumB += b[i]
+	}
+	meanA := sumA / 12.0
+	meanB := sumB / 12.0
+	var num, denA, denB float64
+	for i := 0; i < 12; i++ {
+		da := a[i] - meanA
+		db := b[i] - meanB
+		num += da * db
+		denA += da * da
+		denB += db * db
+	}
+	den := math.Sqrt(denA * denB)
+	if den < 1e-12 {
+		return 0
+	}
+	return num / den
 }
 
 func buildEnergyProfile(rms []float64, peak float64, buckets int) string {

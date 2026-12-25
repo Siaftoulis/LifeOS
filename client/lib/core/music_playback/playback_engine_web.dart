@@ -18,6 +18,12 @@ class PlaybackEngine {
   void Function(AudioPlayer)? onPlayerChanged;
   void Function(bool isCrossfading)? onCrossfadeChanged;
   void Function(double progress)? onCrossfadeProgress;
+  void Function(
+    DjIsolatorState outgoingIso,
+    DjIsolatorState incomingIso,
+    double gainOut,
+    double gainIn,
+  )? onMixerTelemetry;
 
   bool get isAvailable => !_disposed;
   bool get isCrossfading => false;

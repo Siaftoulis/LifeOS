@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../presentation/widgets/media_hub/music_library/equalizer/eq_presets.dart';
@@ -8,21 +9,86 @@ import 'audio_dsp_native.dart'
     if (dart.library.js_interop) 'audio_dsp_web.dart'
     if (dart.library.html) 'audio_dsp_web.dart';
 
+/// Live hardware/software DSP runtime telemetry reported back to the EQ/Spatial UI.
+class DspRuntimeStatus {
+  final bool attached;
+  final String engineName;
+  final List<int> sessionIds;
+  final bool dynamicsActive;
+  final int eqBands;
+  final bool virtualizerActive;
+  final bool virtualizerAvailable;
+  final bool virtualizerStrengthSupported;
+  final int virtualizerStrength;
+  final bool limiterActive;
+  final bool bassBoostActive;
+  final int bassBoostStrength;
+  final bool reverbActive;
+  final String lastError;
+
+  const DspRuntimeStatus({
+    this.attached = false,
+    this.engineName = 'Initializing',
+    this.sessionIds = const [],
+    this.dynamicsActive = false,
+    this.eqBands = 10,
+    this.virtualizerActive = false,
+    this.virtualizerAvailable = false,
+    this.virtualizerStrengthSupported = false,
+    this.virtualizerStrength = 0,
+    this.limiterActive = false,
+    this.bassBoostActive = false,
+    this.bassBoostStrength = 0,
+    this.reverbActive = false,
+    this.lastError = '',
+  });
+
+  factory DspRuntimeStatus.fromMap(Map<dynamic, dynamic> map) {
+    final rawIds = map['sessionIds'];
+    final ids = rawIds is List
+        ? rawIds.whereType<num>().map((e) => e.toInt()).toList()
+        : const <int>[];
+    return DspRuntimeStatus(
+      attached: map['attached'] == true,
+      engineName: map['engineName']?.toString() ?? 'Unknown',
+      sessionIds: ids,
+      dynamicsActive: map['dynamicsActive'] == true,
+      eqBands: (map['eqBands'] as num?)?.toInt() ?? 5,
+      virtualizerActive: map['virtualizerActive'] == true,
+      virtualizerAvailable: map['virtualizerAvailable'] == true,
+      virtualizerStrengthSupported: map['virtualizerStrengthSupported'] == true,
+      virtualizerStrength: (map['virtualizerStrength'] as num?)?.toInt() ?? 0,
+      limiterActive: map['limiterActive'] == true,
+      bassBoostActive: map['bassBoostActive'] == true,
+      bassBoostStrength: (map['bassBoostStrength'] as num?)?.toInt() ?? 0,
+      reverbActive: map['reverbActive'] == true,
+      lastError: map['lastError']?.toString() ?? '',
+    );
+  }
+}
+
 /// Manages audiophile DSP audio processing, 10-Band EQ, Preamp, Bass/Treble boost, and 3D Spatial Audio.
 ///
 /// Platform support:
-/// - Windows / Linux: mpv `af` filter chain applied to the media_kit player.
-/// - Android: `AndroidEqualizer` (5 hardware bands) wired via the just_audio
-///   AudioPipeline, gains mapped from our 10-band model.
-/// - macOS / iOS: no EQ API in just_audio 0.10.x — settings are kept for
-///   when the pipeline supports Darwin effects.
-/// - Web: no-op (playback is native-only).
+/// - Windows / Linux: mpv `lavfi` filter chain applied to all live media_kit decks.
+/// - Android API 28+: native `DynamicsProcessing` (10-band PreEQ + 3-band DJ
+///   Isolator PostEQ + linked stereo brickwall Limiter) + `Virtualizer` (3D) +
+///   `BassBoost`, attached per ExoPlayer `audioSessionId`.
+/// - Android API 26–27 (or vendor fallback): `AndroidEqualizer` (5-band) +
+///   `Virtualizer` (3D) + `BassBoost`.
+/// - macOS / iOS / Web: settings stored; no native AudioFX pipeline attached.
 class AudioDspService {
   AudioDspService._();
   static final AudioDspService instance = AudioDspService._();
 
   static const String _prefsKey = 'music_dsp_settings_v1';
   static const String _customPresetsKey = 'music_dsp_custom_presets_v1';
+  static const MethodChannel _androidDspChannel =
+      MethodChannel('com.lifeos.app/audio_dsp');
+
+  /// Live DSP runtime status notifier for honest hardware telemetry badges in UI.
+  final ValueNotifier<DspRuntimeStatus> runtimeStatus =
+      ValueNotifier(const DspRuntimeStatus());
 
   bool _enabled = true;
   bool _toneEnabled = true;
@@ -57,10 +123,12 @@ class AudioDspService {
 
   final List<AndroidEqualizer> _androidEqualizers = [];
   final Map<String, AndroidEqualizer> _deckEqMap = {};
-  final Map<AndroidEqualizer, ({double lowCutDb, double midDipDb})> _deckBassOffsets = {};
+  final Map<String, int> _deckSessionIds = {};
+  final Map<AndroidEqualizer, ({double lowCutDb, double midDipDb, double highCutDb})> _deckBassOffsets = {};
   final Map<AndroidEqualizer, AndroidEqualizerParameters> _cachedParams = {};
   final Map<AndroidEqualizer, bool> _lastAppliedEnabled = {};
   final Map<AndroidEqualizer, List<double>> _lastAppliedGains = {};
+  bool _androidDynamicsActive = false;
   bool _androidApplyInFlight = false;
   bool _androidApplyDirty = false;
   Timer? _nativeThrottleTimer;
@@ -117,8 +185,79 @@ class AudioDspService {
     }
   }
 
+  /// Attaches our native Android AudioFX stack (DynamicsProcessing 10-band +
+  /// 3-band DJ isolator + brickwall limiter + Virtualizer 3D + BassBoost) to
+  /// the given deck's real ExoPlayer `audioSessionId`.
+  Future<void> attachAndroidSession(String deckKey, int? sessionId) async {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        sessionId == null ||
+        sessionId <= 0) {
+      return;
+    }
+    _deckSessionIds[deckKey] = sessionId;
+    try {
+      final res = await _androidDspChannel.invokeMethod<dynamic>(
+        'attachSession',
+        {'deckKey': deckKey, 'sessionId': sessionId},
+      );
+      if (res is Map) {
+        final st = DspRuntimeStatus.fromMap(res);
+        _androidDynamicsActive = st.dynamicsActive;
+        runtimeStatus.value = st;
+      }
+      await _applyAndroidNativeFx();
+    } catch (e) {
+      debugPrint('AudioDspService attachAndroidSession note: $e');
+      _androidDynamicsActive = false;
+    }
+    unawaited(_applyAndroidEq(force: true));
+  }
+
+  Future<void> releaseAndroidSession(String deckKey) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    _deckSessionIds.remove(deckKey);
+    try {
+      final res = await _androidDspChannel.invokeMethod<dynamic>(
+        'releaseSession',
+        {'deckKey': deckKey},
+      );
+      if (res is Map) {
+        final st = DspRuntimeStatus.fromMap(res);
+        _androidDynamicsActive = st.dynamicsActive;
+        runtimeStatus.value = st;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _applyAndroidNativeFx() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final res = await _androidDspChannel.invokeMethod<dynamic>(
+        'applyGlobalDsp',
+        {
+          'enabled': _enabled,
+          'toneEnabled': _toneEnabled,
+          'limiterEnabled': _limiterEnabled,
+          'preampDb': effectivePreamp,
+          'bassBoost': _bassBoost,
+          'trebleBoost': _trebleBoost,
+          'spatial3d': _spatial3d,
+          'bands': _bands,
+        },
+      );
+      if (res is Map) {
+        final st = DspRuntimeStatus.fromMap(res);
+        _androidDynamicsActive = st.dynamicsActive;
+        runtimeStatus.value = st;
+      }
+    } catch (e) {
+      debugPrint('AudioDspService applyGlobalDsp note: $e');
+    }
+  }
+
   /// Builds the just_audio [AudioPipeline] for the platform. MUST be called
-  /// once before the [AudioPlayer] is constructed so EQ effects attach.
+  /// once before the [AudioPlayer] is constructed so fallback EQ effects attach.
   AudioPipeline buildAudioPipeline({String? deckKey}) {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android && _hardwareEqSupported) {
       try {
@@ -127,7 +266,6 @@ class AudioDspService {
         if (deckKey != null && deckKey.isNotEmpty) {
           _deckEqMap[deckKey] = eq;
         }
-        // Eagerly resolve parameters on session creation and apply user's saved EQ gains instantly
         eq.parameters.then((params) {
           _cachedParams[eq] = params;
           _applyGainsToEq(eq, params, force: true);
@@ -405,26 +543,51 @@ class AudioDspService {
     }
   }
 
-  /// Applies a transient per-deck bass-swap EQ offset on Android (`AndroidEqualizer`)
-  /// during Hybrid Automix without altering saved user EQ settings.
+  /// Applies a continuous 3-band DJ Isolator (Low / Mid / High in dB) to a
+  /// single deck without touching the user's saved 10-band EQ curve.
+  void setDeckIsolator(
+    String? deckKey, {
+    required double lowDb,
+    double midDb = 0.0,
+    double highDb = 0.0,
+  }) {
+    if (kIsWeb || deckKey == null || deckKey.isEmpty) return;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      if (_androidDynamicsActive) {
+        unawaited(_androidDspChannel.invokeMethod<dynamic>('setDeckIsolator', {
+          'deckKey': deckKey,
+          'sessionId': _deckSessionIds[deckKey] ?? 0,
+          'lowDb': lowDb.clamp(-30.0, 6.0),
+          'midDb': midDb.clamp(-30.0, 6.0),
+          'highDb': highDb.clamp(-30.0, 6.0),
+        }).catchError((_) {}));
+      }
+      final eq = _deckEqMap[deckKey];
+      if (eq != null) {
+        if (lowDb.abs() < 0.05 && midDb.abs() < 0.05 && highDb.abs() < 0.05) {
+          _deckBassOffsets.remove(eq);
+        } else {
+          _deckBassOffsets[eq] = (
+            lowCutDb: lowDb.clamp(-15.0, 0.0),
+            midDipDb: midDb.clamp(-8.0, 0.0),
+            highCutDb: highDb.clamp(-12.0, 0.0),
+          );
+        }
+        if (!_androidDynamicsActive) {
+          unawaited(_applyAndroidEq());
+        }
+      }
+    }
+  }
+
+  /// Legacy alias kept for compatibility — forwards to [setDeckIsolator].
   void setDeckBassSwapOffset(
     String? deckKey, {
     required double lowCutDb,
     double midDipDb = 0.0,
+    double highCutDb = 0.0,
   }) {
-    if (kIsWeb || deckKey == null || deckKey.isEmpty) return;
-    if (defaultTargetPlatform != TargetPlatform.android) return;
-    final eq = _deckEqMap[deckKey];
-    if (eq == null) return;
-    if (lowCutDb.abs() < 0.05 && midDipDb.abs() < 0.05) {
-      _deckBassOffsets.remove(eq);
-    } else {
-      _deckBassOffsets[eq] = (
-        lowCutDb: lowCutDb.clamp(-14.0, 0.0),
-        midDipDb: midDipDb.clamp(-6.0, 0.0),
-      );
-    }
-    unawaited(_applyAndroidEq());
+    setDeckIsolator(deckKey, lowDb: lowCutDb, midDb: midDipDb, highDb: highCutDb);
   }
 
   /// Removes all transient DJ transition filters so every deck returns to pure user EQ.
@@ -434,10 +597,16 @@ class AudioDspService {
         defaultTargetPlatform == TargetPlatform.linux ||
         defaultTargetPlatform == TargetPlatform.macOS) {
       NativeAudioDspEngine.clearAllTransitionFilters();
-    } else if (defaultTargetPlatform == TargetPlatform.android &&
-        _deckBassOffsets.isNotEmpty) {
-      _deckBassOffsets.clear();
-      unawaited(_applyAndroidEq(force: true));
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
+      if (_androidDynamicsActive) {
+        unawaited(_androidDspChannel.invokeMethod<dynamic>('clearIsolators').catchError((_) {}));
+      }
+      if (_deckBassOffsets.isNotEmpty) {
+        _deckBassOffsets.clear();
+        if (!_androidDynamicsActive) {
+          unawaited(_applyAndroidEq(force: true));
+        }
+      }
     }
   }
 
@@ -494,10 +663,11 @@ class AudioDspService {
       filters.add('treble=g=${trebleGainDb.toStringAsFixed(1)}:f=10000:w=0.7');
     }
 
-    // 4. 3D Spatial Audio / Stereo Soundstage expansion
+    // 4. 3D Spatial Audio / Stereo Soundstage expansion + subtle psychoacoustic delay
     if (_spatial3d > 0.01) {
-      final m = 1.0 + (_spatial3d * 2.5);
-      filters.add('stereotools=slev=${m.toStringAsFixed(2)}');
+      final slev = 1.0 + (_spatial3d * 1.9);
+      final delayMs = (_spatial3d * 5.5).clamp(0.0, 6.0);
+      filters.add('stereotools=mlev=1.0:slev=${slev.toStringAsFixed(2)}:delay=${delayMs.toStringAsFixed(1)}');
     }
 
     // 5. 10-Band Parametric/Graphic Equalizer
@@ -509,13 +679,27 @@ class AudioDspService {
       }
     }
 
-    // 6. Reverb & Spatial Reflections
+    // 6. Multi-tap damped room reverb via FFmpeg `aecho` (note: `freeverb` does NOT
+    // exist in libavfilter and previously broke the entire filter graph on desktop!)
     if (_reverbEnabled && _reverbMix > 0.01) {
-      final room = _reverbSize.clamp(0.05, 1.0).toStringAsFixed(2);
-      final damp = _reverbDamp.clamp(0.0, 1.0).toStringAsFixed(2);
-      final wet = _reverbMix.clamp(0.05, 1.0).toStringAsFixed(2);
-      final dry = (1.0 - (_reverbMix * 0.5)).clamp(0.1, 1.0).toStringAsFixed(2);
-      filters.add('freeverb=roomsize=$room:damping=$damp:wet=$wet:dry=$dry');
+      final sizeScale = 0.6 + (_reverbSize * 1.8);
+      final preMs = (_reverbPreDelay * 45.0).round();
+      final d1 = (17 * sizeScale + preMs).round().clamp(8, 220);
+      final d2 = (29 * sizeScale + preMs).round().clamp(14, 340);
+      final d3 = (47 * sizeScale + preMs).round().clamp(24, 480);
+      final d4 = (73 * sizeScale + preMs).round().clamp(38, 680);
+      final baseDecay = (_reverbMix * (0.28 + _reverbFade * 0.28)).clamp(0.06, 0.50);
+      final dampFactor = (1.0 - _reverbDamp * 0.45).clamp(0.45, 0.95);
+      final c1 = (baseDecay).toStringAsFixed(2);
+      final c2 = (baseDecay * dampFactor * 0.85).toStringAsFixed(2);
+      final c3 = (baseDecay * dampFactor * dampFactor * 0.68).toStringAsFixed(2);
+      final c4 = (baseDecay * dampFactor * dampFactor * dampFactor * 0.52).toStringAsFixed(2);
+      final outGain = (0.72 + _reverbMix * 0.22).clamp(0.5, 0.95).toStringAsFixed(2);
+      filters.add('aecho=0.92:$outGain:$d1|$d2|$d3|$d4:$c1|$c2|$c3|$c4');
+      final lpHz = (2400 + _reverbFilter * 11600).round().clamp(2000, 16000);
+      if (_reverbDamp > 0.15) {
+        filters.add('lowpass=f=$lpHz:poles=1');
+      }
     }
 
     // 7. Dynamic Audiophile Limiter / Headroom Guard (eliminates clipping & crackle)
@@ -527,8 +711,8 @@ class AudioDspService {
     return 'lavfi=[${filters.join(',')}]';
   }
 
-  /// Maps our 10 bands + tone controls onto the Android 5-band hardware EQ
-  /// (60/230/910/3600/14000 Hz), integrating Bass & Treble boost and Preamp.
+  /// Maps our 10 bands + tone controls onto the legacy Android 5-band hardware EQ
+  /// (60/230/910/3600/14000 Hz) used only when API 28+ DynamicsProcessing is unavailable.
   List<double> _mappedAndroidGains() {
     final bassGain = _toneEnabled ? _bassBoost * 12.0 : 0.0;
     final trebleGain = _toneEnabled ? _trebleBoost * 12.0 : 0.0;
@@ -553,9 +737,21 @@ class AudioDspService {
     bool force = false,
   }) async {
     try {
+      // Bypass legacy 5-band EQ completely whenever native 10-band DynamicsProcessing is active
+      // so audio is never double-EQ'd!
+      if (_androidDynamicsActive) {
+        if (force || _lastAppliedEnabled[eq] != false) {
+          await eq.setEnabled(false);
+          _lastAppliedEnabled[eq] = false;
+        }
+        return;
+      }
+
       final offset = _deckBassOffsets[eq];
       final hasTransient = offset != null &&
-          (offset.lowCutDb.abs() >= 0.05 || offset.midDipDb.abs() >= 0.05);
+          (offset.lowCutDb.abs() >= 0.05 ||
+              offset.midDipDb.abs() >= 0.05 ||
+              offset.highCutDb.abs() >= 0.05);
       final targetEnabled = _enabled || hasTransient;
 
       if (force || _lastAppliedEnabled[eq] != targetEnabled) {
@@ -570,8 +766,9 @@ class AudioDspService {
       final gains = List<double>.from(baseGains);
       if (hasTransient) {
         if (gains.isNotEmpty) gains[0] += offset.lowCutDb; // 60 Hz sub-bass
-        if (gains.length > 1) gains[1] += offset.lowCutDb * 0.7; // 230 Hz punch
+        if (gains.length > 1) gains[1] += offset.lowCutDb * 0.72; // 230 Hz punch
         if (gains.length > 2) gains[2] += offset.midDipDb; // 910 Hz crossover dip
+        if (gains.length > 4) gains[4] += offset.highCutDb; // 14 kHz sweep
       }
 
       final minDb = params.minDecibels;
@@ -616,9 +813,10 @@ class AudioDspService {
                     .timeout(const Duration(milliseconds: 150));
                 _cachedParams[eq] = params;
               } catch (_) {
-                if (passForce || _lastAppliedEnabled[eq] != _enabled) {
-                  await eq.setEnabled(_enabled);
-                  _lastAppliedEnabled[eq] = _enabled;
+                final want = !_androidDynamicsActive && _enabled;
+                if (passForce || _lastAppliedEnabled[eq] != want) {
+                  await eq.setEnabled(want);
+                  _lastAppliedEnabled[eq] = want;
                 }
                 continue; // Handled by .then() callback once audio session starts
               }
@@ -636,17 +834,44 @@ class AudioDspService {
   }
 
   void _applyToNative({bool force = false}) {
-    if (kIsWeb) return;
+    if (kIsWeb) {
+      runtimeStatus.value = const DspRuntimeStatus(
+        attached: false,
+        engineName: 'Web (Native DSP Disabled)',
+        eqBands: 0,
+      );
+      return;
+    }
     switch (defaultTargetPlatform) {
       case TargetPlatform.windows:
       case TargetPlatform.linux:
         NativeAudioDspEngine.applyMpvFilters(_buildMpvFilterString());
+        runtimeStatus.value = DspRuntimeStatus(
+          attached: true,
+          engineName: 'mpv lavfi 10-Band',
+          dynamicsActive: true,
+          eqBands: 10,
+          virtualizerActive: _enabled && _spatial3d > 0.01,
+          virtualizerAvailable: true,
+          virtualizerStrengthSupported: true,
+          virtualizerStrength: _enabled ? (_spatial3d * 100).round() : 0,
+          limiterActive: _enabled && _limiterEnabled,
+          bassBoostActive: _enabled && _toneEnabled && _bassBoost > 0.01,
+          bassBoostStrength: (_enabled && _toneEnabled) ? (_bassBoost * 100).round() : 0,
+          reverbActive: _enabled && _reverbEnabled && _reverbMix > 0.01,
+        );
         break;
       case TargetPlatform.android:
+        unawaited(_applyAndroidNativeFx());
         unawaited(_applyAndroidEq(force: force));
         break;
       default:
-        break; // macOS / iOS / others: no EQ API in just_audio 0.10.x
+        runtimeStatus.value = const DspRuntimeStatus(
+          attached: false,
+          engineName: 'Platform Audio Pipeline',
+          eqBands: 0,
+        );
+        break;
     }
   }
 }

@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'playback_models.dart';
 
 /// Compact server-analyzed audio features (~250 bytes JSON) fetched per track
-/// for Hybrid Smart Automix (YumaPlayer + BitChord + pyCrossfade design).
+/// for Hybrid Smart Automix (Mixxx + YumaPlayer + pyCrossfade + Temperley key).
 class TrackAudioFeatures {
   final String trackId;
   final int durationMs;
@@ -53,36 +53,158 @@ class TrackAudioFeatures {
   }
 }
 
+/// Instantaneous 3-band DJ Isolator EQ attenuation (in dB) for one deck.
+class DjIsolatorState {
+  final double lowDb;
+  final double midDb;
+  final double highDb;
+
+  const DjIsolatorState({
+    this.lowDb = 0.0,
+    this.midDb = 0.0,
+    this.highDb = 0.0,
+  });
+
+  static const zero = DjIsolatorState();
+}
+
+/// Psychoacoustic DJ mixer curves modeled after Mixxx equal-power crossfades,
+/// Linkwitz-Riley 3-band isolator swaps, and logarithmic filter sweeps.
+class AutomixCurves {
+  const AutomixCurves._();
+
+  /// Smooth raised-cosine S-curve mapping `t in [0, 1] -> [0, 1]` with zero
+  /// derivative at both endpoints for click-free automation.
+  static double raisedCosineSCurve(double t) {
+    final c = t.clamp(0.0, 1.0);
+    return 0.5 - 0.5 * math.cos(c * math.pi);
+  }
+
+  /// Constant-power crossfade gains satisfying `gOut^2 + gIn^2 = 1.0` so
+  /// perceived acoustic energy stays flat with zero dip at `t = 0.5`.
+  static ({double gainOut, double gainIn}) equalPowerGains(
+    double t, {
+    bool sCurve = true,
+  }) {
+    final u = sCurve ? raisedCosineSCurve(t) : t.clamp(0.0, 1.0);
+    final angle = u * (math.pi / 2.0);
+    return (
+      gainOut: math.cos(angle),
+      gainIn: math.sin(angle),
+    );
+  }
+
+  /// Continuous logistic sigmoid normalized to exactly `[0, 1]` on `t in [0, 1]`.
+  static double _normalizedSigmoid(double t, {double center = 0.5, double k = 14.0}) {
+    double raw(double x) => 1.0 / (1.0 + math.exp(-k * (x - center)));
+    final y0 = raw(0.0);
+    final y1 = raw(1.0);
+    return ((raw(t.clamp(0.0, 1.0)) - y0) / (y1 - y0)).clamp(0.0, 1.0);
+  }
+
+  /// Continuous 3-band DJ EQ Isolator curves:
+  /// - **Low (`<= 250 Hz`)**: steep sigmoid swap centered at `t = 0.50` (`-26 dB..0 dB`)
+  ///   so two kick drums never clash or cancel phase.
+  /// - **Mid (`250–3200 Hz`)**: gentle Gaussian pocket dip (`-3.8 dB` peak at `t = 0.50`)
+  ///   leaving clarity for overlapping vocals and snares.
+  /// - **High (`3.2–20 kHz`)**: incoming air opens over `t in [0, 0.45]`; outgoing
+  ///   rolls off highs gently over `t in [0.62, 1.0]`.
+  static ({DjIsolatorState outgoing, DjIsolatorState incoming}) isolatorSwap(
+    double t, {
+    double maxLowCutDb = 26.0,
+    double midDipDb = 3.8,
+    double highSweepDb = 9.0,
+  }) {
+    final u = t.clamp(0.0, 1.0);
+    final sig = _normalizedSigmoid(u, center: 0.50, k: 14.0);
+
+    final outLowDb = -maxLowCutDb * sig;
+    final inLowDb = -maxLowCutDb * (1.0 - sig);
+
+    final midBell = math.exp(-math.pow((u - 0.50) / 0.22, 2));
+    final pocketDb = -midDipDb * midBell;
+
+    final inHighProgress = (u / 0.45).clamp(0.0, 1.0);
+    final inHighDb = -highSweepDb * (1.0 - raisedCosineSCurve(inHighProgress));
+
+    final outHighProgress = ((u - 0.62) / 0.38).clamp(0.0, 1.0);
+    final outHighDb = -(highSweepDb * 0.85) * raisedCosineSCurve(outHighProgress);
+
+    return (
+      outgoing: DjIsolatorState(
+        lowDb: outLowDb,
+        midDb: pocketDb,
+        highDb: outHighDb,
+      ),
+      incoming: DjIsolatorState(
+        lowDb: inLowDb,
+        midDb: pocketDb * 0.8,
+        highDb: inHighDb,
+      ),
+    );
+  }
+
+  /// Logarithmic high-pass sweep for outgoing deck on Desktop `mpv` (`40 -> 680 Hz`).
+  static int outgoingHighPassHz(double t) {
+    final s = raisedCosineSCurve(t);
+    const f0 = 40.0;
+    const f1 = 680.0;
+    return (f0 * math.pow(f1 / f0, s)).round().clamp(40, 720);
+  }
+
+  /// Logarithmic high-pass opening for incoming deck on Desktop `mpv` (`420 -> 28 Hz`).
+  static int incomingHighPassHz(double t) {
+    final openProgress = (t / 0.52).clamp(0.0, 1.0);
+    final s = raisedCosineSCurve(openProgress);
+    const f0 = 420.0;
+    const f1 = 28.0;
+    return (f0 * math.pow(f1 / f0, s)).round().clamp(28, 460);
+  }
+
+  /// Harmonic compatibility score on the Camelot Wheel (`1A..12A`, `1B..12B`).
+  static ({double score, String label}) camelotCompatibility(String keyA, String keyB) {
+    final a = _parseCamelot(keyA);
+    final b = _parseCamelot(keyB);
+    if (a == null || b == null) return (score: 0.7, label: '');
+    if (a.num == b.num && a.letter == b.letter) {
+      return (score: 1.0, label: 'Key Match');
+    }
+    final dist = _circularDist(a.num, b.num, 12);
+    if (a.num == b.num && a.letter != b.letter) {
+      return (score: 0.92, label: 'Relative Key');
+    }
+    if (dist == 1 && a.letter == b.letter) {
+      return (score: 0.90, label: 'Harmonic');
+    }
+    if (dist == 2 && a.letter == b.letter) {
+      return (score: 0.65, label: 'Energy Shift');
+    }
+    return (score: 0.30, label: 'Filter Swap');
+  }
+
+  static ({int num, String letter})? _parseCamelot(String raw) {
+    final m = RegExp(r'^(1[0-2]|[1-9])([ABab])$').firstMatch(raw.trim());
+    if (m == null) return null;
+    return (num: int.parse(m.group(1)!), letter: m.group(2)!.toUpperCase());
+  }
+
+  static int _circularDist(int a, int b, int mod) {
+    final d = (a - b).abs();
+    return math.min(d, mod - d);
+  }
+}
+
 /// Concrete execution plan for a dual-deck Automix / Crossfade transition.
 class AutomixPlan {
-  /// Trigger the transition when `outgoingDuration - outgoingPos <= triggerRemainingMs`.
   final int triggerRemainingMs;
-
-  /// Position to seek the incoming deck before playback (skips dead lead silence).
   final int incomingStartMs;
-
-  /// Overlap duration in milliseconds.
   final int blendDurationMs;
-
-  /// True only when both tracks have confident, compatible BPMs (<= 8% delta,
-  /// including 2:1 half/double-time). Prevents pitch/tempo artifacts on ballads
-  /// and live/free-tempo Greek songs.
   final bool useTempoMatch;
-
-  /// Initial playback speed for incoming deck (`0.92..1.08`), eased to `1.0`.
   final double incomingStartSpeed;
-
-  /// Target end speed for outgoing deck (`0.96..1.04`), eased from `1.0`.
   final double outgoingEndSpeed;
-
-  /// Linear gain factor (`0.70..1.0`) applied to incoming track during the blend
-  /// to avoid loud masters overpowering quieter tracks, eased cleanly to `1.0`.
   final double incomingGainFactor;
-
-  /// Enables complementary 3-stage bass swap in the `0.45..0.55` crossover window.
   final bool useBassSwap;
-
-  /// Optional short badge label for the player UI (e.g. `BPM 122→125 · Sync`).
+  final double harmonicScore;
   final String label;
 
   const AutomixPlan({
@@ -94,17 +216,16 @@ class AutomixPlan {
     this.outgoingEndSpeed = 1.0,
     this.incomingGainFactor = 1.0,
     this.useBassSwap = true,
+    this.harmonicScore = 0.7,
     this.label = 'Automix',
   });
 }
 
-/// Pure-Dart Smart Automix planner combining:
-/// - YumaPlayer intro/outro energy-cliff cues & complementary bass-swap
-/// - BitChord BPM/tempo compatibility gate (`<= 8%` incl. half/double-time)
-/// - pyCrossfade quantized beat durations & silence skipping
+/// Pure-Dart Smart Automix planner combining Mixxx equal-power + isolator math,
+/// geometric-mean BPM beatmatching, Temperley Camelot harmony, and LUFS matching.
 class AutomixPlanner {
   static const double minBpmConfidence = 0.55;
-  static const double maxTempoDeltaRatio = 0.08; // ±8% safe tempo stretch gate
+  static const double maxTempoDeltaRatio = 0.08; // +-8% safe tempo stretch gate
 
   static AutomixPlan build({
     TrackAudioFeatures? outgoing,
@@ -132,7 +253,11 @@ class AutomixPlanner {
     bool useTempoMatch = false;
     double inStartSpeed = 1.0;
     double outEndSpeed = 1.0;
-    String label = isAutomix ? 'Smooth Automix' : 'Smooth Crossfade';
+    final harmony = AutomixCurves.camelotCompatibility(
+      outgoing?.camelotKey ?? '',
+      incoming?.camelotKey ?? '',
+    );
+    String label = isAutomix ? 'Automix DJ · Bass-Swap' : 'Equal-Power Crossfade';
 
     // Check BPM compatibility gate (including 0.5x / 2.0x half/double-time).
     if (isAutomix &&
@@ -148,43 +273,58 @@ class AutomixPlanner {
 
       if (delta <= maxTempoDeltaRatio) {
         useTempoMatch = true;
-        // Meet halfway at the crossover, then ease incoming smoothly back to 1.0.
-        final midBpm = (outgoing.bpm + effectiveInBpm) / 2.0;
+        // Meet at geometric mean BPM so neither deck bends more than half the tempo gap.
+        final meetBpm = math.sqrt(outgoing.bpm * effectiveInBpm);
         inStartSpeed = (outgoing.bpm / effectiveInBpm).clamp(0.92, 1.08);
-        outEndSpeed = (midBpm / outgoing.bpm).clamp(0.96, 1.04);
+        outEndSpeed = (meetBpm / outgoing.bpm).clamp(0.96, 1.04);
 
-        // Quantize blend length to nearest 8 or 16 beats (4s..10s) for musical phrasing.
+        // Quantize blend length to musical phrases (4 / 8 / 16 beats).
+        // Harmonic matches get fuller blends; key clashes tighten to avoid dissonance.
         final beatMs = 60000.0 / outgoing.bpm;
         final beats = (baseBlendMs / beatMs).round();
-        final quantizedBeats = beats >= 12 ? 16 : (beats >= 6 ? 8 : 4);
-        blendMs = (quantizedBeats * beatMs).round().clamp(3500, 10500);
+        int quantizedBeats = beats >= 12 ? 16 : (beats >= 6 ? 8 : 4);
+        if (harmony.score <= 0.35 && quantizedBeats > 8) {
+          quantizedBeats = 8;
+        }
+        blendMs = (quantizedBeats * beatMs).round().clamp(3500, 11000);
 
         final keySuffix = (outgoing.camelotKey.isNotEmpty && incoming.camelotKey.isNotEmpty)
-            ? ' · ${outgoing.camelotKey}→${incoming.camelotKey}'
+            ? ' · ${outgoing.camelotKey}->${incoming.camelotKey}${harmony.label.isNotEmpty ? ' (${harmony.label})' : ''}'
             : '';
-        label = 'BPM ${outgoing.bpm.round()}→${incoming.bpm.round()}$keySuffix';
+        label = 'BPM ${outgoing.bpm.round()}->${incoming.bpm.round()}$keySuffix';
+      }
+    } else if (isAutomix &&
+        outgoing != null &&
+        incoming != null &&
+        outgoing.camelotKey.isNotEmpty &&
+        incoming.camelotKey.isNotEmpty) {
+      label = '${outgoing.camelotKey}->${incoming.camelotKey} · ${harmony.label}';
+      if (harmony.score <= 0.35 && blendMs > 5500) {
+        blendMs = 5500;
       }
     }
 
-    // Incoming start cue: skip dead lead silence cleanly, prefer clean intro cue,
-    // and optionally align to beat phase when tempo-matching.
     final incomingStartMs = _safeLeadTrimMs(
       incoming,
       isAutomix: isAutomix,
       useTempoMatch: useTempoMatch,
     );
 
-    // Gentle loudness attenuation so a much louder incoming master never blasts over outgoing.
+    // Bidirectional LUFS loudness compensation (guarded <= +1.5 dB / >= -4.0 dB).
     double incomingGainFactor = 1.0;
     if (isAutomix && outgoing != null && incoming != null) {
-      final lufsDiff = incoming.loudnessLufs - outgoing.loudnessLufs;
-      if (lufsDiff > 1.0 && outgoing.loudnessLufs < 0 && incoming.loudnessLufs < 0) {
-        final attenDb = -(lufsDiff - 1.0).clamp(0.0, 3.1);
-        incomingGainFactor = math.pow(10.0, attenDb / 20.0).toDouble().clamp(0.70, 1.0);
+      if (outgoing.loudnessLufs < 0 && incoming.loudnessLufs < 0) {
+        final lufsDiff = incoming.loudnessLufs - outgoing.loudnessLufs;
+        if (lufsDiff > 0.8) {
+          final attenDb = -(lufsDiff - 0.8).clamp(0.0, 4.0);
+          incomingGainFactor = math.pow(10.0, attenDb / 20.0).toDouble().clamp(0.63, 1.0);
+        } else if (lufsDiff < -2.0) {
+          final boostDb = (-lufsDiff - 2.0).clamp(0.0, 1.5);
+          incomingGainFactor = math.pow(10.0, boostDb / 20.0).toDouble().clamp(1.0, 1.19);
+        }
       }
     }
 
-    // Outgoing trigger: combine tail silence + energy-cliff outro cue (YumaPlayer style).
     final tailTrimMs = _safeTailTrimMs(outgoing, outgoingDurationMs);
     int energyCliffLeadMs = 0;
     if (isAutomix && outgoing != null && outgoingDurationMs > 30000 && outgoing.outroCueMs > 0) {
@@ -193,11 +333,11 @@ class AutomixPlanner {
         energyCliffLeadMs = ((cliffRemaining - tailTrimMs) * 0.55).round().clamp(0, 4500);
       }
     } else if (isAutomix && outgoingDurationMs > 45000) {
-      energyCliffLeadMs = 800; // gentle trailing-silence trim when unanalyzed
+      energyCliffLeadMs = 800;
     }
 
     final triggerRemainingMs = (blendMs + tailTrimMs + energyCliffLeadMs)
-        .clamp(blendMs, (outgoingDurationMs * 0.35).round().clamp(blendMs, 22000));
+        .clamp(blendMs, (outgoingDurationMs * 0.35).round().clamp(blendMs, 24000));
 
     return AutomixPlan(
       triggerRemainingMs: triggerRemainingMs,
@@ -208,6 +348,7 @@ class AutomixPlanner {
       outgoingEndSpeed: outEndSpeed,
       incomingGainFactor: incomingGainFactor,
       useBassSwap: isAutomix,
+      harmonicScore: harmony.score,
       label: label,
     );
   }
@@ -233,17 +374,14 @@ class AutomixPlanner {
   }) {
     if (feat == null) return 0;
     int startMs = 0;
-    // Prefer intro cue when it sits cleanly past digital lead silence (<= 15s).
     if (isAutomix &&
         feat.introCueMs > feat.silenceLeadMs &&
         feat.introCueMs <= 15000) {
       startMs = (feat.introCueMs - 150).clamp(0, 12000);
     } else if (feat.silenceLeadMs > 350) {
-      // Skip dead digital silence at start; leave ~150ms breathing room before first transient.
       startMs = (feat.silenceLeadMs - 150).clamp(0, 12000);
     }
 
-    // Snap incoming start within ±0.5 beat of detected beat phase when tempo-matching.
     if (useTempoMatch && feat.bpm >= 60 && feat.beatPhaseMs > 0) {
       final beatMs = 60000.0 / feat.bpm;
       final phase = feat.beatPhaseMs % beatMs;

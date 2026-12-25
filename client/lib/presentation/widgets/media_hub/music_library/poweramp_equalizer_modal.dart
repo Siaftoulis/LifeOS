@@ -1479,6 +1479,8 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
       child: Column(
         children: [
+          _buildLiveFxStatusCard(skin),
+          const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -1850,7 +1852,7 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                                   ),
                                 ),
                                 Text(
-                                  '1.4s smooth blend when next track is pre-buffered',
+                                  '2.2s smooth bass-swap blend when next track is pre-buffered',
                                   style: TextStyle(
                                     color: skin.textMuted,
                                     fontSize: 10.5,
@@ -1867,6 +1869,8 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                         ],
                       ),
                     ],
+                    const SizedBox(height: 12),
+                    _buildLiveMixerMonitor(skin, pc),
                   ],
                 ),
               );
@@ -1874,6 +1878,352 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildLiveFxStatusCard(AppSkin skin) {
+    return ValueListenableBuilder<DspRuntimeStatus>(
+      valueListenable: AudioDspService.instance.runtimeStatus,
+      builder: (_, st, __) {
+        final isLive = st.attached;
+        final statusColor = isLive ? skin.green : skin.yellow;
+        final sessionLabel = st.sessionIds.isNotEmpty
+            ? ' · Session #${st.sessionIds.join(', #')}'
+            : '';
+
+        Widget pill(String label, bool active) {
+          final c = active ? skin.accent : skin.textMuted;
+          return Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+            decoration: BoxDecoration(
+              color: active ? c.withValues(alpha: 0.16) : skin.bg0,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: active
+                    ? c.withValues(alpha: 0.55)
+                    : skin.fg.withValues(alpha: 0.10),
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: active ? c : skin.textMuted.withValues(alpha: 0.72),
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          );
+        }
+
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: skin.bg1,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: statusColor.withValues(alpha: 0.30)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: statusColor,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${isLive ? 'LIVE FX' : 'STANDBY'} · ${st.engineName}$sessionLabel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: skin.fg,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  pill('${st.eqBands}-Band EQ', isLive && _dsp.enabled),
+                  pill(
+                    st.virtualizerActive
+                        ? '3D ${st.virtualizerStrength}%'
+                        : '3D Off',
+                    st.virtualizerActive,
+                  ),
+                  pill('Limiter', st.limiterActive),
+                  pill(
+                    st.bassBoostActive
+                        ? 'Bass ${st.bassBoostStrength}%'
+                        : 'Bass FX',
+                    st.bassBoostActive,
+                  ),
+                  if (st.reverbActive) pill('Reverb', true),
+                ],
+              ),
+              if (st.lastError.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'FX note: ${st.lastError}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: skin.orange, fontSize: 10),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildLiveMixerMonitor(AppSkin skin, PlaybackController pc) {
+    return ValueListenableBuilder<MixTelemetry>(
+      valueListenable: pc.mixTelemetry,
+      builder: (context, mx, _) {
+        final active = mx.isMixing;
+        final pct = (mx.progress * 100).round();
+
+        Widget bandBar(String label, double db, Color color) {
+          // Map -26..0 dB to 0.08..1.0 bar height/width ratio
+          final frac = ((db + 26.0) / 26.0).clamp(0.08, 1.0);
+          return Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: skin.textMuted,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      db <= -0.5 ? '${db.round()}dB' : '0dB',
+                      style: TextStyle(
+                        color: skin.fg.withValues(alpha: 0.78),
+                        fontSize: 8.5,
+                        fontFamily: 'monospace',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: Container(
+                    height: 5,
+                    color: skin.fg.withValues(alpha: 0.10),
+                    alignment: Alignment.centerLeft,
+                    child: FractionallySizedBox(
+                      widthFactor: frac,
+                      child: Container(color: color),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        return Container(
+          padding: const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            color: skin.bg0.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(
+              color: active
+                  ? skin.accent.withValues(alpha: 0.50)
+                  : skin.fg.withValues(alpha: 0.08),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    active ? Icons.graphic_eq_rounded : Icons.tune_rounded,
+                    size: 14,
+                    color: active ? skin.accent : skin.textMuted,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      active
+                          ? 'MIXING $pct% · ${mx.planLabel}'
+                          : (mx.isPreparing
+                              ? mx.planLabel
+                              : 'Dual-Deck Isolator Ready'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: active ? skin.accent : skin.fg,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              // Crossfader deck balance bar
+              Row(
+                children: [
+                  Text(
+                    'OUT ${(mx.gainOut * 100).round()}%',
+                    style: TextStyle(
+                      color: skin.textMuted,
+                      fontSize: 9.5,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Container(
+                        height: 6,
+                        color: skin.fg.withValues(alpha: 0.10),
+                        child: Row(
+                          children: [
+                            if ((mx.gainOut * 100).round() > 0)
+                              Expanded(
+                                flex: (mx.gainOut * 100).round().clamp(1, 100),
+                                child: Container(
+                                  color: skin.orange.withValues(alpha: 0.85),
+                                ),
+                              ),
+                            if ((mx.gainIn * 100).round() > 0)
+                              Expanded(
+                                flex: (mx.gainIn * 100).round().clamp(1, 100),
+                                child: Container(color: skin.accent),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'IN ${(mx.gainIn * 100).round()}%',
+                    style: TextStyle(
+                      color: skin.accent,
+                      fontSize: 9.5,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              // Live 3-band EQ isolator attenuation bars for outgoing & incoming decks
+              Text(
+                'DECK OUT ISOLATOR',
+                style: TextStyle(
+                  color: skin.textMuted.withValues(alpha: 0.72),
+                  fontSize: 8.5,
+                  letterSpacing: 0.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Row(
+                children: [
+                  bandBar('LOW', mx.outLowDb, skin.orange),
+                  const SizedBox(width: 8),
+                  bandBar('MID', mx.outMidDb, skin.yellow),
+                  const SizedBox(width: 8),
+                  bandBar('HI', mx.outHighDb, skin.aqua),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'DECK IN ISOLATOR',
+                style: TextStyle(
+                  color: skin.textMuted.withValues(alpha: 0.72),
+                  fontSize: 8.5,
+                  letterSpacing: 0.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Row(
+                children: [
+                  bandBar('LOW', active ? mx.inLowDb : -26.0, skin.accent),
+                  const SizedBox(width: 8),
+                  bandBar('MID', active ? mx.inMidDb : -4.0, skin.green),
+                  const SizedBox(width: 8),
+                  bandBar('HI', active ? mx.inHighDb : -9.0, skin.aqua),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: (active || mx.isPreparing)
+                      ? null
+                      : () async {
+                          HapticFeedback.mediumImpact();
+                          final err = await pc.mixNextNow();
+                          if (err != null && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(err)),
+                            );
+                          }
+                        },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: skin.accent,
+                    side: BorderSide(color: skin.accent.withValues(alpha: 0.5)),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  icon: mx.isPreparing
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: skin.accent,
+                          ),
+                        )
+                      : const Icon(Icons.shuffle_on_rounded, size: 16),
+                  label: Text(
+                    active
+                        ? 'Mixing Live…'
+                        : (mx.isPreparing
+                            ? 'Buffering Deck B…'
+                            : 'Mix Next Track Now (DJ Test)'),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

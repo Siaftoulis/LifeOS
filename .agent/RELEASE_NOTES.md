@@ -1,3 +1,26 @@
+## LifeOS v2.2.9-e (Build #110)
+
+### Native Android Hardware DSP Engine (3D Virtualizer, 10-Band EQ, Limiter, BassBoost)
+* **Fixed Non-Functional Spatial 3D & Limiter on Android**: Previously Android only attached a basic 5-band `AndroidEqualizer`, leaving Spatial 3D, Dynamic Limiter, and Reverb inactive on phones. Added `AndroidDspBridge.kt` (`com.lifeos.app/audio_dsp`, registered in `MainActivity.kt`) attaching directly to each ExoPlayer deck's real `audioSessionId` via `androidAudioSessionIdStream`.
+* **API 28+ `DynamicsProcessing` Pipeline**: Added native stereo `DynamicsProcessing` with preamp input gain, true 10-band ISO PreEQ (`31.25 Hz` to `16 kHz`), independent 3-band PostEQ DJ Isolator (`<=250 Hz` / `<=3.2 kHz` / `<=20 kHz`) cutting down to `-30 dB` for clean Automix bass-swaps without touching saved user EQ, and a linked stereo brickwall Limiter (`-1.5 dBFS`, `10:1`, `2ms` attack, `60ms` release). Legacy 5-band `AndroidEqualizer` is automatically bypassed whenever `DynamicsProcessing` is active to prevent double-EQ.
+* **True Hardware `Virtualizer` & `BassBoost`**: Wired Android `Virtualizer` (`0..1000` strength scaled from the Spatial 3D knob with `VIRTUALIZATION_MODE_AUTO`) and hardware `BassBoost` synced with the Tone Bass knob, with automatic fallback on API 26-27 or vendor-restricted devices.
+* **Fixed Broken Desktop `mpv` Reverb**: Replaced the nonexistent libavfilter `freeverb` filter in `AudioDspService` with a real 4-tap prime-delay `aecho` room reflection network plus damped `lowpass` filter, and added subtle micro-delay widening to `stereotools`.
+
+### Mathematical DJ Automix & Harmonic Key Detection
+* **Temperley / Goertzel Camelot Key Detection**: Upgraded `backend/host-daemon/internal/music/automix_analyzer.go` (`automixAnalyzerVersion = 2`) with a Hann-windowed 36-note Goertzel chromagram (C3-B5) correlated against all 24 Temperley major/minor key profiles and mapped onto the Camelot Wheel (`1A..12A`, `1B..12B`).
+* **Continuous Equal-Power & 3-Band Isolator Math**: Added `AutomixCurves` (`client/lib/core/music_playback/automix_planner.dart`) implementing constant-power raised-cosine S-curve fading (`gOut^2 + gIn^2 = 1`), continuous logistic sigmoid bass-swap (`-26 dB..0 dB` centered at `t = 0.50`), Gaussian mid-range pocket dip (`-3.8 dB`), smooth high-band sweep, and logarithmic high-pass filter sweeps (`40->680 Hz` out, `420->28 Hz` in). Added Camelot compatibility scoring (tightening blends on key clashes), geometric-mean BPM meeting point (`sqrt(bpm1*bpm2)`), and bidirectional LUFS gain matching.
+* **Crossfade Reliability Fixes**: Fixed premature `_isCrossfadingTrack = false` reset 50ms into blends inside `PlaybackController`, upgraded manual Quick DJ Skip to a planned `2.2s` bass-swap, added continuous `100ms` isolator updates in `PlaybackEngine`, and added `PlaybackController.mixNextNow()` to trigger a full Deck A -> Deck B blend on demand.
+
+### Live Hardware FX Status & Dual-Deck DJ Mixer Monitor
+* **Honest Live Telemetry UI**: Added a Live FX status banner at the top of the Spatial tab displaying the active engine (`DynamicsProcessing 10-Band` / `mpv lavfi 10-Band`), real Android `audioSessionId`s, and live pills for `10-Band EQ`, `3D %`, `Limiter`, `Bass %`, and `Reverb` plus any hardware error note.
+* **Dual-Deck Isolator Visualizer & DJ Test Button**: Added a live crossfader balance bar, `LOW`/`MID`/`HI` isolator attenuation bars for both outgoing and incoming decks, active BPM/Camelot plan badge, and a one-tap **Mix Next Track Now (DJ Test)** button inside the Automix card.
+
+### Tests
+* Added `TestEstimateCamelotKey` in `backend/host-daemon/internal/music/automix_analyzer_test.go` (verifying C Major `8B` and A Minor `8A`).
+* Added `client/test/automix_curves_test.dart` covering constant-power energy invariance, sigmoid bass-swap, Gaussian mid dip, monotonic log HPF sweeps, Camelot Wheel scoring, geometric-mean BPM sync, and bidirectional LUFS compensation.
+
+---
+
 ## LifeOS v2.2.9-d (Build #109)
 
 ### YouTube Music Header, Logo & Integrated Equalizer

@@ -126,3 +126,30 @@ func TestAutomixAnalysisEndpointsAndPersistence(t *testing.T) {
 		t.Fatalf("expected vidAuto1234 in batch features: %+v", batch)
 	}
 }
+
+func TestEstimateCamelotKey(t *testing.T) {
+	const sr = 8000
+	const secs = 8
+	synthChord := func(freqs []float64) []float32 {
+		buf := make([]float32, sr*secs)
+		for i := range buf {
+			var v float64
+			for _, f := range freqs {
+				v += math.Sin(2.0 * math.Pi * f * float64(i) / float64(sr))
+			}
+			buf[i] = float32(v / float64(len(freqs)) * 0.7)
+		}
+		return buf
+	}
+
+	cMaj := synthChord([]float64{261.63, 329.63, 392.00}) // C4, E4, G4 -> 8B
+	if got := estimateCamelotKey(cMaj, sr, 0, len(cMaj)); got != "8B" {
+		t.Fatalf("C major chord key = %q, want 8B", got)
+	}
+
+	aMin := synthChord([]float64{220.00, 261.63, 329.63}) // A3, C4, E4 -> 8A
+	if got := estimateCamelotKey(aMin, sr, 0, len(aMin)); got != "8A" {
+		t.Fatalf("A minor chord key = %q, want 8A", got)
+	}
+}
+
