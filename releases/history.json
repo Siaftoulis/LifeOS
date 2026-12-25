@@ -534,6 +534,22 @@
       "breaking": false,
       "summary": "Fixed album cover 404 rewriting for non-video browse IDs in innertube.go, removed inner rectangular green border in PowerampSearchView, dropped duplicate top SafeArea padding on EQ/Search tabs, floated playback error SnackBar above bottom dock, removed eager p.play() race in PlaybackEngine, and added live token fallback + 401 refresh retry in playback.",
       "artifacts": {}
+    },
+    {
+      "version": "2.2.6",
+      "tag": "v2.2.6",
+      "commit_sha": "6f96f859c0d0b5b59d60473aad5fe06e6bbb9f6b",
+      "release_date": "2026-12-25",
+      "channel": "stable",
+      "build_number": 102,
+      "api_version": 1,
+      "client_drift_schema": 4,
+      "backend_auth_schema": 2,
+      "min_compatible_from": "2.0.0",
+      "reversible_migrations": true,
+      "breaking": false,
+      "summary": "Eliminated EQ UI/audio jitter (zero-blur painters, ValueNotifier/RepaintBoundary isolation, 45ms DSP throttle, 350ms debounced persist, serialized AndroidEqualizer IPC), redesigned LIFEOS EQUALIZER with pinned Preamp, scrollable wide capsule faders, direct Gaussian curve sculpting with viewport sync, independent EQ/Tone/Limit toggles, Auto-Preamp compensation, inline Hz fine-tune nudges, custom saved presets with mini curve previews, and full AppSkin theming verified overflow-free on 360x620.",
+      "artifacts": {}
     }
   ]
 }
