@@ -2324,7 +2324,13 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             border: Border.all(color: skin.accent.withValues(alpha: 0.3)),
           ),
           child: Text(
-            isLocal ? 'LOCAL VAULT' : 'YTM ONLINE',
+            isLocal
+                ? 'LOCAL VAULT'
+                : (streamType == 'DIRECT'
+                    ? 'DIRECT YT'
+                    : (streamType == 'CACHE' || streamType == 'VAULT'
+                        ? 'SERVER $streamType'
+                        : 'SERVER PROXY')),
             style: TextStyle(
               color: skin.accent,
               fontSize: 9.5,
@@ -2339,9 +2345,9 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.07),
+              color: skin.bg1,
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: Colors.white12),
+              border: Border.all(color: skin.bg2),
             ),
             child: Text(
               streamType,

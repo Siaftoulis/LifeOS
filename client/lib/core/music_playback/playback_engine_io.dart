@@ -249,13 +249,51 @@ class PlaybackEngine {
       await _loadSource(p, url, headers: headers).timeout(timeout);
     } catch (e) {
       debugPrint('PlaybackEngine setUrl error: $e');
-      unawaited(p.stop().catchError((_) {}));
+      await _recoverActiveDeckAfterFailure(p);
       rethrow;
     }
     await _applyPlayerSettings(p);
     AudioDspService.instance.reapply();
     if (autoPlay) {
       unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine play error: $e')));
+    }
+  }
+
+  /// Stops a failed/timed-out player with a short bound; if the native player
+  /// stays wedged (e.g. ExoPlayer stuck in `prepare()`), replaces the deck
+  /// instance so subsequent track taps play cleanly.
+  Future<void> _recoverActiveDeckAfterFailure(AudioPlayer failed) async {
+    try {
+      await failed.stop().timeout(const Duration(milliseconds: 1200));
+      return;
+    } catch (e) {
+      debugPrint('PlaybackEngine deck stop hung/failed ($e); recreating deck');
+    }
+    if (_disposed) return;
+    final wasA = identical(failed, _playerA);
+    final wasB = identical(failed, _playerB);
+    if (!wasA && !wasB) return;
+    final deckKey = wasA ? 'A' : 'B';
+    unawaited(failed.dispose().catchError((_) {}));
+    try {
+      LifeOSJustAudioMediaKit.lastCreatedPlayerId = null;
+      final fresh = await _createPlayer(withPipeline: true, deckKey: deckKey);
+      final freshId = LifeOSJustAudioMediaKit.lastCreatedPlayerId;
+      if (wasA) {
+        _playerA = fresh;
+        _deckAId = freshId;
+      } else {
+        _playerB = fresh;
+        _deckBId = freshId;
+      }
+      _bindAndroidSessionStream(deckKey, fresh);
+      if (identical(activePlayer, fresh)) {
+        await _applyPlayerSettings(fresh);
+        AudioDspService.instance.attachPlayer(fresh);
+        onPlayerChanged?.call(fresh);
+      }
+    } catch (re) {
+      debugPrint('PlaybackEngine recreate deck error: $re');
     }
   }
 

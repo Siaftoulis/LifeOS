@@ -29,6 +29,8 @@ class DirectAudioStream {
     required this.itag,
     required this.expiresAt,
     required this.clientName,
+    this.mimeType = '',
+    this.contentLength = 0,
     this.title = '',
     this.artist = '',
     this.durationSec = 0,
@@ -42,6 +44,8 @@ class DirectAudioStream {
   final int itag;
   final DateTime expiresAt;
   final String clientName;
+  final String mimeType;
+  final int contentLength;
   final String title;
   final String artist;
   final int durationSec;
@@ -55,26 +59,31 @@ class DirectAudioStream {
 class _InnerTubeClientSpec {
   const _InnerTubeClientSpec({
     required this.name,
+    required this.clientId,
     required this.version,
     required this.userAgent,
     this.extraClientFields = const {},
   });
 
   final String name;
+  final String clientId;
   final String version;
   final String userAgent;
   final Map<String, dynamic> extraClientFields;
 }
 
 /// Resolves playable YouTube audio stream URLs directly on Android/Desktop
-/// via InnerTube `/player` using the device's own IP (~0.3–1.2s cold start),
-/// validating each candidate with a tiny byte-range probe so 403/bot-gated URLs
-/// never stall playback and fall back cleanly to the host daemon proxy.
+/// via InnerTube `/player` using the device's own IP, attaching fresh
+/// `visitorData` (from `sw.js_data`) + `X-YouTube-Client-Name` headers to avoid
+/// false `LOGIN_REQUIRED` bot checks on mobile networks, and validating each
+/// candidate with a tiny byte-range probe so 403/bot-gated URLs fall back
+/// cleanly to the host daemon proxy.
 class DirectYouTubeStreamResolver {
   DirectYouTubeStreamResolver({
     http.Client? client,
-    this.perClientTimeout = const Duration(milliseconds: 2500),
-    this.probeTimeout = const Duration(milliseconds: 1800),
+    this.perClientTimeout = const Duration(milliseconds: 4000),
+    this.probeTimeout = const Duration(milliseconds: 3000),
+    this.enableVisitorData = true,
   }) : _client = client ?? http.Client();
 
   static final DirectYouTubeStreamResolver instance = DirectYouTubeStreamResolver();
@@ -82,20 +91,28 @@ class DirectYouTubeStreamResolver {
   final http.Client _client;
   final Duration perClientTimeout;
   final Duration probeTimeout;
+  final bool enableVisitorData;
 
   final Map<String, DirectAudioStream> _cache = {};
   final Map<String, DirectVideoMetadata> _metadataCache = {};
   final Map<String, Future<DirectAudioStream?>> _inFlight = {};
 
+  String? _visitorData;
+  DateTime? _visitorExpiresAt;
+  Future<String?>? _visitorInFlight;
+
   static const _playerEndpoint =
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+  static const _swDataEndpoint = 'https://www.youtube.com/sw.js_data';
+  static final RegExp _visitorRegex = RegExp(r'"(Cg[A-Za-z0-9%_\-]{20,})"');
 
-  // Primary wave prioritizes IOS + ANDROID which return full videoDetails and
-  // direct non-ciphered audio formats without triggering VISIONOS/ANDROID_VR
-  // bot checks on music videos.
+  // Primary wave prioritizes IOS + ANDROID with visitorData + client-id headers,
+  // which return full videoDetails and direct non-ciphered audio formats
+  // without triggering VISIONOS/ANDROID_VR bot checks on music videos.
   static const List<_InnerTubeClientSpec> _primaryWave = [
     _InnerTubeClientSpec(
       name: 'IOS',
+      clientId: '5',
       version: '20.10.4',
       userAgent:
           'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
@@ -108,6 +125,7 @@ class DirectYouTubeStreamResolver {
     ),
     _InnerTubeClientSpec(
       name: 'ANDROID',
+      clientId: '3',
       version: '20.10.38',
       userAgent:
           'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
@@ -122,6 +140,7 @@ class DirectYouTubeStreamResolver {
   static const List<_InnerTubeClientSpec> _fallbackWave = [
     _InnerTubeClientSpec(
       name: 'ANDROID_VR',
+      clientId: '28',
       version: '1.61.48',
       userAgent:
           'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
@@ -133,6 +152,7 @@ class DirectYouTubeStreamResolver {
     ),
     _InnerTubeClientSpec(
       name: 'IOS',
+      clientId: '5',
       version: '21.03.3',
       userAgent:
           'com.google.ios.youtube/21.03.3 (iPhone17,2; U; CPU iOS 18_3_2 like Mac OS X;)',
@@ -206,6 +226,54 @@ class DirectYouTubeStreamResolver {
   void clearCache() {
     _cache.clear();
     _metadataCache.clear();
+    _visitorData = null;
+    _visitorExpiresAt = null;
+  }
+
+  /// Parses `visitorData` token out of `https://www.youtube.com/sw.js_data`.
+  @visibleForTesting
+  static String? parseVisitorData(String body) {
+    final m = _visitorRegex.firstMatch(body);
+    return m?.group(1);
+  }
+
+  Future<String?> _getVisitorData() async {
+    if (!enableVisitorData) return null;
+    final exp = _visitorExpiresAt;
+    if (_visitorData != null && exp != null && DateTime.now().isBefore(exp)) {
+      return _visitorData;
+    }
+    final pending = _visitorInFlight;
+    if (pending != null) return pending;
+
+    final fut = () async {
+      try {
+        final resp = await _client
+            .get(
+              Uri.parse(_swDataEndpoint),
+              headers: const {
+                'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+              },
+            )
+            .timeout(const Duration(seconds: 3));
+        if (resp.statusCode == 200) {
+          final parsed = parseVisitorData(utf8.decode(resp.bodyBytes));
+          if (parsed != null && parsed.isNotEmpty) {
+            _visitorData = parsed;
+            _visitorExpiresAt = DateTime.now().add(const Duration(minutes: 30));
+            return parsed;
+          }
+        }
+      } catch (e) {
+        debugPrint('DirectYouTubeStreamResolver visitorData note: $e');
+      } finally {
+        _visitorInFlight = null;
+      }
+      return null;
+    }();
+    _visitorInFlight = fut;
+    return fut;
   }
 
   void _rememberMetadata(String videoId, DirectVideoMetadata? meta) {
@@ -221,9 +289,10 @@ class DirectYouTubeStreamResolver {
     if (kIsWeb || !isYouTubeVideoId(videoId)) return null;
     final cached = getCachedMetadata(videoId);
     if (cached != null) return cached;
+    final visitor = await _getVisitorData();
     for (final spec in _primaryWave) {
       try {
-        final payload = await _fetchPlayerPayload(videoId, spec);
+        final payload = await _fetchPlayerPayload(videoId, spec, visitorData: visitor);
         if (payload == null) continue;
         final meta = parseVideoDetails(payload);
         if (meta != null && meta.title.isNotEmpty) {
@@ -264,6 +333,7 @@ class DirectYouTubeStreamResolver {
     String videoId,
     List<_InnerTubeClientSpec> wave, {
     required bool dataSaver,
+    String? visitorData,
   }) {
     final completer = Completer<DirectAudioStream?>();
     int remaining = wave.length;
@@ -271,12 +341,17 @@ class DirectYouTubeStreamResolver {
     for (final spec in wave) {
       () async {
         try {
-          final candidate = await _queryClient(videoId, spec, dataSaver: dataSaver);
+          final candidate = await _queryClient(
+            videoId,
+            spec,
+            dataSaver: dataSaver,
+            visitorData: visitorData,
+          );
           if (candidate != null && !completer.isCompleted) {
             final ok = await _probeStream(candidate);
             if (ok && !completer.isCompleted) {
               debugPrint(
-                  'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, low=$dataSaver)');
+                  'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, clen=${candidate.contentLength}, low=$dataSaver)');
               completer.complete(candidate);
               return;
             }
@@ -300,8 +375,14 @@ class DirectYouTubeStreamResolver {
     required bool dataSaver,
   }) async {
     final key = _cacheKey(videoId, dataSaver);
+    final visitor = await _getVisitorData();
     for (final wave in const [_primaryWave, _fallbackWave]) {
-      final winner = await _resolveWave(videoId, wave, dataSaver: dataSaver);
+      final winner = await _resolveWave(
+        videoId,
+        wave,
+        dataSaver: dataSaver,
+        visitorData: visitor,
+      );
       if (winner != null) {
         if (_cache.length >= 120) {
           _cache.remove(_cache.keys.first);
@@ -315,35 +396,46 @@ class DirectYouTubeStreamResolver {
 
   Future<Map<String, dynamic>?> _fetchPlayerPayload(
     String videoId,
-    _InnerTubeClientSpec spec,
-  ) async {
+    _InnerTubeClientSpec spec, {
+    String? visitorData,
+  }) async {
+    final clientMap = <String, dynamic>{
+      'clientName': spec.name,
+      'clientVersion': spec.version,
+      'hl': 'en',
+      'gl': 'GR',
+      if (visitorData != null && visitorData.isNotEmpty) 'visitorData': visitorData,
+      ...spec.extraClientFields,
+    };
+
     final body = jsonEncode({
       'videoId': videoId,
       'contentCheckOk': true,
       'racyCheckOk': true,
-      'context': {
-        'client': {
-          'clientName': spec.name,
-          'clientVersion': spec.version,
-          'hl': 'en',
-          'gl': 'GR',
-          ...spec.extraClientFields,
-        },
-      },
+      'context': {'client': clientMap},
     });
+
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'User-Agent': spec.userAgent,
+      'X-YouTube-Client-Name': spec.clientId,
+      'X-YouTube-Client-Version': spec.version,
+      if (visitorData != null && visitorData.isNotEmpty)
+        'X-Goog-Visitor-Id': visitorData,
+    };
 
     final resp = await _client
         .post(
           Uri.parse(_playerEndpoint),
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': spec.userAgent,
-          },
+          headers: headers,
           body: body,
         )
         .timeout(perClientTimeout);
 
-    if (resp.statusCode != 200) return null;
+    if (resp.statusCode != 200) {
+      debugPrint('DirectYouTubeStreamResolver ${spec.name} HTTP ${resp.statusCode} for $videoId');
+      return null;
+    }
     final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
     if (decoded is! Map<String, dynamic>) return null;
     return decoded;
@@ -353,12 +445,18 @@ class DirectYouTubeStreamResolver {
     String videoId,
     _InnerTubeClientSpec spec, {
     required bool dataSaver,
+    String? visitorData,
   }) async {
-    final decoded = await _fetchPlayerPayload(videoId, spec);
+    final decoded = await _fetchPlayerPayload(videoId, spec, visitorData: visitorData);
     if (decoded == null) return null;
     // Always retain videoDetails metadata so placeholder tracks self-heal even
     // if googlevideo.com stream probing fails and falls back to the server.
     _rememberMetadata(videoId, parseVideoDetails(decoded));
+    final ps = decoded['playabilityStatus'];
+    if (ps is Map && ps['status'] != 'OK') {
+      debugPrint(
+          'DirectYouTubeStreamResolver ${spec.name} $videoId status=${ps['status']} reason=${ps['reason']}');
+    }
     return parsePlayerAudioFormat(
       decoded,
       spec.name,
@@ -482,6 +580,7 @@ class DirectYouTubeStreamResolver {
     final itag = (best['itag'] as num?)?.toInt() ?? 0;
     final bitrate = (best['bitrate'] as num?)?.toInt() ?? 160000;
     final mime = best['mimeType']?.toString().toLowerCase() ?? '';
+    final contentLength = int.tryParse(best['contentLength']?.toString() ?? '') ?? 0;
     final streamType = mime.contains('opus')
         ? 'OPUS'
         : mime.contains('mp4')
@@ -510,6 +609,8 @@ class DirectYouTubeStreamResolver {
       itag: itag,
       expiresAt: expiresAt,
       clientName: clientName,
+      mimeType: mime,
+      contentLength: contentLength,
       title: meta?.title ?? '',
       artist: meta?.artist ?? '',
       durationSec: meta?.durationSec ?? 0,
@@ -524,9 +625,14 @@ class DirectYouTubeStreamResolver {
       req.headers['Range'] = 'bytes=0-1023';
       final streamed = await _client.send(req).timeout(probeTimeout);
       final ok = streamed.statusCode == 200 || streamed.statusCode == 206;
+      if (!ok) {
+        debugPrint(
+            'DirectYouTubeStreamResolver probe ${candidate.clientName} itag=${candidate.itag} HTTP ${streamed.statusCode}');
+      }
       unawaited(streamed.stream.drain<void>().catchError((_) {}));
       return ok;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('DirectYouTubeStreamResolver probe ${candidate.clientName} error: $e');
       return false;
     }
   }

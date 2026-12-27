@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../api_client.dart';
 import '../domain_repositories.dart';
 import 'automix_planner.dart';
+import 'direct_chunked_stream_proxy.dart';
 import 'direct_youtube_stream_resolver.dart';
 import 'playback_engine.dart';
 import 'playback_models.dart';
@@ -343,6 +344,7 @@ class PlaybackController extends ChangeNotifier {
   final Set<String> _deferredPrecacheIds = {};
   final Set<String> _deferredPrefetchIds = {};
   final Set<String> _directPendingServerCacheIds = {};
+  final Map<String, String> _directProxyUrlsByTrackId = {};
 
   void _flushDeferredPrecache() {
     if (_isLoadingTrack) return;
@@ -372,9 +374,9 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
-  /// Fast (~10ms on LAN/Tailscale) server-side disk-cache check that never
-  /// invokes yt-dlp or newpipe-bridge. Returns the server stream URL if the
-  /// track is already stored locally or cached on disk, or `null` otherwise.
+  /// Fast (~10ms on LAN, ~300–900ms on cellular/Tailscale) server-side disk-cache
+  /// check that never invokes yt-dlp or newpipe-bridge. Returns the server stream
+  /// URL if the track is already stored locally or cached on disk, or `null`.
   Future<({String url, String streamType})?> _checkServerDiskCache(String trackId) async {
     if (kIsWeb || !ApiClient.hasInstance || trackId.isEmpty) return null;
     if (_isDaemonLibraryLocal(trackId)) {
@@ -393,7 +395,7 @@ class PlaybackController extends ChangeNotifier {
       final res = await ApiClient.instance
           .getDaemonSlow(
               '/api/v1/music/resolve?cache_only=1&id=${Uri.encodeComponent(trackId)}')
-          .timeout(const Duration(milliseconds: 600));
+          .timeout(const Duration(milliseconds: 1500));
       if (res is Map) {
         final isLocal = res['local_library'] == true;
         final isDiskCached = res['disk_cached'] == true;
@@ -527,7 +529,7 @@ class PlaybackController extends ChangeNotifier {
         final res = await ApiClient.instance
             .getDaemonSlow(
                 '/api/v1/music/resolve?warm=1$prefetchParam&id=${Uri.encodeComponent(item.id)}')
-            .timeout(const Duration(seconds: 14));
+            .timeout(const Duration(seconds: 22));
         _warmedTrackIds.add(item.id);
         if (res is Map) {
           if (res['disk_cached'] == true) {
@@ -631,18 +633,26 @@ class PlaybackController extends ChangeNotifier {
       await playbackEngine.preloadStandby(fallbackUrl);
       return;
     }
-    if (DirectYouTubeStreamResolver.isYouTubeVideoId(nextItem.id)) {
-      final direct = await DirectYouTubeStreamResolver.instance
-          .resolve(nextItem.id, dataSaver: _dataSaver);
-      if (direct != null) {
-        await playbackEngine.preloadStandby(direct.url, headers: direct.headers);
-        return;
-      }
-    }
+    // 1. Server cache/vault first.
     final serverHit = await _checkServerDiskCache(nextItem.id);
     if (serverHit != null) {
       await playbackEngine.preloadStandby(serverHit.url);
       return;
+    }
+    // 2. Otherwise direct device stream through 512 KB chunked loopback proxy.
+    if (DirectYouTubeStreamResolver.isYouTubeVideoId(nextItem.id)) {
+      final direct = await DirectYouTubeStreamResolver.instance
+          .resolve(nextItem.id, dataSaver: _dataSaver);
+      if (direct != null) {
+        final proxyUrl = await DirectChunkedStreamProxy.instance.register(direct);
+        if (proxyUrl != null) {
+          _directProxyUrlsByTrackId[nextItem.id] = proxyUrl;
+          await playbackEngine.preloadStandby(proxyUrl);
+          return;
+        }
+        await playbackEngine.preloadStandby(direct.url, headers: direct.headers);
+        return;
+      }
     }
     await playbackEngine.preloadStandby(fallbackUrl);
   }
@@ -847,20 +857,24 @@ class PlaybackController extends ChangeNotifier {
   bool _isRemoteStreamUrl(String url) =>
       url.startsWith('http://') || url.startsWith('https://');
 
-  String _shortErrorReason(Object error) {
-    if (error is TimeoutException) return 'Timed out';
+  String _shortErrorReason(Object error, {bool isDirect = false}) {
+    if (error is TimeoutException) {
+      return isDirect ? 'Timed out (direct)' : 'Timed out (server)';
+    }
     final msg = error.toString();
     final lower = msg.toLowerCase();
     if (msg.contains('401') || lower.contains('unauthorized')) {
       return 'Session expired (401)';
     }
-    if (msg.contains('403')) return 'Stream expired (403)';
+    if (msg.contains('403')) {
+      return isDirect ? 'Direct stream blocked (403)' : 'Stream expired (403)';
+    }
     if (msg.contains('502') || msg.contains('503')) return 'Stream unavailable';
     if (msg.contains('404')) return 'Track not found';
     if (msg.contains('SocketException') || msg.contains('Connection refused')) {
-      return 'Server unreachable';
+      return isDirect ? 'Direct connection failed' : 'Server unreachable';
     }
-    return 'Playback failed';
+    return isDirect ? 'Direct playback failed' : 'Playback failed';
   }
 
   Future<void> _playAt(int i, {bool isAutoSkip = false}) async {
@@ -924,11 +938,15 @@ class PlaybackController extends ChangeNotifier {
       final swapped = await playbackEngine.switchToStandbyIfPreloaded(standbyUrl);
       if (swapped && token == _playToken) {
         final directCached = DirectYouTubeStreamResolver.instance.getCached(item.id);
-        final usedDirect = directCached != null && standbyUrl == directCached.url;
+        final directProxyUrl = _directProxyUrlsByTrackId[item.id];
+        final usedDirect = directCached != null &&
+            (standbyUrl == directCached.url || standbyUrl == directProxyUrl);
         if (usedDirect) {
           _activeStreamType = 'DIRECT';
           _activeBitrate = directCached.bitrate;
-          _directPendingServerCacheIds.add(item.id);
+          if (!_dataSaver) {
+            _directPendingServerCacheIds.add(item.id);
+          }
         }
         _isLoadingTrack = false;
         _optimisticPlaying = null;
@@ -951,14 +969,21 @@ class PlaybackController extends ChangeNotifier {
     final isLocalOrOffline = _isDeviceLocalItem(item);
     final isDaemonLocal = _isDaemonLibraryLocal(item.id);
     if (!kIsWeb && !isLocalOrOffline && !isDaemonLocal) {
-      if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
-        // 1. ReVanced/YouTube Music-style direct resolution on the device's own IP first:
-        //    zero dependence on Tailscale / home server latency or slow yt-dlp when on the road.
+      // Step 1: Check if already cached/saved on the server (1500ms cellular-friendly timeout).
+      final serverHit = await _checkServerDiskCache(item.id);
+      if (token != _playToken) return;
+      if (serverHit != null) {
+        targetUrl = serverHit.url;
+        _activeStreamType = serverHit.streamType;
+        _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
+        notifyListeners();
+      } else if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
+        // Step 2: Not cached on server — stream directly to the device via YouTube
+        // InnerTube (with visitorData) + 512 KB chunked loopback proxy (~12 Mbps
+        // instead of throttled ~0.25 Mbps NO_RANGE), then cache on server in background.
         final direct = await DirectYouTubeStreamResolver.instance
             .resolve(item.id, dataSaver: _dataSaver);
         if (token != _playToken) return;
-        // Immediately heal legacy "Track <id>" / "Unknown Artist" placeholders from
-        // InnerTube videoDetails or cached repository metadata.
         _applyMetadataHeal(
           i,
           token,
@@ -966,8 +991,16 @@ class PlaybackController extends ChangeNotifier {
           meta: DirectYouTubeStreamResolver.instance.getCachedMetadata(item.id),
         );
         if (direct != null) {
-          targetUrl = direct.url;
-          targetHeaders = direct.headers;
+          final proxyUrl = await DirectChunkedStreamProxy.instance.register(direct);
+          if (token != _playToken) return;
+          if (proxyUrl != null) {
+            _directProxyUrlsByTrackId[item.id] = proxyUrl;
+            targetUrl = proxyUrl;
+            targetHeaders = null;
+          } else {
+            targetUrl = direct.url;
+            targetHeaders = direct.headers;
+          }
           usingDirectStream = true;
           _activeStreamType = 'DIRECT';
           _activeBitrate = direct.bitrate;
@@ -976,35 +1009,8 @@ class PlaybackController extends ChangeNotifier {
           }
           notifyListeners();
         } else {
-          // 2. Direct stream unavailable (e.g. datacenter IP / bot check / live stream):
-          //    check fast server disk cache (~600ms) before bounded yt-dlp fallback.
-          final serverHit = await _checkServerDiskCache(item.id);
-          if (token != _playToken) return;
-          if (serverHit != null) {
-            targetUrl = serverHit.url;
-            _activeStreamType = serverHit.streamType;
-            _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
-            notifyListeners();
-          } else {
-            final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
-            if (token != _playToken) return;
-            if (warmed != null) {
-              targetUrl = warmed.url;
-              if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
-              if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
-              notifyListeners();
-            }
-          }
-        }
-      } else {
-        final serverHit = await _checkServerDiskCache(item.id);
-        if (token != _playToken) return;
-        if (serverHit != null) {
-          targetUrl = serverHit.url;
-          _activeStreamType = serverHit.streamType;
-          _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
-          notifyListeners();
-        } else {
+          // Step 3: Direct extraction unavailable (e.g. bot check / PoToken / CGNAT) —
+          // fall back to server live proxy, which tees bytes to server disk for next time.
           final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
           if (token != _playToken) return;
           if (warmed != null) {
@@ -1013,6 +1019,15 @@ class PlaybackController extends ChangeNotifier {
             if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
             notifyListeners();
           }
+        }
+      } else {
+        final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
+        if (token != _playToken) return;
+        if (warmed != null) {
+          targetUrl = warmed.url;
+          if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
+          if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
+          notifyListeners();
         }
       }
       // If placeholder title/artist remain after stream selection, heal in background.
@@ -1024,14 +1039,11 @@ class PlaybackController extends ChangeNotifier {
     }
 
     Object? lastError;
-    // Direct gets 1 fallback attempt (fast server cache check or single bounded 14s proxy).
-    // Non-direct remote streams get 1 bounded attempt so dead servers never stall 1-2 minutes.
+    // Direct gets 1 fallback attempt (server live proxy). Server proxy gets 1 bounded attempt.
     final maxAttempts = _isRemoteStreamUrl(targetUrl) ? (usingDirectStream ? 2 : 1) : 1;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
-      // Arm watchdog strictly around the active setUrl load so fallback warm-up
-      // never gets killed prematurely while the player is intentionally idle.
       final attemptTimeout =
-          usingDirectStream ? loadTimeout : const Duration(seconds: 14);
+          usingDirectStream ? loadTimeout : const Duration(seconds: 20);
       _startWatchdog(token, i, item, isAutoSkip: isAutoSkip);
       try {
         await playbackEngine
@@ -1066,34 +1078,26 @@ class PlaybackController extends ChangeNotifier {
       } catch (e) {
         _watchdogTimer?.cancel();
         lastError = e;
-        debugPrint('Music playback setUrl attempt ${attempt + 1}/$maxAttempts failed: $e');
+        debugPrint('Music playback setUrl attempt ${attempt + 1}/$maxAttempts (direct=$usingDirectStream) failed: $e');
         if (token != _playToken || !_userWantsPlay) return;
         if (attempt + 1 < maxAttempts) {
           if (usingDirectStream) {
-            // Direct stream failed (e.g. 403/network): evict and fall back cleanly to server cache/proxy.
+            // Direct stream failed (e.g. 403/network): evict and fall back cleanly to server proxy.
             DirectYouTubeStreamResolver.instance.evict(item.id);
+            _directProxyUrlsByTrackId.remove(item.id);
             _directPendingServerCacheIds.remove(item.id);
             usingDirectStream = false;
             targetHeaders = null;
             targetUrl = playUrl;
             _activeStreamType = 'OPUS';
             notifyListeners();
-            final serverHit = await _checkServerDiskCache(item.id);
+            final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
             if (token != _playToken || !_userWantsPlay) return;
-            if (serverHit != null) {
-              targetUrl = serverHit.url;
-              _activeStreamType = serverHit.streamType;
-              _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
+            if (warmed != null) {
+              targetUrl = warmed.url;
+              if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
+              if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
               notifyListeners();
-            } else {
-              final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
-              if (token != _playToken || !_userWantsPlay) return;
-              if (warmed != null) {
-                targetUrl = warmed.url;
-                if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
-                if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
-                notifyListeners();
-              }
             }
           }
         }
@@ -1107,6 +1111,7 @@ class PlaybackController extends ChangeNotifier {
         item,
         lastError,
         isAutoSkip: isAutoSkip,
+        isDirect: usingDirectStream,
       );
     }
   }
@@ -1213,11 +1218,16 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
-  /// Returns whichever URL (server proxy/vault or cached direct YouTube stream)
-  /// is currently confirmed ready on the standby deck, or `null`.
+  /// Returns whichever URL (server proxy/vault, loopback chunked direct proxy,
+  /// or cached direct YouTube stream) is currently confirmed ready on the
+  /// standby deck, or `null`.
   String? _readyStandbyUrlFor(PlaybackItem item) {
     final proxyUrl = _resolvePlaybackUrl(item);
     if (playbackEngine.isStandbyReadyFor(proxyUrl)) return proxyUrl;
+    final loopbackUrl = _directProxyUrlsByTrackId[item.id];
+    if (loopbackUrl != null && playbackEngine.isStandbyReadyFor(loopbackUrl)) {
+      return loopbackUrl;
+    }
     final directUrl = DirectYouTubeStreamResolver.instance.getCached(item.id)?.url;
     if (directUrl != null && playbackEngine.isStandbyReadyFor(directUrl)) {
       return directUrl;
@@ -1231,6 +1241,7 @@ class PlaybackController extends ChangeNotifier {
     PlaybackItem item,
     Object error, {
     bool isAutoSkip = false,
+    bool isDirect = false,
   }) async {
     if (token != _playToken) return;
     _watchdogTimer?.cancel();
@@ -1239,16 +1250,17 @@ class PlaybackController extends ChangeNotifier {
     _optimisticPlaying = null;
 
     try {
-      await playbackEngine.stop();
+      await playbackEngine.stop().timeout(const Duration(milliseconds: 1500));
     } catch (_) {}
 
     if (token != _playToken) return;
 
-    final reason = _shortErrorReason(error);
+    final reason = _shortErrorReason(error, isDirect: isDirect);
     _consecutiveFailures++;
     // The cached stream URL may be stale: resolve it again on the next try.
     _warmedTrackIds.remove(item.id);
     _directPendingServerCacheIds.remove(item.id);
+    _directProxyUrlsByTrackId.remove(item.id);
     DirectYouTubeStreamResolver.instance.evict(item.id);
 
     // Only auto-skip during background/auto-advance playback — never silently

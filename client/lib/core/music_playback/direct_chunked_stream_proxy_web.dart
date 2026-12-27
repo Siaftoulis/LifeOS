@@ -1,0 +1,9 @@
+import 'direct_youtube_stream_resolver.dart';
+
+/// Web stub (browsers handle streaming directly without loopback proxy).
+class DirectChunkedStreamProxy {
+  DirectChunkedStreamProxy._();
+  static final DirectChunkedStreamProxy instance = DirectChunkedStreamProxy._();
+
+  Future<String?> register(DirectAudioStream stream) async => null;
+}

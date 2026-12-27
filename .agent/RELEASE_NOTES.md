@@ -1,3 +1,17 @@
+## LifeOS v2.2.9-g (Build #112)
+
+### Direct Mobile YouTube Streaming Fix (Chunked Loopback Proxy & visitorData)
+* **Bypassed 50x YouTube `NO_RANGE` Throttling via `DirectChunkedStreamProxy`**: Added a loopback HTTP proxy (`127.0.0.1:<ephemeral>`, `client/lib/core/music_playback/direct_chunked_stream_proxy*.dart`) that translates ExoPlayer/mpv open-ended and ranged requests into bounded `512 KB` `Range: bytes=start-end` requests against `googlevideo.com`. Live benchmarks showed `NO_RANGE` throttled to ~255 kbps (`16.3s` per 512 KB, causing `15s` timeouts), whereas `512 KB` chunked `Range` streamed a full `3.43 MB` track in `2.27s` (`12.11 Mbps`).
+* **Added `visitorData` & Client-ID Headers to `DirectYouTubeStreamResolver`**: Fetched and cached fresh `visitorData` from `https://www.youtube.com/sw.js_data` (30-minute TTL, singleflight) and attached `X-Goog-Visitor-Id`, `X-YouTube-Client-Name`, `X-YouTube-Client-Version`, and `context.client.visitorData` on every InnerTube `/player` request, unblocking bot-gated music videos (such as `p2xJOQIdIFM`) from `LOGIN_REQUIRED` to `status=OK`. Captured `contentLength` and `mimeType`, and raised cellular-friendly timeouts (`perClientTimeout=4s`, `probeTimeout=3s`).
+* **Restored Exact 3-Step Streaming Order**: Updated `PlaybackController._playAt` and `_preloadStandbyHybrid` to check the server cache/vault first (`1500ms` mobile-friendly timeout), stream uncached YouTube tracks directly to the device through `DirectChunkedStreamProxy`, trigger background server caching (`prefetch=1`) once playback starts (when Data Saver is off), and fall back cleanly to the server live proxy (`22s` warm-up, `20s` load) only if direct extraction or playback is blocked (`403`/PoToken).
+* **Prevented Wedged ExoPlayer After Timeouts**: Updated `PlaybackEngine.setUrl` to await a bounded `1200ms` `stop()` on failure/timeout and automatically recreate the deck `AudioPlayer` instance (re-binding Android audio session and DSP) if `stop()` hangs, fixing silent subsequent track taps after failed loads. Bounded `playbackEngine.stop()` to `1500ms` in `_handlePlaybackFailure`.
+* **Honest Source Badges & Timeout Labels**: Updated `_shortErrorReason` to distinguish `Timed out (direct)` vs `Timed out (server)` and updated the Now Playing badge to show `LOCAL VAULT`, `DIRECT YT`, `SERVER CACHE`, `SERVER VAULT`, or `SERVER PROXY`.
+
+### Tests
+* Extended `client/test/direct_youtube_resolver_test.dart` with `visitorData` + `X-Goog-Visitor-Id` + `X-YouTube-Client-Name` header checks, `contentLength`/`mimeType` parsing, and an end-to-end `DirectChunkedStreamProxy` test verifying both open-ended `GET` and `206` partial range streaming using bounded upstream `Range` chunks.
+
+---
+
 ## LifeOS v2.2.9-f (Build #111)
 
 ### Direct-First YouTube Music Streaming & Automatic Metadata Healing
