@@ -16,10 +16,10 @@ import kotlin.math.abs
  * ExoPlayer deck's real audioSessionId:
  * - API 28+: DynamicsProcessing using VARIANT_FAVOR_TIME_RESOLUTION (clean
  *   low-latency processing without Xiaomi/HyperOS FFT static/crackle bugs),
- *   automatic peak headroom compensation (prevents clipping/static at any EQ
- *   boost), 10-band float PreEQ (including Tone Bass/Treble), 3-band DJ
- *   Isolator PostEQ (enabled ONLY during active Automix blends), and a gentle
- *   transparent stereo Limiter (4:1, 8ms attack, 120ms release, -1.0 dBFS).
+ *   honoring explicit Preamp gain (only pulling back when Auto Preamp is ON),
+ *   Poweramp-style musical 10-band float PreEQ with punchy Bass/Treble shelves,
+ *   3-band DJ Isolator PostEQ (enabled ONLY during active Automix blends), and
+ *   a transparent peak Limiter (6:1, 4ms attack, 100ms release, -0.5 dBFS).
  * - Legacy fallback (API 26–27 or devices without DynamicsProcessing):
  *   AndroidEqualizer (5-band) + BassBoost.
  *
@@ -39,9 +39,9 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
         // DJ 3-band Isolator upper cutoff frequencies (Low / Mid / High).
         private val ISOLATOR_CUTOFFS = floatArrayOf(250f, 3200f, 20000f)
 
-        private const val MAX_BAND_GAIN_DB = 12f
-        private const val MIN_BAND_GAIN_DB = -12f
-        private const val MAX_VIRTUALIZER_STRENGTH = 450f
+        private const val MAX_BAND_GAIN_DB = 15f
+        private const val MIN_BAND_GAIN_DB = -15f
+        private const val MAX_VIRTUALIZER_STRENGTH = 650f
     }
 
     private class SessionEffects(
@@ -258,15 +258,16 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             }
             dp.setPostEqAllChannelsTo(postEq)
 
-            // Gentle, transparent peak protection (avoids harsh 10:1 2ms pumping/buzz).
+            // Poweramp-style transparent peak limiter: keeps full loudness while
+            // catching instantaneous peaks right below 0 dBFS to avoid crackle.
             val limiter = DynamicsProcessing.Limiter(
                 true,
                 false,
                 0,
-                8.0f,
-                120.0f,
                 4.0f,
-                -1.0f,
+                100.0f,
+                6.0f,
+                -0.5f,
                 0.0f
             )
             dp.setLimiterAllChannelsTo(limiter)
@@ -340,35 +341,30 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             }
             if (!shouldEnable) return
 
-            // Compute all 10 floating-point PreEQ band gains (user EQ + subtle Tone shelf).
-            val bassDb = if (enabled && toneEnabled) bassBoost * 5.0f else 0f
-            val trebleDb = if (enabled && toneEnabled) trebleBoost * 5.5f else 0f
+            // Poweramp-style musical Bass & Treble shelves inside float PreEQ
+            // (deep punchy low-end + crisp airy highs with zero Q15 BassBoost crackle).
+            val bassDb = if (enabled && toneEnabled) bassBoost * 10.5f else 0f
+            val trebleDb = if (enabled && toneEnabled) trebleBoost * 10.5f else 0f
             val targetGains = FloatArray(10)
-            var maxPositiveBoost = 0f
             for (i in 0 until 10) {
                 val raw = if (enabled) bands[i] else 0f
                 val toneOffset = when (i) {
-                    0 -> bassDb
-                    1 -> bassDb * 0.70f
-                    2 -> bassDb * 0.30f
-                    7 -> trebleDb * 0.35f
-                    8 -> trebleDb * 0.72f
-                    9 -> trebleDb
+                    0 -> bassDb          // 31.25 Hz sub punch
+                    1 -> bassDb          // 62.5 Hz chest kick
+                    2 -> bassDb * 0.62f  // 125 Hz warm body
+                    3 -> bassDb * 0.20f  // 250 Hz subtle fullness
+                    7 -> trebleDb * 0.25f // 4 kHz presence
+                    8 -> trebleDb * 0.72f // 8 kHz crispness
+                    9 -> trebleDb         // 16 kHz air/sparkle
                     else -> 0f
                 }
-                val g = (raw + toneOffset).coerceIn(MIN_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
-                targetGains[i] = g
-                if (g > maxPositiveBoost) maxPositiveBoost = g
+                targetGains[i] = (raw + toneOffset).coerceIn(MIN_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
             }
 
-            // Automatic headroom guard: pull input gain down by the peak positive EQ
-            // boost (and never drive input above 0 dBFS) so loud tracks never clip into
-            // digital static or overdrive the limiter.
-            val targetInputGain = if (enabled) {
-                (preampDb - maxPositiveBoost).coerceIn(-18f, 0f)
-            } else {
-                0f
-            }
+            // Honor exact Preamp value sent from Dart (Dart's effectivePreamp already
+            // pulls back when the user explicitly turns ON Auto Preamp). Do NOT
+            // silently duck overall volume when Bass/Treble/EQ bands are raised.
+            val targetInputGain = if (enabled) preampDb.coerceIn(-15f, 12f) else 0f
             if (fx.lastInputGainDb.isNaN() || abs(fx.lastInputGainDb - targetInputGain) >= 0.05f) {
                 dp.setInputGainAllChannelsTo(targetInputGain)
                 fx.lastInputGainDb = targetInputGain
@@ -405,10 +401,10 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                     true,
                     wantLimiter,
                     0,
-                    8.0f,
-                    120.0f,
                     4.0f,
-                    -1.0f,
+                    100.0f,
+                    6.0f,
+                    -0.5f,
                     0.0f
                 )
                 dp.setLimiterAllChannelsTo(limiter)

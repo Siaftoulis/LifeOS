@@ -730,12 +730,8 @@ class AudioDspService {
       (_bands[6], _bands[7] + trebleGain * 0.5),          // → 3.6 kHz (High-mids)
       (_bands[8] + trebleGain * 0.8, _bands[9] + trebleGain), // → 14 kHz (Air/Highs)
     ];
-    final raw = pairs
-        .map((p) => (p.$1 + p.$2) / 2.0 + pre)
-        .toList();
-    final maxPos = raw.fold<double>(0.0, (m, g) => g > m ? g : m);
-    return raw
-        .map((g) => (g - maxPos).clamp(-15.0, 0.0))
+    return pairs
+        .map((p) => ((p.$1 + p.$2) / 2.0 + pre).clamp(-15.0, 15.0))
         .toList();
   }
 

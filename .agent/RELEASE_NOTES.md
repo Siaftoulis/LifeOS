@@ -1,3 +1,12 @@
+## LifeOS v2.2.9-i (Build #114)
+
+### Poweramp-Accurate Equalizer Response (Removed Hidden Volume Ducking)
+* **Fixed Bass & Treble Lowering Overall Volume**: Removed the forced `maxPositiveBoost` input-gain pullback and `<= 0 dBFS` clamp in `AndroidDspBridge.kt` and the legacy `_mappedAndroidGains()` fallback in `audio_dsp_service.dart`. Raising Bass, Treble, or EQ bands now delivers true audible boosts at full loudness, matching Poweramp; input gain pullback only activates when the user explicitly turns on the **Auto Preamp** toggle.
+* **Poweramp-Style Musical Bass & Treble Tone Shelves**: Shaped Bass (`up to +10.5 dB` across `31.25 Hz`, `62.5 Hz` full, `125 Hz` `62%`, `250 Hz` `20%`) and Treble (`up to +10.5 dB` across `4 kHz` `25%`, `8 kHz` `72%`, `16 kHz` full) inside floating-point `DynamicsProcessing` PreEQ with widened `-15..+15 dB` band range so Tone shelves stack naturally on top of EQ presets without squashing flat or introducing Q15 `BassBoost` crackle.
+* **Transparent Poweramp Peak Limiter & Fuller StereoX**: Tuned the stereo `DynamicsProcessing.Limiter` to `-0.5 dBFS`, `6:1`, `4ms` attack, `100ms` release (keeping full song loudness while cleanly catching peaks right before digital `0 dBFS`). Raised the gentle `Virtualizer` StereoX cap from `45%` to `65%` while keeping `VARIANT_FAVOR_TIME_RESOLUTION` and avoiding `forceVirtualizationMode(AUTO)` to prevent Xiaomi/HyperOS static.
+
+---
+
 ## LifeOS v2.2.9-h (Build #113)
 
 ### Android Equalizer Static & Distortion Fix
