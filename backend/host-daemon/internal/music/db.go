@@ -18,7 +18,11 @@ func InitDB(dataDir string) error {
 	dbPath := filepath.Join(dataDir, "media.db")
 	log.Printf("Initializing media database at %s", dbPath)
 
-	db, err := sql.Open("sqlite", dbPath)
+	// Apply WAL and busy_timeout via DSN _pragma parameters so every pooled
+	// connection created by database/sql inherits them (db.Exec only configures
+	// a single connection, causing SQLITE_BUSY under concurrent queue writes).
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return fmt.Errorf("failed to open media db: %v", err)
 	}

@@ -14,6 +14,7 @@
 * **Folders / Artists / Albums / Genres Views**: Upgraded both `OfflineTracksSliver` and `PhoneSongsSliver` with segmented view pills (`All`, `Folders`, `Artists`, `Albums`, `Genres`), drill-down headers with `Back` + `Play All`, and folder/artist subtitles. Merged normalized offline downloads and device `SongModel` tracks (honoring `SongModel.genre`) into the Library `Artists` and `Genres` tabs, and delegated `MusicDashboardWidget.classifyTrackGenre` to `LocalLibraryOrganizer`.
 
 ### Tests & CI Fix
+* **Fixed `SQLITE_BUSY` Race in Daemon Music DB**: Passed `?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)` in the `modernc.org/sqlite` DSN in `backend/host-daemon/internal/music/db.go` so every pooled connection inherits `busy_timeout = 5000`, resolving the concurrent `CancelDownload` / `processNextDownload` lock error in `TestDownloadQueueCancellationWhileRunning`. Added `TestInitDBBusyTimeoutAppliesToEveryConnection` in `backend/host-daemon/internal/music/queue_test.go`.
 * **Fixed `v2.2.9-e` CI Unit Test Failure**: Updated `client/test/poweramp_dsp_and_metadata_test.dart` to assert the real `aecho=` and `lowpass=` reverb chain instead of the removed `freeverb=` filter.
 * Updated `client/test/direct_youtube_resolver_test.dart` for `IOS`/`ANDROID` primary wave, `bytes=0-1023` probing, UTF-8 Greek `videoDetails` retention, and placeholder detection helpers.
 * Added `client/test/local_library_organizer_test.dart` covering folder parsing, tag/filename normalization, genre priority, and multi-axis grouping.

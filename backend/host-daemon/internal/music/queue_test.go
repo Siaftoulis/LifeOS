@@ -2,6 +2,7 @@ package music
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 )
@@ -176,5 +177,30 @@ func TestDownloadQueueCancellationWhileRunning(t *testing.T) {
 	err = DB.QueryRow("SELECT status FROM download_queue WHERE id = ?", queueID).Scan(&status)
 	if err != nil || status != "cancelled" {
 		t.Fatalf("expected status 'cancelled', got %q", status)
+	}
+}
+
+func TestInitDBBusyTimeoutAppliesToEveryConnection(t *testing.T) {
+	setupTestDB(t)
+	ctx := context.Background()
+	c1, err := DB.Conn(ctx)
+	if err != nil {
+		t.Fatalf("open conn 1: %v", err)
+	}
+	defer c1.Close()
+	c2, err := DB.Conn(ctx)
+	if err != nil {
+		t.Fatalf("open conn 2: %v", err)
+	}
+	defer c2.Close()
+
+	for i, conn := range []*sql.Conn{c1, c2} {
+		var timeout int
+		if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout;").Scan(&timeout); err != nil {
+			t.Fatalf("conn %d query busy_timeout: %v", i+1, err)
+		}
+		if timeout != 5000 {
+			t.Fatalf("conn %d expected busy_timeout=5000, got %d", i+1, timeout)
+		}
 	}
 }
