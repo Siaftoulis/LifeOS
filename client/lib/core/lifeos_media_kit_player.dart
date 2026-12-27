@@ -58,6 +58,21 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
     }
   }
 
+  Future<void> _configureMpvSeekProperties() async {
+    try {
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        await (platform as dynamic).setProperty('force-seekable', 'yes');
+        await (platform as dynamic).setProperty(
+          'demuxer-lavf-o',
+          'reconnect=1,reconnect_streamed=1,reconnect_on_http_error=4xx,5xx',
+        );
+      }
+    } catch (e) {
+      _logger.fine('LifeOSMediaKitPlayer mpv seek/reconnect props note: $e');
+    }
+  }
+
   LifeOSMediaKitPlayer(super.id) {
     _player = Player(
       configuration: PlayerConfiguration(
@@ -77,6 +92,7 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
         bufferSize: 32 * 1024 * 1024,
         logLevel: MPVLogLevel.error,
         ready: () {
+          unawaited(_configureMpvSeekProperties());
           if (!_readyCompleter.isCompleted) {
             _readyCompleter.complete();
           }
@@ -150,9 +166,9 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
         _dataController.add(PlayerDataMessage(volume: volume / 100.0));
       }),
       _player.stream.completed.listen((completed) {
+        if (!completed) return;
         _bufferedPosition = _position = Duration.zero;
-        if (completed &&
-            _currentIndex == _player.state.playlist.medias.length - 1 &&
+        if (_currentIndex == _player.state.playlist.medias.length - 1 &&
             _player.state.playlistMode == PlaylistMode.none) {
           _processingState = ProcessingStateMessage.completed;
         }

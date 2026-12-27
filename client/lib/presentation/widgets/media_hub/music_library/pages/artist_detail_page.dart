@@ -42,6 +42,7 @@ class ArtistDetailPage extends StatefulWidget {
 
 class _ArtistDetailPageState extends State<ArtistDetailPage> {
   ArtistDetail? _detail;
+  List<MusicTrack> _cachedLibraryMatches = const [];
   bool _loading = true;
   bool _bioExpanded = false;
   bool _showAllSongs = false;
@@ -60,6 +61,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   @override
   void initState() {
     super.initState();
+    _cachedLibraryMatches = _computeLibraryMatches(null);
     _load();
   }
 
@@ -70,8 +72,10 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
       name: widget.artistName,
     );
     if (!mounted) return;
+    final libMatches = _computeLibraryMatches(res);
     setState(() {
       _detail = res;
+      _cachedLibraryMatches = libMatches;
       _loading = false;
     });
   }
@@ -87,10 +91,10 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
     );
   }
 
-  List<MusicTrack> _libraryMatches() {
+  List<MusicTrack> _computeLibraryMatches(ArtistDetail? detail) {
     final needle = (widget.artistName.isNotEmpty
             ? widget.artistName
-            : (_detail?.name ?? ''))
+            : (detail?.name ?? ''))
         .trim()
         .toLowerCase();
     if (needle.isEmpty) return const [];
@@ -109,6 +113,9 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
     final heroThumb = (detail?.thumbnail.isNotEmpty == true)
         ? detail!.thumbnail
         : (widget.thumbnailHint ?? '');
+    final sanitizedHeroBanner = heroThumb.isNotEmpty
+        ? sanitizeMusicThumbnailUrl(heroThumb, maxSize: 720)
+        : '';
     final topSongs = detail?.topSongs ?? const <MusicTrack>[];
     final albums = detail?.albums ?? const <AlbumSummary>[];
     final singles = detail?.singles ?? const <AlbumSummary>[];
@@ -117,7 +124,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
     final playlists = detail?.playlists ?? const <PlaylistSummary>[];
     final featuredOn = detail?.featuredOn ?? const <PlaylistSummary>[];
     final related = detail?.relatedArtists ?? const <ArtistSummary>[];
-    final libTracks = _libraryMatches();
+    final libTracks = _cachedLibraryMatches;
     final playable = topSongs.isNotEmpty ? topSongs : libTracks;
     final visibleSongs = (!_showAllSongs && topSongs.length > 5)
         ? topSongs.take(5).toList()
@@ -183,45 +190,45 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                   ],
                 ),
               ),
-              background: Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (heroThumb.isNotEmpty)
-                    Image.network(
-                      heroThumb,
-                      fit: BoxFit.cover,
-                      alignment: Alignment.topCenter,
-                      cacheWidth: 720,
-                      filterQuality: FilterQuality.medium,
-                      gaplessPlayback: true,
-                      errorBuilder: (_, __, ___) => Container(color: skin.bg1),
-                    )
-                  else
-                    Container(color: skin.bg1),
-                  Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.black.withValues(alpha: 0.2),
-                          skin.bg0.withValues(alpha: 0.55),
-                          skin.bg0,
-                        ],
-                        stops: const [0.0, 0.65, 1.0],
+              background: RepaintBoundary(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (sanitizedHeroBanner.isNotEmpty)
+                      Image.network(
+                        sanitizedHeroBanner,
+                        fit: BoxFit.cover,
+                        alignment: Alignment.topCenter,
+                        cacheWidth: 720,
+                        filterQuality: FilterQuality.medium,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, __, ___) =>
+                            Container(color: skin.bg1),
+                      )
+                    else
+                      Container(color: skin.bg1),
+                    Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.2),
+                            skin.bg0.withValues(alpha: 0.55),
+                            skin.bg0,
+                          ],
+                          stops: const [0.0, 0.65, 1.0],
+                        ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: 20,
-                    right: 20,
-                    bottom: 54,
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Hero(
-                          tag: 'artist_avatar_${widget.artistId ?? heroName}',
-                          child: Container(
+                    Positioned(
+                      left: 20,
+                      right: 20,
+                      bottom: 54,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Container(
                             width: 100,
                             height: 100,
                             decoration: BoxDecoration(
@@ -229,30 +236,23 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                               border: Border.all(
                                   color: Colors.white.withValues(alpha: 0.22),
                                   width: 2),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.5),
-                                  blurRadius: 24,
-                                  offset: const Offset(0, 10),
-                                ),
-                              ],
                             ),
-                            child: ClipOval(
-                              child: heroThumb.isNotEmpty
-                                  ? MusicCoverArt(
-                                      url: heroThumb,
-                                      size: 100,
-                                      borderRadius: 50,
-                                    )
-                                  : Container(
+                            child: heroThumb.isNotEmpty
+                                ? MusicCoverArt(
+                                    url: heroThumb,
+                                    size: 96,
+                                    borderRadius: 48,
+                                    showShadow: false,
+                                  )
+                                : ClipOval(
+                                    child: Container(
                                       color: skin.bg2,
                                       child: Icon(Icons.person_rounded,
                                           size: 46, color: skin.aqua),
                                     ),
-                            ),
+                                  ),
                           ),
-                        ),
-                        const SizedBox(width: 14),
+                          const SizedBox(width: 14),
                         Expanded(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -319,6 +319,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                     ),
                   ),
                 ],
+              ),
               ),
             ),
           ),
@@ -506,10 +507,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
               delegate: SliverChildBuilderDelegate(
                 (context, i) {
                   final t = visibleSongs[i];
-                  return PowerampStaggeredEntrance(
-                    index: i,
-                    child: _buildTrackRow(context, t, topSongs, i, skin),
-                  );
+                  return _buildTrackRow(context, t, topSongs, i, skin);
                 },
                 childCount: visibleSongs.length,
               ),
@@ -603,38 +601,38 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
               ),
             ),
             SliverToBoxAdapter(
-              child: SizedBox(
-                height: 158,
-                child: ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  scrollDirection: Axis.horizontal,
-                  itemCount: related.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 14),
-                  itemBuilder: (context, i) {
-                    final a = related[i];
-                    return PowerampStaggeredEntrance(
-                      index: i,
-                      child: PowerampPressScale(
+              child: RepaintBoundary(
+                child: SizedBox(
+                  height: 158,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: related.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 14),
+                    itemBuilder: (context, i) {
+                      final a = related[i];
+                      return PowerampPressScale(
                         onTap: () => widget.onOpenArtist(a),
                         child: SizedBox(
                           width: 96,
                           child: Column(
                             children: [
-                              ClipOval(
-                                child: a.thumbnail.isNotEmpty
-                                    ? MusicCoverArt(
-                                        url: a.thumbnail,
-                                        size: 92,
-                                        borderRadius: 46,
-                                      )
-                                    : Container(
+                              a.thumbnail.isNotEmpty
+                                  ? MusicCoverArt(
+                                      url: a.thumbnail,
+                                      size: 92,
+                                      borderRadius: 46,
+                                      showShadow: false,
+                                    )
+                                  : ClipOval(
+                                      child: Container(
                                         width: 92,
                                         height: 92,
                                         color: skin.bg2,
                                         child: Icon(Icons.person_rounded,
                                             color: skin.aqua, size: 38),
                                       ),
-                              ),
+                                    ),
                               const SizedBox(height: 8),
                               Text(
                                 a.name,
@@ -660,9 +658,9 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                             ],
                           ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -753,11 +751,8 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
             ),
             SliverList(
               delegate: SliverChildBuilderDelegate(
-                (context, i) => PowerampStaggeredEntrance(
-                  index: i,
-                  child:
-                      _buildTrackRow(context, libTracks[i], libTracks, i, skin),
-                ),
+                (context, i) =>
+                    _buildTrackRow(context, libTracks[i], libTracks, i, skin),
                 childCount: libTracks.length,
               ),
             ),
@@ -807,31 +802,28 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
   }
 
   Widget _buildAlbumCarousel(List<AlbumSummary> items, AppSkin skin) {
-    return SizedBox(
-      height: 196,
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        scrollDirection: Axis.horizontal,
-        itemCount: items.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 14),
-        itemBuilder: (context, i) {
-          final alb = items[i];
-          return PowerampStaggeredEntrance(
-            index: i,
-            child: PowerampPressScale(
+    return RepaintBoundary(
+      child: SizedBox(
+        height: 196,
+        child: ListView.separated(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          scrollDirection: Axis.horizontal,
+          itemCount: items.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 14),
+          itemBuilder: (context, i) {
+            final alb = items[i];
+            return PowerampPressScale(
               onTap: () => widget.onOpenAlbum(alb),
               child: SizedBox(
                 width: 138,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: MusicCoverArt(
-                        url: alb.thumbnail,
-                        size: 138,
-                        borderRadius: 12,
-                      ),
+                    MusicCoverArt(
+                      url: alb.thumbnail,
+                      size: 138,
+                      borderRadius: 12,
+                      showShadow: false,
                     ),
                     const SizedBox(height: 8),
                     Text(
@@ -854,30 +846,29 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                   ],
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
 
   Widget _buildPlaylistCarousel(List<PlaylistSummary> items, AppSkin skin) {
-    return SizedBox(
-      height: 200,
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        scrollDirection: Axis.horizontal,
-        itemCount: items.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 14),
-        itemBuilder: (context, i) {
-          final pl = items[i];
-          final sub = [
-            if (pl.author.isNotEmpty) pl.author,
-            if (pl.views.isNotEmpty) pl.views,
-          ].join(' · ');
-          return PowerampStaggeredEntrance(
-            index: i,
-            child: PowerampPressScale(
+    return RepaintBoundary(
+      child: SizedBox(
+        height: 200,
+        child: ListView.separated(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          scrollDirection: Axis.horizontal,
+          itemCount: items.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 14),
+          itemBuilder: (context, i) {
+            final pl = items[i];
+            final sub = [
+              if (pl.author.isNotEmpty) pl.author,
+              if (pl.views.isNotEmpty) pl.views,
+            ].join(' · ');
+            return PowerampPressScale(
               onTap: () => widget.onOpenAlbum(
                 AlbumSummary(
                   id: pl.id,
@@ -894,13 +885,11 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                   children: [
                     Stack(
                       children: [
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: MusicCoverArt(
-                            url: pl.thumbnail,
-                            size: 138,
-                            borderRadius: 12,
-                          ),
+                        MusicCoverArt(
+                          url: pl.thumbnail,
+                          size: 138,
+                          borderRadius: 12,
+                          showShadow: false,
                         ),
                         Positioned(
                           right: 6,
@@ -939,9 +928,9 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                   ],
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -951,19 +940,22 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
     AppSkin skin, {
     required bool isLive,
   }) {
-    return SizedBox(
-      height: 178,
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        scrollDirection: Axis.horizontal,
-        itemCount: items.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 14),
-        itemBuilder: (context, i) {
-          final v = items[i];
-          final thumb = v.thumbnail.isNotEmpty ? v.thumbnail : v.thumbnailUrl;
-          return PowerampStaggeredEntrance(
-            index: i,
-            child: PowerampPressScale(
+    return RepaintBoundary(
+      child: SizedBox(
+        height: 178,
+        child: ListView.separated(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          scrollDirection: Axis.horizontal,
+          itemCount: items.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 14),
+          itemBuilder: (context, i) {
+            final v = items[i];
+            final rawThumb =
+                v.thumbnail.isNotEmpty ? v.thumbnail : v.thumbnailUrl;
+            final thumb = rawThumb.isNotEmpty
+                ? sanitizeMusicThumbnailUrl(rawThumb, maxSize: 420)
+                : '';
+            return PowerampPressScale(
               onTap: () => widget.onPlayTrackList(items, i),
               child: SizedBox(
                 width: 214,
@@ -982,6 +974,8 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                               Image.network(
                                 thumb,
                                 fit: BoxFit.cover,
+                                cacheWidth: 420,
+                                filterQuality: FilterQuality.medium,
                                 errorBuilder: (_, __, ___) => Container(
                                   color: skin.bg2,
                                   child: Icon(Icons.music_video_rounded,
@@ -1054,9 +1048,9 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
                   ],
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -1080,6 +1074,7 @@ class _ArtistDetailPageState extends State<ArtistDetailPage> {
               url: t.thumbnail.isNotEmpty ? t.thumbnail : t.thumbnailUrl,
               size: 48,
               borderRadius: 8,
+              showShadow: false,
             ),
             if (isPlaying)
               Container(

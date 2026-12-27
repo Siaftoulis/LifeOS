@@ -7,10 +7,12 @@ class NativeAudioDspEngine {
   static final Set<Player> _activePlayers = {};
   static final Map<String, Player> _playersById = {};
   static final Map<Player, String> _transitionFilters = {};
+  static final Map<Player, String> _lastAppliedFilters = {};
   static String _currentFilterString = '';
 
   static void registerPlayer(Player player, {String? id}) {
     _activePlayers.add(player);
+    _lastAppliedFilters.remove(player);
     if (id != null && id.isNotEmpty) {
       _playersById[id] = player;
     }
@@ -20,6 +22,7 @@ class NativeAudioDspEngine {
   static void unregisterPlayer(Player player, {String? id}) {
     _activePlayers.remove(player);
     _transitionFilters.remove(player);
+    _lastAppliedFilters.remove(player);
     if (id != null && _playersById[id] == player) {
       _playersById.remove(id);
     } else {
@@ -52,10 +55,12 @@ class NativeAudioDspEngine {
   }
 
   static Future<void> _setFilter(Player player, String filterString) async {
+    if (_lastAppliedFilters[player] == filterString) return;
     try {
       final platform = player.platform;
       if (platform is NativePlayer) {
         await (platform as dynamic).setProperty('af', filterString);
+        _lastAppliedFilters[player] = filterString;
         debugPrint('NativeAudioDspEngine: Injected "af" -> "$filterString"');
       }
     } catch (e) {

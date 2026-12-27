@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type RecommendedTrack struct {
@@ -190,12 +191,8 @@ func FetchYouTubeMusicRadioVibe(ctx context.Context, seedID, seedArtist, seedGen
 		lowerSeed := strings.ToLower(effectiveSeedTitle)
 
 		// Avoid replaying songs with identical title or substring match with seed track
-		if lowerSeed != "" {
-			if strings.EqualFold(cleanTitle, effectiveSeedTitle) ||
-				strings.Contains(lowerClean, lowerSeed) ||
-				strings.Contains(lowerSeed, lowerClean) {
-				continue
-			}
+		if isDuplicateSeedTitle(cleanTitle, effectiveSeedTitle) {
+			continue
 		}
 
 		// Filter out remixes, club edits, covers, VIPs unless original was explicitly a remix
@@ -489,12 +486,8 @@ func HandleRecommendations(w http.ResponseWriter, r *http.Request) {
 					}
 					lowerClean := strings.ToLower(cleanTitle)
 					lowerSeed := strings.ToLower(strings.TrimSpace(trackTitle))
-					if lowerSeed != "" {
-						if strings.EqualFold(cleanTitle, trackTitle) ||
-							strings.Contains(lowerClean, lowerSeed) ||
-							strings.Contains(lowerSeed, lowerClean) {
-							continue
-						}
+					if isDuplicateSeedTitle(cleanTitle, trackTitle) {
+						continue
 					}
 					if (strings.Contains(lowerClean, "remix") ||
 						strings.Contains(lowerClean, "club mix") ||
@@ -550,4 +543,23 @@ func HandleRecommendations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	json.NewEncoder(w).Encode(tracks)
+}
+
+// isDuplicateSeedTitle reports whether a candidate title duplicates the seed track.
+// Reverse substring checks require at least 4 characters in the candidate title so
+// short titles (e.g. "Us", "Run", "One") do not falsely collide with longer seed titles.
+func isDuplicateSeedTitle(cleanTitle, seedTitle string) bool {
+	trimmedSeed := strings.TrimSpace(seedTitle)
+	lowerSeed := strings.ToLower(trimmedSeed)
+	if lowerSeed == "" {
+		return false
+	}
+	trimmedClean := strings.TrimSpace(cleanTitle)
+	lowerClean := strings.ToLower(trimmedClean)
+	if lowerClean == "" {
+		return false
+	}
+	return strings.EqualFold(trimmedClean, trimmedSeed) ||
+		strings.Contains(lowerClean, lowerSeed) ||
+		(len(lowerClean) >= 4 && utf8.RuneCountInString(lowerClean) >= 4 && strings.Contains(lowerSeed, lowerClean))
 }

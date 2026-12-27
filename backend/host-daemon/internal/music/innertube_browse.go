@@ -14,7 +14,9 @@ import (
 	"time"
 )
 
-const innerTubeBaseURL = "https://music.youtube.com/youtubei/v1"
+var innerTubeBaseURL = "https://music.youtube.com/youtubei/v1"
+
+const innerTubeWebRemixClientVersion = "1.20260201.01.00"
 
 // RichSearchResponse returns songs/videos alongside structured artist and album entities.
 type RichSearchResponse struct {
@@ -140,7 +142,7 @@ func innerTubePostAuth(ctx context.Context, endpoint string, body map[string]any
 		"context": map[string]any{
 			"client": map[string]any{
 				"clientName":    "WEB_REMIX",
-				"clientVersion": "1.20260201.01.00",
+				"clientVersion": innerTubeWebRemixClientVersion,
 				"hl":            "en",
 				"gl":            "US",
 			},
@@ -163,12 +165,13 @@ func innerTubePostAuth(ctx context.Context, endpoint string, body map[string]any
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0")
 	req.Header.Set("Referer", "https://music.youtube.com/")
 	req.Header.Set("Origin", ytmOrigin)
+	req.Header.Set("X-Youtube-Client-Name", "67")
+	req.Header.Set("X-Youtube-Client-Version", innerTubeWebRemixClientVersion)
 	if creds != nil && creds.Cookie != "" && creds.SAPISID != "" {
 		req.Header.Set("Cookie", creds.Cookie)
 		req.Header.Set("Authorization", buildSAPISIDHash(creds.SAPISID, ytmOrigin, time.Now()))
 		req.Header.Set("X-Origin", ytmOrigin)
 		req.Header.Set("X-Goog-AuthUser", creds.AuthUser)
-		req.Header.Set("X-Youtube-Client-Name", "67")
 	}
 
 	resp, err := innerTubeHTTPClient.Do(req)
@@ -1030,36 +1033,31 @@ func parseAlbumBrowseResponse(browseID string, root map[string]any) AlbumDetail 
 	return detail
 }
 
-// FetchInnerTubeRadio fetches YouTube Music's Up Next radio queue directly via InnerTube /next
-// in sub-second latency, returning clean tracks with artist_id and album_id.
-func FetchInnerTubeRadio(ctx context.Context, seedID string, limit int) ([]RecommendedTrack, error) {
-	seedID = strings.TrimSpace(seedID)
-	if len(seedID) != 11 {
-		return nil, fmt.Errorf("seed id is not a YouTube video id")
+func unwrapPlaylistPanelVideoRenderer(itmMap map[string]any) (map[string]any, bool) {
+	if renderer, ok := itmMap["playlistPanelVideoRenderer"].(map[string]any); ok {
+		return renderer, true
 	}
-	if limit <= 0 {
-		limit = 20
+	if wrapper, ok := itmMap["playlistPanelVideoWrapperRenderer"].(map[string]any); ok {
+		if primary, ok := wrapper["primaryRenderer"].(map[string]any); ok {
+			if renderer, ok := primary["playlistPanelVideoRenderer"].(map[string]any); ok {
+				return renderer, true
+			}
+		}
 	}
+	return nil, false
+}
 
-	root, err := innerTubePost(ctx, "next", map[string]any{
-		"videoId":    seedID,
-		"playlistId": "RDAMVM" + seedID,
-		"isAudioOnly": true,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	var tracks []RecommendedTrack
-	seen := map[string]bool{seedID: true}
-
+func appendNextRadioTracks(dst []RecommendedTrack, root map[string]any, seen map[string]bool, limit int) []RecommendedTrack {
 	items := extractNextQueueItems(root)
 	for _, itm := range items {
+		if len(dst) >= limit {
+			break
+		}
 		itmMap, ok := itm.(map[string]any)
 		if !ok {
 			continue
 		}
-		renderer, ok := itmMap["playlistPanelVideoRenderer"].(map[string]any)
+		renderer, ok := unwrapPlaylistPanelVideoRenderer(itmMap)
 		if !ok {
 			continue
 		}
@@ -1141,7 +1139,7 @@ func FetchInnerTubeRadio(ctx context.Context, seedID string, limit int) ([]Recom
 		artist = cleanArtistToken(artist)
 
 		seen[vid] = true
-		tracks = append(tracks, RecommendedTrack{
+		dst = append(dst, RecommendedTrack{
 			ID:        vid,
 			Title:     cleanTitle,
 			Artist:    artist,
@@ -1152,12 +1150,50 @@ func FetchInnerTubeRadio(ctx context.Context, seedID string, limit int) ([]Recom
 			Thumbnail: thumb,
 			StreamURL: fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", vid),
 		})
-		if len(tracks) >= limit {
+	}
+	return dst
+}
+
+// FetchInnerTubeRadio fetches YouTube Music's Up Next radio queue directly via InnerTube /next
+// in sub-second latency, returning clean tracks with artist_id and album_id.
+func FetchInnerTubeRadio(ctx context.Context, seedID string, limit int) ([]RecommendedTrack, error) {
+	seedID = strings.TrimSpace(seedID)
+	if len(seedID) != 11 {
+		return nil, fmt.Errorf("seed id is not a YouTube video id")
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+
+	var tracks []RecommendedTrack
+	seen := map[string]bool{seedID: true}
+	var lastErr error
+
+	playlistIDs := []string{"RDAMVM" + seedID, "RD" + seedID}
+	for i, playlistID := range playlistIDs {
+		root, err := innerTubePost(ctx, "next", map[string]any{
+			"videoId":                       seedID,
+			"playlistId":                    playlistID,
+			"isAudioOnly":                   true,
+			"enablePersistentPlaylistPanel": true,
+		})
+		if err != nil {
+			lastErr = err
+			if i == 0 && ctx.Err() == nil {
+				continue
+			}
+			break
+		}
+		tracks = appendNextRadioTracks(tracks, root, seen, limit)
+		if len(tracks) >= 3 || len(tracks) >= limit {
 			break
 		}
 	}
 
 	if len(tracks) == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
 		return nil, fmt.Errorf("innertube next returned no radio tracks for %s", seedID)
 	}
 	return tracks, nil

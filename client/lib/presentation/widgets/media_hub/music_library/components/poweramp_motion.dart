@@ -227,7 +227,7 @@ class MusicMotionRoutes {
 
   static Route<T> slideFromRightRoute<T>(Widget child) {
     return PageRouteBuilder<T>(
-      opaque: false,
+      opaque: true,
       barrierDismissible: true,
       barrierColor: Colors.black.withValues(alpha: 0.45),
       transitionDuration: const Duration(milliseconds: 300),

@@ -102,7 +102,8 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   List<ArtistSummary> _richArtists = [];
   List<AlbumSummary> _richAlbums = [];
   MusicTrack? _richTopHit;
-  final List<_MusicDetailRoute> _detailStack = [];
+  final ValueNotifier<List<_MusicDetailRoute>> _detailStackNotifier =
+      ValueNotifier<List<_MusicDetailRoute>>(const []);
   List<SongModel> _phoneSongs = [];
   bool _isSearching = false;
   bool _showSearchOverlay = false;
@@ -141,6 +142,22 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   List<MusicTrack> _dailyMixTracks = [];
   String? _lastShownPlaybackError;
 
+  void _pushDetailRoute(_MusicDetailRoute route) {
+    _detailStackNotifier.value = [..._detailStackNotifier.value, route];
+  }
+
+  void _popDetailRoute() {
+    final cur = _detailStackNotifier.value;
+    if (cur.isEmpty) return;
+    _detailStackNotifier.value = cur.sublist(0, cur.length - 1);
+  }
+
+  void _clearDetailStack() {
+    if (_detailStackNotifier.value.isNotEmpty) {
+      _detailStackNotifier.value = const [];
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -148,26 +165,22 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     MusicNavigation.onOpenArtist = ({artistId, required artistName, thumbnailHint}) {
       if (!mounted) return;
       MusicNavigation.dismissKeyboard();
-      setState(() {
-        _detailStack.add(_MusicDetailRoute.artist(
-          artistId: artistId,
-          artistName: artistName,
-          thumbnailHint: thumbnailHint,
-        ));
-      });
+      _pushDetailRoute(_MusicDetailRoute.artist(
+        artistId: artistId,
+        artistName: artistName,
+        thumbnailHint: thumbnailHint,
+      ));
     };
     MusicNavigation.onOpenAlbum = ({required albumId, required albumTitle, artistName, artistId, thumbnailHint}) {
       if (!mounted) return;
       MusicNavigation.dismissKeyboard();
-      setState(() {
-        _detailStack.add(_MusicDetailRoute.album(
-          albumId: albumId,
-          albumTitle: albumTitle,
-          artistName: artistName,
-          artistId: artistId,
-          thumbnailHint: thumbnailHint,
-        ));
-      });
+      _pushDetailRoute(_MusicDetailRoute.album(
+        albumId: albumId,
+        albumTitle: albumTitle,
+        artistName: artistName,
+        artistId: artistId,
+        thumbnailHint: thumbnailHint,
+      ));
     };
     _pageController = PageController(initialPage: 0);
     unawaited(AudioDspService.instance.init());
@@ -189,10 +202,17 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   }
 
   Future<void> _openGoogleAccount() async {
+    final prev = _account;
     await GoogleAccountSheet.show(context);
     if (!mounted) return;
     await _loadAccountStatus();
-    await MusicRepository.instance.refresh();
+    if (!mounted) return;
+    final changed = prev.connected != _account.connected ||
+        prev.authValid != _account.authValid ||
+        prev.accountLabel != _account.accountLabel;
+    if (changed) {
+      await MusicRepository.instance.refresh();
+    }
   }
 
   void _playbackChanged() {
@@ -251,7 +271,13 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       }
       return;
     }
-    if (item.id == _currentTrackId) return;
+    final trackChanged = item.id != _currentTrackId;
+    final metaChanged = item.thumbnail != _currentThumbnail ||
+        item.title != _currentTitle ||
+        item.artist != _currentArtist ||
+        item.album != _currentAlbum ||
+        item.url != _currentStreamUrl;
+    if (!trackChanged && !metaChanged) return;
     setState(() {
       _currentTrackId = item.id;
       _currentStreamUrl = item.url;
@@ -260,8 +286,10 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       _currentAlbum = item.album;
       _currentThumbnail = item.thumbnail;
     });
-    TelemetryReporter.instance
-        .track('music', 'track_streamed', {'track_id': item.id});
+    if (trackChanged) {
+      TelemetryReporter.instance
+          .track('music', 'track_streamed', {'track_id': item.id});
+    }
   }
 
   void _tracksChanged() {
@@ -375,13 +403,14 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     _searchCtrl.dispose();
     _localFilterCtrl.dispose();
     _pageController.dispose();
+    _detailStackNotifier.dispose();
     super.dispose();
   }
 
   void _onBottomNavTap(int index) {
+    _clearDetailStack();
     setState(() {
       _showSearchOverlay = false;
-      _detailStack.clear();
       _bottomNavIndex = index;
     });
     _pageController.animateToPage(
@@ -671,13 +700,16 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => PowerampQueueSheet(
-        queue: _pc.queue,
-        currentIndex: _pc.currentIndex,
-        onPlayIndex: _pc.playIndex,
-        onRemove: _pc.removeAt,
-        onClear: _pc.clearQueue,
-        onReorder: _pc.reorderQueue,
+      builder: (_) => ListenableBuilder(
+        listenable: _pc,
+        builder: (_, __) => PowerampQueueSheet(
+          queue: _pc.queue,
+          currentIndex: _pc.currentIndex,
+          onPlayIndex: _pc.playIndex,
+          onRemove: _pc.removeAt,
+          onClear: _pc.clearQueue,
+          onReorder: _pc.reorderQueue,
+        ),
       ),
     );
   }
@@ -2010,173 +2042,194 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       builder: (context, _) {
         final skin = AppSkinManager.currentSkin;
         final bgCanvas = skin.bg0;
-        return PopScope(
-          canPop: !_showSearchOverlay && _detailStack.isEmpty,
-          onPopInvokedWithResult: (didPop, _) {
-            if (didPop) return;
-            if (_detailStack.isNotEmpty) {
-              setState(() => _detailStack.removeLast());
-            } else if (_showSearchOverlay) {
-              setState(() {
-                _showSearchOverlay = false;
-                _searchCtrl.clear();
-                _onSearchChanged('');
-              });
+        final mainPages = PageView(
+          controller: _pageController,
+          onPageChanged: (idx) {
+            if (_bottomNavIndex != idx) {
+              setState(() => _bottomNavIndex = idx);
             }
           },
-          child: Scaffold(
-            backgroundColor: bgCanvas,
-            body: Stack(
-              children: [
-                // Subtle ambient tint behind YouTube Music dark canvas
-                Positioned.fill(
-                  child: ListenableBuilder(
-                    listenable: _pc,
-                    builder: (context, _) {
-                      final activeThumb = _pc.currentItem?.thumbnail.isNotEmpty == true
-                          ? _pc.currentItem!.thumbnail
-                          : _currentThumbnail;
-                      final activeId = _pc.currentItem?.id.isNotEmpty == true
-                          ? _pc.currentItem!.id
-                          : _currentTrackId;
-                      return Opacity(
-                        opacity: 0.45,
-                        child: MusicAmbientBackdrop(
-                          thumbnailUrl: activeThumb,
-                          trackId: activeId,
-                          filePath: _pc.currentItem?.filePath,
-                        ),
-                      );
-                    },
-                  ),
+          children: [
+            _buildHomePage(skin),
+            _buildExplorePage(skin),
+            _buildLibrary(skin),
+            SafeArea(
+              top: false,
+              bottom: false,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  bottom: (_hasActivePlayback ? 118.0 : 58.0) +
+                      MediaQuery.paddingOf(context).bottom,
                 ),
-
-                // Main 4 YouTube Music pages: 0 = Home, 1 = Explore, 2 = Library, 3 = EQ
-                RepaintBoundary(
-                  child: ExcludeFocus(
-                    excluding: _detailStack.isNotEmpty || _showSearchOverlay,
-                    child: PageView(
-                      controller: _pageController,
-                      onPageChanged: (idx) {
-                        if (_bottomNavIndex != idx) {
-                          setState(() => _bottomNavIndex = idx);
-                        }
-                      },
-                      children: [
-                        _buildHomePage(skin),
-                        _buildExplorePage(skin),
-                        _buildLibrary(skin),
-                        SafeArea(
-                          top: false,
-                          bottom: false,
-                          child: Padding(
-                            padding: EdgeInsets.only(
-                              bottom: (_hasActivePlayback ? 118.0 : 58.0) +
-                                  MediaQuery.paddingOf(context).bottom,
-                            ),
-                            child: Column(
-                              children: [
-                                _buildYtmTopBar(
-                                  skin,
-                                  isHome: false,
-                                  title: 'Equalizer',
-                                ),
-                                const Expanded(
-                                  child: PowerampEqualizerModal(
-                                    isEmbedded: true,
-                                    initialMode: 0,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
+                child: Column(
+                  children: [
+                    _buildYtmTopBar(
+                      skin,
+                      isHome: false,
+                      title: 'Equalizer',
                     ),
-                  ),
-                ),
-
-                // Full-screen Search Overlay (keeps Mini Player + Bottom Nav alive)
-                if (_showSearchOverlay)
-                  Positioned.fill(child: _buildSearchOverlay(skin)),
-
-                // Persistent Artist / Album Detail Pages
-                if (_detailStack.isNotEmpty)
-                  Positioned.fill(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 240),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder: (child, anim) {
-                        return FadeTransition(
-                          opacity: anim,
-                          child: SlideTransition(
-                            position: Tween<Offset>(
-                              begin: const Offset(0.06, 0),
-                              end: Offset.zero,
-                            ).animate(anim),
-                            child: child,
-                          ),
-                        );
-                      },
-                      child: _buildDetailRoute(_detailStack.last),
-                    ),
-                  ),
-
-                // Edge-to-edge YouTube Music bottom dock: Mini Player + 4-tab Bottom Nav
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_hasActivePlayback)
-                        GestureDetector(
-                          onVerticalDragEnd: (details) {
-                            if (details.primaryVelocity != null &&
-                                details.primaryVelocity! < -200) {
-                              _openNowPlaying();
-                            }
-                          },
-                          child: MusicMiniPlayer(
-                            playbackController: _pc,
-                            currentTrackId: _pc.currentItem?.id.isNotEmpty == true
-                                ? _pc.currentItem!.id
-                                : _currentTrackId,
-                            currentTitle: _pc.currentItem?.title.isNotEmpty == true
-                                ? _pc.currentItem!.title
-                                : _currentTitle,
-                            currentArtist: _pc.currentItem?.artist.isNotEmpty == true
-                                ? _pc.currentItem!.artist
-                                : _currentArtist,
-                            currentThumbnail:
-                                _pc.currentItem?.thumbnail.isNotEmpty == true
-                                    ? _pc.currentItem!.thumbnail
-                                    : _currentThumbnail,
-                            onTap: _openNowPlaying,
-                            onOpenLyrics: _openLyrics,
-                          ),
-                        ),
-                      PowerampBottomNavBar(
-                        currentIndex: _bottomNavIndex,
-                        onTap: _onBottomNavTap,
+                    const Expanded(
+                      child: PowerampEqualizerModal(
+                        isEmbedded: true,
+                        initialMode: 0,
                       ),
-                    ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+
+        final scaffold = Scaffold(
+          backgroundColor: bgCanvas,
+          body: Stack(
+            children: [
+              // Subtle ambient tint behind YouTube Music dark canvas (zero Opacity saveLayer)
+              Positioned.fill(
+                child: ListenableBuilder(
+                  listenable: _pc,
+                  builder: (context, _) {
+                    final activeThumb = _pc.currentItem?.thumbnail.isNotEmpty == true
+                        ? _pc.currentItem!.thumbnail
+                        : _currentThumbnail;
+                    final activeId = _pc.currentItem?.id.isNotEmpty == true
+                        ? _pc.currentItem!.id
+                        : _currentTrackId;
+                    return MusicAmbientBackdrop(
+                      thumbnailUrl: activeThumb,
+                      trackId: activeId,
+                      filePath: _pc.currentItem?.filePath,
+                      intensity: 0.45,
+                    );
+                  },
+                ),
+              ),
+
+              // Main 4 YouTube Music pages: 0 = Home, 1 = Explore, 2 = Library, 3 = EQ
+              RepaintBoundary(
+                child: ValueListenableBuilder<List<_MusicDetailRoute>>(
+                  valueListenable: _detailStackNotifier,
+                  child: mainPages,
+                  builder: (context, stack, child) => ExcludeFocus(
+                    excluding: stack.isNotEmpty || _showSearchOverlay,
+                    child: child!,
                   ),
                 ),
-              ],
-            ),
+              ),
+
+              // Full-screen Search Overlay (keeps Mini Player + Bottom Nav alive)
+              if (_showSearchOverlay)
+                Positioned.fill(child: _buildSearchOverlay(skin)),
+
+              // Persistent Artist / Album Detail Pages (isolated from dashboard rebuilds)
+              Positioned.fill(
+                child: ValueListenableBuilder<List<_MusicDetailRoute>>(
+                  valueListenable: _detailStackNotifier,
+                  builder: (context, stack, _) {
+                    return IgnorePointer(
+                      ignoring: stack.isEmpty,
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (child, anim) {
+                          return FadeTransition(
+                            opacity: anim,
+                            child: SlideTransition(
+                              position: Tween<Offset>(
+                                begin: const Offset(0.06, 0),
+                                end: Offset.zero,
+                              ).animate(anim),
+                              child: child,
+                            ),
+                          );
+                        },
+                        child: stack.isEmpty
+                            ? const SizedBox.shrink(
+                                key: ValueKey('detail_empty'),
+                              )
+                            : _buildDetailRoute(stack.last, stack.length),
+                      ),
+                    );
+                  },
+                ),
+              ),
+
+              // Edge-to-edge YouTube Music bottom dock: Mini Player + 4-tab Bottom Nav
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_hasActivePlayback)
+                      GestureDetector(
+                        onVerticalDragEnd: (details) {
+                          if (details.primaryVelocity != null &&
+                              details.primaryVelocity! < -200) {
+                            _openNowPlaying();
+                          }
+                        },
+                        child: MusicMiniPlayer(
+                          playbackController: _pc,
+                          currentTrackId: _pc.currentItem?.id.isNotEmpty == true
+                              ? _pc.currentItem!.id
+                              : _currentTrackId,
+                          currentTitle: _pc.currentItem?.title.isNotEmpty == true
+                              ? _pc.currentItem!.title
+                              : _currentTitle,
+                          currentArtist: _pc.currentItem?.artist.isNotEmpty == true
+                              ? _pc.currentItem!.artist
+                              : _currentArtist,
+                          currentThumbnail:
+                              _pc.currentItem?.thumbnail.isNotEmpty == true
+                                  ? _pc.currentItem!.thumbnail
+                                  : _currentThumbnail,
+                          onTap: _openNowPlaying,
+                          onOpenLyrics: _openLyrics,
+                        ),
+                      ),
+                    PowerampBottomNavBar(
+                      currentIndex: _bottomNavIndex,
+                      onTap: _onBottomNavTap,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+
+        return ValueListenableBuilder<List<_MusicDetailRoute>>(
+          valueListenable: _detailStackNotifier,
+          child: scaffold,
+          builder: (context, stack, child) => PopScope(
+            canPop: !_showSearchOverlay && stack.isEmpty,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) return;
+              if (_detailStackNotifier.value.isNotEmpty) {
+                _popDetailRoute();
+              } else if (_showSearchOverlay) {
+                setState(() {
+                  _showSearchOverlay = false;
+                  _searchCtrl.clear();
+                  _onSearchChanged('');
+                });
+              }
+            },
+            child: child!,
           ),
         );
       },
     );
   }
 
-  Widget _buildDetailRoute(_MusicDetailRoute route) {
+  Widget _buildDetailRoute(_MusicDetailRoute route, int stackDepth) {
     if (route.isArtist) {
       return ArtistDetailPage(
-        key: ValueKey('artist_${route.artistId}_${route.artistName}_${_detailStack.length}'),
+        key: ValueKey('artist_${route.artistId}_${route.artistName}_$stackDepth'),
         artistId: route.artistId,
         artistName: route.artistName,
         thumbnailHint: route.thumbnailHint,
@@ -2203,38 +2256,30 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
           ));
           _openNowPlaying(seed);
         },
-        onBack: () {
-          if (_detailStack.isNotEmpty) {
-            setState(() => _detailStack.removeLast());
-          }
-        },
+        onBack: _popDetailRoute,
         onOpenAlbum: (album) {
           MusicNavigation.dismissKeyboard();
-          setState(() {
-            _detailStack.add(_MusicDetailRoute.album(
-              albumId: album.id,
-              albumTitle: album.title,
-              artistName: album.artist,
-              artistId: album.artistId,
-              thumbnailHint: album.thumbnail,
-            ));
-          });
+          _pushDetailRoute(_MusicDetailRoute.album(
+            albumId: album.id,
+            albumTitle: album.title,
+            artistName: album.artist,
+            artistId: album.artistId,
+            thumbnailHint: album.thumbnail,
+          ));
         },
         onOpenArtist: (artist) {
           MusicNavigation.dismissKeyboard();
-          setState(() {
-            _detailStack.add(_MusicDetailRoute.artist(
-              artistId: artist.id,
-              artistName: artist.name,
-              thumbnailHint: artist.thumbnail,
-            ));
-          });
+          _pushDetailRoute(_MusicDetailRoute.artist(
+            artistId: artist.id,
+            artistName: artist.name,
+            thumbnailHint: artist.thumbnail,
+          ));
         },
       );
     }
 
     return AlbumDetailPage(
-      key: ValueKey('album_${route.albumId}_${route.albumTitle}_${_detailStack.length}'),
+      key: ValueKey('album_${route.albumId}_${route.albumTitle}_$stackDepth'),
       albumId: route.albumId ?? '',
       albumTitle: route.albumTitle ?? '',
       artistName: route.artistName,
@@ -2246,19 +2291,13 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
           _openNowPlaying(tracks[idx]);
         }
       },
-      onBack: () {
-        if (_detailStack.isNotEmpty) {
-          setState(() => _detailStack.removeLast());
-        }
-      },
+      onBack: _popDetailRoute,
       onOpenArtist: (artistId, artistName) {
         MusicNavigation.dismissKeyboard();
-        setState(() {
-          _detailStack.add(_MusicDetailRoute.artist(
-            artistId: artistId,
-            artistName: artistName,
-          ));
-        });
+        _pushDetailRoute(_MusicDetailRoute.artist(
+          artistId: artistId,
+          artistName: artistName,
+        ));
       },
     );
   }

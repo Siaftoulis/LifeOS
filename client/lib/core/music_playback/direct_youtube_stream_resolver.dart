@@ -35,6 +35,14 @@ class DirectAudioStream {
     this.artist = '',
     this.durationSec = 0,
     this.thumbnailUrl = '',
+    this.initRangeStart,
+    this.initRangeEnd,
+    this.indexRangeStart,
+    this.indexRangeEnd,
+    this.approxDurationMs = 0,
+    this.hlsManifestUrl = '',
+    this.audioChannels = 2,
+    this.audioSampleRate = 48000,
   });
 
   final String url;
@@ -50,8 +58,28 @@ class DirectAudioStream {
   final String artist;
   final int durationSec;
   final String thumbnailUrl;
+  final int? initRangeStart;
+  final int? initRangeEnd;
+  final int? indexRangeStart;
+  final int? indexRangeEnd;
+  final int approxDurationMs;
+  final String hlsManifestUrl;
+  final int audioChannels;
+  final int audioSampleRate;
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
+
+  /// True when YouTube provided valid DASH `initRange` and `indexRange`
+  /// byte offsets for direct single-representation MPD playback.
+  bool get hasDashRanges =>
+      initRangeStart != null &&
+      initRangeEnd != null &&
+      indexRangeStart != null &&
+      indexRangeEnd != null &&
+      initRangeStart! >= 0 &&
+      initRangeEnd! >= initRangeStart! &&
+      indexRangeStart! >= 0 &&
+      indexRangeEnd! >= indexRangeStart!;
 
   Map<String, String> get headers => {'User-Agent': userAgent};
 }
@@ -76,8 +104,8 @@ class _InnerTubeClientSpec {
 /// via InnerTube `/player` using the device's own IP, attaching fresh
 /// `visitorData` (from `sw.js_data`) + `X-YouTube-Client-Name` headers to avoid
 /// false `LOGIN_REQUIRED` bot checks on mobile networks, and validating each
-/// candidate with a tiny byte-range probe so 403/bot-gated URLs fall back
-/// cleanly to the host daemon proxy.
+/// candidate with a tiny native `&range=0-1023` probe so 403/bot-gated URLs
+/// fall back cleanly to the host daemon proxy.
 class DirectYouTubeStreamResolver {
   DirectYouTubeStreamResolver({
     http.Client? client,
@@ -103,13 +131,27 @@ class DirectYouTubeStreamResolver {
 
   static const _playerEndpoint =
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+  static const _musicNextEndpoint =
+      'https://music.youtube.com/youtubei/v1/next?prettyPrint=false';
   static const _swDataEndpoint = 'https://www.youtube.com/sw.js_data';
   static final RegExp _visitorRegex = RegExp(r'"(Cg[A-Za-z0-9%_\-]{20,})"');
 
-  // Primary wave prioritizes IOS + ANDROID with visitorData + client-id headers,
-  // which return full videoDetails and direct non-ciphered audio formats
-  // without triggering VISIONOS/ANDROID_VR bot checks on music videos.
+  // Primary wave prioritizes ANDROID_VR first (unciphered, no PO token, clean
+  // mid-stream byte-range seeks with full DASH initRange/indexRange), with IOS
+  // and ANDROID raced alongside as instant fallback when ANDROID_VR is blocked.
   static const List<_InnerTubeClientSpec> _primaryWave = [
+    _InnerTubeClientSpec(
+      name: 'ANDROID_VR',
+      clientId: '28',
+      version: '1.61.48',
+      userAgent:
+          'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      extraClientFields: {
+        'androidSdkVersion': 32,
+        'deviceMake': 'Oculus',
+        'deviceModel': 'Quest 3',
+      },
+    ),
     _InnerTubeClientSpec(
       name: 'IOS',
       clientId: '5',
@@ -135,21 +177,9 @@ class DirectYouTubeStreamResolver {
     ),
   ];
 
-  // Fallback wave tries ANDROID_VR and a newer IOS client version when the
-  // primary wave cannot produce a playable stream candidate.
+  // Fallback wave tries a newer IOS client version when the primary wave
+  // cannot produce a playable stream candidate.
   static const List<_InnerTubeClientSpec> _fallbackWave = [
-    _InnerTubeClientSpec(
-      name: 'ANDROID_VR',
-      clientId: '28',
-      version: '1.61.48',
-      userAgent:
-          'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-      extraClientFields: {
-        'androidSdkVersion': 32,
-        'deviceMake': 'Oculus',
-        'deviceModel': 'Quest 3',
-      },
-    ),
     _InnerTubeClientSpec(
       name: 'IOS',
       clientId: '5',
@@ -173,6 +203,13 @@ class DirectYouTubeStreamResolver {
     if (trimmed.length != 11) return false;
     if (trimmed.startsWith('local_') || trimmed.startsWith('phone_')) return false;
     return RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(trimmed);
+  }
+
+  /// Appends or replaces YouTube's native `range=start-end` query parameter on [uri].
+  static Uri appendRangeQueryParam(Uri uri, int start, int end) {
+    final params = Map<String, String>.from(uri.queryParameters);
+    params['range'] = '$start-$end';
+    return uri.replace(queryParameters: params);
   }
 
   /// True when [title] is missing or is a legacy `Track <videoId>` placeholder.
@@ -220,6 +257,16 @@ class DirectYouTubeStreamResolver {
   void evict(String videoId) {
     _cache.remove(_cacheKey(videoId, false));
     _cache.remove(_cacheKey(videoId, true));
+  }
+
+  /// Evicts any cached stream for [videoId] and resolves a fresh direct stream.
+  Future<DirectAudioStream?> invalidateAndResolve(
+    String videoId, {
+    bool dataSaver = false,
+  }) async {
+    evict(videoId);
+    _inFlight.remove(_cacheKey(videoId, dataSaver));
+    return resolve(videoId, dataSaver: dataSaver);
   }
 
   @visibleForTesting
@@ -325,7 +372,9 @@ class DirectYouTubeStreamResolver {
     try {
       return await future;
     } finally {
-      _inFlight.remove(key);
+      if (identical(_inFlight[key], future)) {
+        _inFlight.remove(key);
+      }
     }
   }
 
@@ -337,8 +386,22 @@ class DirectYouTubeStreamResolver {
   }) {
     final completer = Completer<DirectAudioStream?>();
     int remaining = wave.length;
+    bool primaryDone = false;
+    DirectAudioStream? bestFallback;
+    int bestFallbackIdx = wave.length;
+    Timer? graceTimer;
 
-    for (final spec in wave) {
+    void completeWith(DirectAudioStream? result) {
+      graceTimer?.cancel();
+      graceTimer = null;
+      if (!completer.isCompleted) {
+        completer.complete(result);
+      }
+    }
+
+    for (var i = 0; i < wave.length; i++) {
+      final idx = i;
+      final spec = wave[idx];
       () async {
         try {
           final candidate = await _queryClient(
@@ -350,18 +413,45 @@ class DirectYouTubeStreamResolver {
           if (candidate != null && !completer.isCompleted) {
             final ok = await _probeStream(candidate);
             if (ok && !completer.isCompleted) {
-              debugPrint(
-                  'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, clen=${candidate.contentLength}, low=$dataSaver)');
-              completer.complete(candidate);
-              return;
+              if (idx == 0) {
+                debugPrint(
+                    'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, clen=${candidate.contentLength}, dash=${candidate.hasDashRanges}, low=$dataSaver)');
+                completeWith(candidate);
+                return;
+              }
+              if (idx < bestFallbackIdx) {
+                bestFallback = candidate;
+                bestFallbackIdx = idx;
+              }
+              if (primaryDone) {
+                debugPrint(
+                    'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, clen=${candidate.contentLength}, dash=${candidate.hasDashRanges}, low=$dataSaver)');
+                completeWith(bestFallback);
+                return;
+              }
+              graceTimer ??= Timer(const Duration(milliseconds: 350), () {
+                if (!completer.isCompleted && bestFallback != null) {
+                  debugPrint(
+                      'DirectYouTubeStreamResolver: resolved $videoId via ${bestFallback!.clientName} after primary grace window (itag=${bestFallback!.itag}, dash=${bestFallback!.hasDashRanges})');
+                  completeWith(bestFallback);
+                }
+              });
             }
           }
         } catch (e) {
           debugPrint('DirectYouTubeStreamResolver ${spec.name} note: $e');
         } finally {
+          if (idx == 0) {
+            primaryDone = true;
+            if (bestFallback != null && !completer.isCompleted) {
+              debugPrint(
+                  'DirectYouTubeStreamResolver: resolved $videoId via ${bestFallback!.clientName} (primary unavailable)');
+              completeWith(bestFallback);
+            }
+          }
           remaining--;
           if (remaining == 0 && !completer.isCompleted) {
-            completer.complete(null);
+            completeWith(bestFallback);
           }
         }
       }();
@@ -392,6 +482,277 @@ class DirectYouTubeStreamResolver {
       }
     }
     return null;
+  }
+
+  /// Fetches upcoming YouTube Music radio/automix recommendations directly on
+  /// the device via InnerTube `WEB_REMIX` `/next`, trying `RDAMVM<videoId>`
+  /// first and falling back to `RD<videoId>`.
+  ///
+  /// Returns maps with keys `{id, title, artist, thumbnail, duration_sec}`
+  /// excluding [videoId].
+  Future<List<Map<String, dynamic>>> fetchRadioNext(
+    String videoId, {
+    int limit = 15,
+  }) async {
+    if (kIsWeb || !isYouTubeVideoId(videoId) || limit <= 0) {
+      return const [];
+    }
+    final visitor = await _getVisitorData();
+    final collected = <Map<String, dynamic>>[];
+    final seenIds = <String>{videoId.trim()};
+
+    for (final playlistId in ['RDAMVM$videoId', 'RD$videoId']) {
+      try {
+        final payload = await _fetchMusicNextPayload(
+          videoId,
+          playlistId,
+          visitorData: visitor,
+        );
+        if (payload == null) continue;
+        final items = parseRadioNextResponse(
+          payload,
+          excludeVideoId: videoId,
+          limit: limit,
+        );
+        for (final item in items) {
+          final id = item['id']?.toString() ?? '';
+          if (id.isEmpty || seenIds.contains(id)) continue;
+          seenIds.add(id);
+          collected.add(item);
+          if (collected.length >= limit) break;
+        }
+        if (collected.length >= 3) {
+          break;
+        }
+      } catch (e) {
+        debugPrint('DirectYouTubeStreamResolver fetchRadioNext($playlistId) note: $e');
+      }
+    }
+
+    return collected;
+  }
+
+  Future<Map<String, dynamic>?> _fetchMusicNextPayload(
+    String videoId,
+    String playlistId, {
+    String? visitorData,
+  }) async {
+    final clientMap = <String, dynamic>{
+      'clientName': 'WEB_REMIX',
+      'clientVersion': '1.20250101.01.00',
+      'hl': 'en',
+      'gl': 'GR',
+      if (visitorData != null && visitorData.isNotEmpty) 'visitorData': visitorData,
+    };
+
+    final body = jsonEncode({
+      'videoId': videoId,
+      'playlistId': playlistId,
+      'isAudioOnly': true,
+      'enablePersistentPlaylistPanel': true,
+      'tunerSettingValue': 'AUTOMIX_SETTING_NORMAL',
+      'context': {'client': clientMap},
+    });
+
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Origin': 'https://music.youtube.com',
+      'Referer': 'https://music.youtube.com/',
+      'X-YouTube-Client-Name': '67',
+      'X-YouTube-Client-Version': '1.20250101.01.00',
+      if (visitorData != null && visitorData.isNotEmpty)
+        'X-Goog-Visitor-Id': visitorData,
+    };
+
+    final resp = await _client
+        .post(
+          Uri.parse(_musicNextEndpoint),
+          headers: headers,
+          body: body,
+        )
+        .timeout(const Duration(seconds: 6));
+
+    if (resp.statusCode != 200) {
+      debugPrint(
+          'DirectYouTubeStreamResolver next($playlistId) HTTP ${resp.statusCode} for $videoId');
+      return null;
+    }
+    final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+    if (decoded is! Map<String, dynamic>) return null;
+    return decoded;
+  }
+
+  /// Parses YouTube Music `/next` `playlistPanelRenderer.contents`, unwrapping
+  /// both `playlistPanelVideoRenderer` and
+  /// `playlistPanelVideoWrapperRenderer.primaryRenderer.playlistPanelVideoRenderer`.
+  @visibleForTesting
+  static List<Map<String, dynamic>> parseRadioNextResponse(
+    Map<String, dynamic> payload, {
+    required String excludeVideoId,
+    int limit = 15,
+  }) {
+    final rawItems = _extractPlaylistPanelContents(payload);
+    if (rawItems.isEmpty) return const [];
+
+    final excluded = excludeVideoId.trim();
+    final seen = <String>{if (excluded.isNotEmpty) excluded};
+    final out = <Map<String, dynamic>>[];
+
+    for (final raw in rawItems) {
+      if (raw is! Map) continue;
+      Map? renderer;
+      if (raw['playlistPanelVideoRenderer'] is Map) {
+        renderer = raw['playlistPanelVideoRenderer'] as Map;
+      } else if (raw['playlistPanelVideoWrapperRenderer'] is Map) {
+        final wrapper = raw['playlistPanelVideoWrapperRenderer'] as Map;
+        final primary = wrapper['primaryRenderer'];
+        if (primary is Map && primary['playlistPanelVideoRenderer'] is Map) {
+          renderer = primary['playlistPanelVideoRenderer'] as Map;
+        }
+      }
+      if (renderer == null) continue;
+
+      final id = renderer['videoId']?.toString().trim() ?? '';
+      if (!isYouTubeVideoId(id) || seen.contains(id)) continue;
+
+      final title = _extractTextField(renderer['title']).trim();
+      if (title.isEmpty) continue;
+
+      var artist = _extractArtistFromByline(
+        renderer['longBylineText'] ?? renderer['shortBylineText'],
+      );
+      if (artist.endsWith(' - Topic')) {
+        artist = artist.substring(0, artist.length - ' - Topic'.length).trim();
+      }
+
+      final durationText = _extractTextField(renderer['lengthText']).trim();
+      final durationSec = _parseDurationSec(durationText);
+
+      var bestThumb = '';
+      var bestWidth = -1;
+      final thumbObj = renderer['thumbnail'];
+      if (thumbObj is Map && thumbObj['thumbnails'] is List) {
+        for (final t in thumbObj['thumbnails'] as List) {
+          if (t is! Map) continue;
+          final u = t['url']?.toString().trim() ?? '';
+          if (u.isEmpty) continue;
+          final w = (t['width'] as num?)?.toInt() ?? 0;
+          if (w >= bestWidth) {
+            bestWidth = w;
+            bestThumb = u;
+          }
+        }
+      }
+      if (bestThumb.isEmpty) {
+        bestThumb = 'https://i.ytimg.com/vi/$id/hqdefault.jpg';
+      }
+
+      seen.add(id);
+      out.add({
+        'id': id,
+        'title': title,
+        'artist': artist,
+        'thumbnail': bestThumb,
+        'duration_sec': durationSec,
+      });
+      if (out.length >= limit) break;
+    }
+
+    return out;
+  }
+
+  static List<dynamic> _extractPlaylistPanelContents(Map<String, dynamic> payload) {
+    final contents = payload['contents'];
+    if (contents is! Map) return const [];
+
+    // Primary YTM path: singleColumnMusicWatchNextResultsRenderer
+    final single = contents['singleColumnMusicWatchNextResultsRenderer'];
+    if (single is Map) {
+      final tabbed = single['tabbedRenderer'];
+      if (tabbed is Map) {
+        final watchNext = tabbed['watchNextTabbedResultsRenderer'];
+        if (watchNext is Map && watchNext['tabs'] is List) {
+          for (final tab in watchNext['tabs'] as List) {
+            if (tab is! Map) continue;
+            final tr = tab['tabRenderer'];
+            if (tr is! Map) continue;
+            final content = tr['content'];
+            if (content is! Map) continue;
+            final queue = content['musicQueueRenderer'];
+            if (queue is! Map) continue;
+            final qContent = queue['content'];
+            if (qContent is! Map) continue;
+            final panel = qContent['playlistPanelRenderer'];
+            if (panel is Map && panel['contents'] is List) {
+              return panel['contents'] as List;
+            }
+          }
+        }
+      }
+    }
+
+    // Secondary fallback path: twoColumnWatchNextResults
+    final twoCol = contents['twoColumnWatchNextResults'];
+    if (twoCol is Map) {
+      final pl = twoCol['playlist'];
+      if (pl is Map && pl['playlist'] is Map) {
+        final inner = pl['playlist'] as Map;
+        if (inner['contents'] is List) {
+          return inner['contents'] as List;
+        }
+      }
+    }
+
+    return const [];
+  }
+
+  static String _extractTextField(dynamic field) {
+    if (field is String) return field;
+    if (field is! Map) return '';
+    final simple = field['simpleText'];
+    if (simple is String && simple.isNotEmpty) return simple;
+    final runs = field['runs'];
+    if (runs is List) {
+      final sb = StringBuffer();
+      for (final r in runs) {
+        if (r is Map && r['text'] != null) {
+          sb.write(r['text'].toString());
+        }
+      }
+      return sb.toString();
+    }
+    return '';
+  }
+
+  static String _extractArtistFromByline(dynamic byline) {
+    if (byline is! Map) return '';
+    final runs = byline['runs'];
+    if (runs is! List) return _extractTextField(byline).trim();
+    final parts = <String>[];
+    for (final r in runs) {
+      if (r is! Map) continue;
+      final txt = r['text']?.toString() ?? '';
+      if (txt.contains('•')) break;
+      final trimmed = txt.trim();
+      if (trimmed.isEmpty) continue;
+      parts.add(trimmed);
+    }
+    return parts.join(' ').replaceAll(RegExp(r'\s+,\s+'), ', ').trim();
+  }
+
+  static int _parseDurationSec(String text) {
+    if (text.isEmpty) return 0;
+    final parts = text.split(':').map((p) => int.tryParse(p.trim())).toList();
+    if (parts.any((p) => p == null)) return 0;
+    if (parts.length == 2) {
+      return parts[0]! * 60 + parts[1]!;
+    }
+    if (parts.length == 3) {
+      return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+    }
+    return 0;
   }
 
   Future<Map<String, dynamic>?> _fetchPlayerPayload(
@@ -506,6 +867,14 @@ class DirectYouTubeStreamResolver {
     );
   }
 
+  static int? _parseRangeBound(dynamic rangeObj, String key) {
+    if (rangeObj is! Map) return null;
+    final raw = rangeObj[key];
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    return int.tryParse(raw?.toString().trim() ?? '');
+  }
+
   /// Picks the best direct (non-ciphered) audio format from an InnerTube `/player` payload.
   ///
   /// When [dataSaver] is true, prefers efficient ~50–70 kbps streams (`itag 250`,
@@ -523,6 +892,7 @@ class DirectYouTubeStreamResolver {
     }
     final streamingData = payload['streamingData'];
     if (streamingData is! Map) return null;
+    final hlsManifestUrl = streamingData['hlsManifestUrl']?.toString().trim() ?? '';
     final adaptive = streamingData['adaptiveFormats'];
     if (adaptive is! List) return null;
 
@@ -580,7 +950,25 @@ class DirectYouTubeStreamResolver {
     final itag = (best['itag'] as num?)?.toInt() ?? 0;
     final bitrate = (best['bitrate'] as num?)?.toInt() ?? 160000;
     final mime = best['mimeType']?.toString().toLowerCase() ?? '';
-    final contentLength = int.tryParse(best['contentLength']?.toString() ?? '') ?? 0;
+    final parsedUri = Uri.tryParse(url);
+    var contentLength = int.tryParse(best['contentLength']?.toString() ?? '') ?? 0;
+    if (contentLength <= 0) {
+      contentLength = int.tryParse(parsedUri?.queryParameters['clen'] ?? '') ?? 0;
+    }
+    final initRangeStart = _parseRangeBound(best['initRange'], 'start');
+    final initRangeEnd = _parseRangeBound(best['initRange'], 'end');
+    final indexRangeStart = _parseRangeBound(best['indexRange'], 'start');
+    final indexRangeEnd = _parseRangeBound(best['indexRange'], 'end');
+    final approxDurationMs =
+        int.tryParse(best['approxDurationMs']?.toString() ?? '') ??
+            ((meta?.durationSec ?? 0) * 1000);
+    final audioChannels =
+        (best['audioChannels'] as num?)?.toInt() ??
+            int.tryParse(best['audioChannels']?.toString() ?? '') ??
+            2;
+    final audioSampleRate =
+        int.tryParse(best['audioSampleRate']?.toString() ?? '') ?? 48000;
+
     final streamType = mime.contains('opus')
         ? 'OPUS'
         : mime.contains('mp4')
@@ -589,7 +977,7 @@ class DirectYouTubeStreamResolver {
 
     final now = DateTime.now();
     var expiresAt = now.add(const Duration(hours: 3));
-    final expireParam = Uri.tryParse(url)?.queryParameters['expire'];
+    final expireParam = parsedUri?.queryParameters['expire'];
     if (expireParam != null) {
       final epoch = int.tryParse(expireParam);
       if (epoch != null) {
@@ -615,19 +1003,33 @@ class DirectYouTubeStreamResolver {
       artist: meta?.artist ?? '',
       durationSec: meta?.durationSec ?? 0,
       thumbnailUrl: meta?.thumbnailUrl ?? '',
+      initRangeStart: initRangeStart,
+      initRangeEnd: initRangeEnd,
+      indexRangeStart: indexRangeStart,
+      indexRangeEnd: indexRangeEnd,
+      approxDurationMs: approxDurationMs,
+      hlsManifestUrl: hlsManifestUrl,
+      audioChannels: audioChannels > 0 ? audioChannels : 2,
+      audioSampleRate: audioSampleRate > 0 ? audioSampleRate : 48000,
     );
   }
 
   Future<bool> _probeStream(DirectAudioStream candidate) async {
     try {
-      final req = http.Request('GET', Uri.parse(candidate.url));
+      final probeUri = appendRangeQueryParam(Uri.parse(candidate.url), 0, 1023);
+      final req = http.Request('GET', probeUri);
       req.headers['User-Agent'] = candidate.userAgent;
-      req.headers['Range'] = 'bytes=0-1023';
       final streamed = await _client.send(req).timeout(probeTimeout);
-      final ok = streamed.statusCode == 200 || streamed.statusCode == 206;
+      final statusOk = streamed.statusCode == 200 || streamed.statusCode == 206;
+      final ct = (streamed.headers['content-type'] ?? '').toLowerCase();
+      final contentOk = ct.isEmpty ||
+          ct.startsWith('audio/') ||
+          ct.startsWith('video/') ||
+          ct.startsWith('application/octet-stream');
+      final ok = statusOk && contentOk;
       if (!ok) {
         debugPrint(
-            'DirectYouTubeStreamResolver probe ${candidate.clientName} itag=${candidate.itag} HTTP ${streamed.statusCode}');
+            'DirectYouTubeStreamResolver probe ${candidate.clientName} itag=${candidate.itag} HTTP ${streamed.statusCode} ct=$ct');
       }
       unawaited(streamed.stream.drain<void>().catchError((_) {}));
       return ok;

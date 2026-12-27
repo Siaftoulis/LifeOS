@@ -135,3 +135,26 @@ func TestSmartVibeScoringAndAffinity(t *testing.T) {
 		t.Fatalf("expected positive score for serendipity track, got %f", scoreSerendipity)
 	}
 }
+
+func TestIsDuplicateSeedTitleShortGuard(t *testing.T) {
+	cases := []struct {
+		clean string
+		seed  string
+		want  bool
+	}{
+		{clean: "Us", seed: "Something About Us", want: false},
+		{clean: "Run", seed: "Running Up That Hill", want: false},
+		{clean: "I", seed: "I Feel It Coming", want: false},
+		{clean: "Μη", seed: "Μη Φύγεις", want: false},
+		{clean: "Us", seed: "Us", want: true},
+		{clean: "Lucky", seed: "Get Lucky", want: true},
+		{clean: "Get Lucky (Radio Edit)", seed: "Get Lucky", want: true},
+		{clean: "Completely Different", seed: "Get Lucky", want: false},
+	}
+
+	for _, tc := range cases {
+		if got := isDuplicateSeedTitle(tc.clean, tc.seed); got != tc.want {
+			t.Errorf("isDuplicateSeedTitle(%q, %q) = %v, want %v", tc.clean, tc.seed, got, tc.want)
+		}
+	}
+}

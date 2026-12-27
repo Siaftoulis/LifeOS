@@ -80,16 +80,23 @@ class PlaybackEngine {
   }
 
   String? get preloadedUrl => null;
+  String? get preloadedTrackId => null;
   bool isStandbyReadyFor(String url) => false;
-  Future<bool> switchToStandbyIfPreloaded(String url) async => false;
+  bool isStandbyReadyForTrack(String trackId) => false;
+  Future<bool> switchToStandbyIfPreloaded(String url, {String? trackId}) async => false;
 
-  Future<void> preloadStandby(
+  Future<bool> preloadStandby(
     String url, {
     Duration timeout = const Duration(seconds: 15),
     Map<String, String>? headers,
+    String? trackId,
+    int initialSeekMs = 0,
   }) async {
     // No-op on web to prevent dual HTML5 audio element lockups
+    return false;
   }
+
+  Future<void> updateStandbyCue(String trackId, int initialSeekMs) async {}
 
   void cancelCrossfade() {}
 
@@ -97,6 +104,7 @@ class PlaybackEngine {
     required Duration duration,
     PlaybackTransitionMode mode = PlaybackTransitionMode.smooth,
     String? expectedUrl,
+    String? expectedTrackId,
     AutomixPlan? plan,
     VoidCallback? onSwapped,
   }) async {
@@ -111,12 +119,7 @@ class PlaybackEngine {
   Future<void> play() async {
     final p = _player;
     if (p == null) return;
-    try {
-      await p.play();
-    } catch (e) {
-      debugPrint('PlaybackEngine (web) play error: $e');
-      rethrow;
-    }
+    unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine (web) play error: $e')));
   }
 
   Future<void> pause() async {

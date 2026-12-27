@@ -37,17 +37,41 @@ class PlaybackEngine {
   int _preloadGen = 0;
 
   String? _preloadedUrl;
+  String? _preloadedTrackId;
+  String? _preloadingTrackId;
+  int _preloadedSeekMs = 0;
+  Completer<bool>? _preloadInFlight;
+  AudioPlayer? _fadingOutPlayer;
+
   String? get preloadedUrl => _preloadedUrl;
+  String? get preloadedTrackId => _preloadedTrackId;
   bool get repeatOne => _repeatOne;
 
   /// True only when the standby player has confirmed a loaded, playable source
-  /// matching [url].
+  /// matching [url] and is not actively fading out.
   bool isStandbyReadyFor(String url) {
     final sb = standbyPlayer;
-    if (sb == null || _preloadedUrl != url) return false;
+    if (sb == null || _isCrossfading || identical(sb, _fadingOutPlayer)) {
+      return false;
+    }
+    if (_preloadedUrl != url) return false;
     final ps = sb.processingState;
     return sb.audioSource != null &&
         (ps == ProcessingState.ready || ps == ProcessingState.buffering);
+  }
+
+  /// True only when the standby player has confirmed a ready source matching
+  /// [trackId] (independent of signed/unsigned/loopback URL variations) and is
+  /// not actively fading out.
+  bool isStandbyReadyForTrack(String trackId) {
+    final cleanId = trackId.trim();
+    if (cleanId.isEmpty) return false;
+    final sb = standbyPlayer;
+    if (sb == null || _isCrossfading || identical(sb, _fadingOutPlayer)) {
+      return false;
+    }
+    if (_preloadedTrackId != cleanId) return false;
+    return sb.audioSource != null && sb.processingState == ProcessingState.ready;
   }
 
   void Function(AudioPlayer)? onPlayerChanged;
@@ -77,6 +101,8 @@ class PlaybackEngine {
     bool withPipeline = true,
     String? deckKey,
   }) async {
+    final useProxy = defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS;
     AudioPlayer p;
     try {
       if (withPipeline) {
@@ -85,11 +111,13 @@ class PlaybackEngine {
               AudioDspService.instance.buildAudioPipeline(deckKey: deckKey),
           androidApplyAudioAttributes: true,
           handleInterruptions: true,
+          useProxyForRequestHeaders: useProxy,
         );
       } else {
         p = AudioPlayer(
           androidApplyAudioAttributes: true,
           handleInterruptions: true,
+          useProxyForRequestHeaders: useProxy,
         );
       }
     } catch (e) {
@@ -97,6 +125,7 @@ class PlaybackEngine {
       p = AudioPlayer(
         androidApplyAudioAttributes: true,
         handleInterruptions: true,
+        useProxyForRequestHeaders: useProxy,
       );
     }
     return p;
@@ -204,6 +233,42 @@ class PlaybackEngine {
     return merged;
   }
 
+  void _startNonBlockingPlay(AudioPlayer p, {String context = 'play'}) {
+    unawaited(
+      p.play().catchError(
+        (Object e) => debugPrint('PlaybackEngine $context error: $e'),
+      ),
+    );
+  }
+
+  /// Waits briefly until [p] confirms `playing && processingState == ready`
+  /// (or exits early on idle/completed/timeout) without awaiting `AudioPlayer.play()`,
+  /// whose Future in `just_audio` only resolves when playback ends, pauses, or stops.
+  Future<bool> _waitUntilAudioFlowing(
+    AudioPlayer p, {
+    Duration timeout = const Duration(milliseconds: 900),
+  }) async {
+    if (p.playing && p.processingState == ProcessingState.ready) {
+      return true;
+    }
+    if (p.processingState == ProcessingState.idle ||
+        p.processingState == ProcessingState.completed) {
+      return false;
+    }
+    try {
+      final state = await p.playerStateStream
+          .firstWhere((s) =>
+              (s.playing && s.processingState == ProcessingState.ready) ||
+              s.processingState == ProcessingState.idle ||
+              s.processingState == ProcessingState.completed)
+          .timeout(timeout);
+      return state.playing && state.processingState == ProcessingState.ready;
+    } catch (_) {
+      return p.processingState == ProcessingState.ready ||
+          p.processingState == ProcessingState.buffering;
+    }
+  }
+
   Future<void> _loadSource(
     AudioPlayer p,
     String url, {
@@ -228,6 +293,40 @@ class PlaybackEngine {
     }
   }
 
+  /// Loads [url] onto [p] while capturing the lazily-initialized desktop
+  /// `LifeOSJustAudioMediaKit` player ID for Deck A / Deck B.
+  Future<void> _loadSourceForDeck(
+    AudioPlayer p,
+    String url, {
+    Map<String, String>? headers,
+  }) async {
+    String? capturedId;
+    final prevCallback = LifeOSJustAudioMediaKit.onPlayerInitialized;
+    LifeOSJustAudioMediaKit.onPlayerInitialized = (id) {
+      capturedId = id;
+      prevCallback?.call(id);
+    };
+    try {
+      await _loadSource(p, url, headers: headers);
+    } finally {
+      LifeOSJustAudioMediaKit.onPlayerInitialized = prevCallback;
+      final candidate = capturedId ?? LifeOSJustAudioMediaKit.lastCreatedPlayerId;
+      if (candidate != null && candidate.isNotEmpty) {
+        if (identical(p, _playerA) && candidate != _deckBId) {
+          _deckAId = candidate;
+        } else if (identical(p, _playerB) && candidate != _deckAId) {
+          _deckBId = candidate;
+        }
+      }
+    }
+  }
+
+  void _clearStandbyMetadata() {
+    _preloadedUrl = null;
+    _preloadedTrackId = null;
+    _preloadedSeekMs = 0;
+  }
+
   /// Sets the active track URL on the active player.
   /// If [autoPlay] is true, instructs ExoPlayer / audio engine to start playback eagerly
   /// as soon as the first byte packets arrive, preventing buffering stalls on Xiaomi / MIUI.
@@ -242,11 +341,11 @@ class PlaybackEngine {
     final p = activePlayer;
     if (p == null) return;
     _preloadGen++;
-    _preloadedUrl = null;
+    _clearStandbyMetadata();
     await _applyPlayerSettings(p);
 
     try {
-      await _loadSource(p, url, headers: headers).timeout(timeout);
+      await _loadSourceForDeck(p, url, headers: headers).timeout(timeout);
     } catch (e) {
       debugPrint('PlaybackEngine setUrl error: $e');
       await _recoverActiveDeckAfterFailure(p);
@@ -255,7 +354,7 @@ class PlaybackEngine {
     await _applyPlayerSettings(p);
     AudioDspService.instance.reapply();
     if (autoPlay) {
-      unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine play error: $e')));
+      _startNonBlockingPlay(p, context: 'setUrl play');
     }
   }
 
@@ -299,49 +398,156 @@ class PlaybackEngine {
 
   /// Preloads an upcoming track on the standby player at volume 0.0
   /// so it is primed for an instant 0ms transition or DJ crossfade.
-  /// [_preloadedUrl] is only published after [_loadSource] succeeds and the
-  /// standby player confirms a ready/buffering source.
-  Future<void> preloadStandby(
+  /// Returns `true` only after [_loadSourceForDeck] succeeds, any [initialSeekMs]
+  /// cue is applied, and the standby player confirms a ready source.
+  Future<bool> preloadStandby(
     String url, {
     Duration timeout = const Duration(seconds: 15),
     Map<String, String>? headers,
+    String? trackId,
+    int initialSeekMs = 0,
   }) async {
+    if (_isCrossfading) return false;
     if (_playerA == null) await init();
     final sb = standbyPlayer;
-    if (sb == null) return;
-    if (isStandbyReadyFor(url)) return; // already confirmed ready!
+    if (sb == null || _isCrossfading || identical(sb, _fadingOutPlayer)) {
+      return false;
+    }
+
+    final cleanTrackId = trackId?.trim();
+    final hasTrackId = cleanTrackId != null && cleanTrackId.isNotEmpty;
+
+    if (hasTrackId && isStandbyReadyForTrack(cleanTrackId)) {
+      if (initialSeekMs > 0 && (initialSeekMs - _preloadedSeekMs).abs() > 300) {
+        await updateStandbyCue(cleanTrackId, initialSeekMs);
+      }
+      return true;
+    }
+    if (!hasTrackId && isStandbyReadyFor(url)) {
+      return true;
+    }
+
+    // Deduplicate concurrent preload calls targeting the same trackId.
+    if (hasTrackId &&
+        _preloadingTrackId == cleanTrackId &&
+        _preloadInFlight != null) {
+      return _preloadInFlight!.future;
+    }
+
     final gen = ++_preloadGen;
-    _preloadedUrl = null;
+    _clearStandbyMetadata();
+    _preloadingTrackId = hasTrackId ? cleanTrackId : null;
+    final completer = Completer<bool>();
+    _preloadInFlight = completer;
+    bool succeeded = false;
+
     try {
       await sb.setVolume(0.0);
-      await _loadSource(sb, url, headers: headers).timeout(timeout);
+      await _loadSourceForDeck(sb, url, headers: headers).timeout(timeout);
+      if (gen != _preloadGen ||
+          !identical(sb, standbyPlayer) ||
+          _isCrossfading ||
+          identical(sb, _fadingOutPlayer)) {
+        return false;
+      }
+
+      int appliedSeekMs = 0;
+      if (initialSeekMs > 0) {
+        try {
+          await sb
+              .seek(Duration(milliseconds: initialSeekMs))
+              .timeout(const Duration(seconds: 4));
+          appliedSeekMs = initialSeekMs;
+        } catch (e) {
+          debugPrint('PlaybackEngine preloadStandby seek($initialSeekMs ms) note: $e');
+        }
+      }
+
+      if (sb.processingState == ProcessingState.buffering) {
+        try {
+          await sb.processingStateStream
+              .firstWhere((s) =>
+                  s == ProcessingState.ready ||
+                  s == ProcessingState.idle ||
+                  s == ProcessingState.completed)
+              .timeout(const Duration(milliseconds: 1500));
+        } catch (_) {}
+      }
+
       if (gen == _preloadGen &&
-          sb == standbyPlayer &&
+          identical(sb, standbyPlayer) &&
+          !_isCrossfading &&
+          !identical(sb, _fadingOutPlayer) &&
           sb.audioSource != null &&
-          (sb.processingState == ProcessingState.ready ||
-              sb.processingState == ProcessingState.buffering)) {
+          sb.processingState == ProcessingState.ready) {
         _preloadedUrl = url;
+        _preloadedTrackId = hasTrackId ? cleanTrackId : null;
+        _preloadedSeekMs = appliedSeekMs;
         // Guarantee the user's custom EQ is armed on the standby deck before blend starts
         AudioDspService.instance.reapply();
+        succeeded = true;
       } else {
-        _preloadedUrl = null;
+        if (gen == _preloadGen) {
+          _clearStandbyMetadata();
+        }
       }
     } catch (e) {
       if (gen == _preloadGen) {
-        _preloadedUrl = null;
+        _clearStandbyMetadata();
       }
-      unawaited(sb.stop().catchError((_) {}));
+      if (!identical(sb, _fadingOutPlayer)) {
+        unawaited(sb.stop().catchError((_) {}));
+      }
       debugPrint('PlaybackEngine preloadStandby note: $e');
+    } finally {
+      if (identical(_preloadInFlight, completer)) {
+        _preloadInFlight = null;
+        _preloadingTrackId = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(succeeded);
+      }
+    }
+    return succeeded;
+  }
+
+  /// Seeks an already-preloaded standby deck for [trackId] to [initialSeekMs]
+  /// before the transition triggers so audio is decoded at the exact cue point.
+  Future<void> updateStandbyCue(String trackId, int initialSeekMs) async {
+    final cleanId = trackId.trim();
+    if (cleanId.isEmpty || initialSeekMs < 0) return;
+    if (_isCrossfading || !isStandbyReadyForTrack(cleanId)) return;
+    if ((initialSeekMs - _preloadedSeekMs).abs() <= 300) return;
+    final sb = standbyPlayer;
+    if (sb == null || identical(sb, _fadingOutPlayer)) return;
+    final gen = _preloadGen;
+    try {
+      await sb
+          .seek(Duration(milliseconds: initialSeekMs))
+          .timeout(const Duration(seconds: 3));
+      if (gen == _preloadGen &&
+          _preloadedTrackId == cleanId &&
+          !_isCrossfading) {
+        _preloadedSeekMs = initialSeekMs;
+      }
+    } catch (e) {
+      debugPrint('PlaybackEngine updateStandbyCue($cleanId, $initialSeekMs ms) note: $e');
     }
   }
 
   /// Instantly promotes the standby player to active in 0ms if it already holds
-  /// a confirmed playable source for [url].
-  Future<bool> switchToStandbyIfPreloaded(String url) async {
-    if (!isStandbyReadyFor(url)) return false;
+  /// a confirmed playable source for [trackId] or [url].
+  Future<bool> switchToStandbyIfPreloaded(
+    String url, {
+    String? trackId,
+  }) async {
+    final ready = (trackId != null && trackId.trim().isNotEmpty)
+        ? (isStandbyReadyForTrack(trackId) || isStandbyReadyFor(url))
+        : isStandbyReadyFor(url);
+    if (!ready) return false;
     final outgoing = activePlayer;
     final incoming = standbyPlayer;
-    if (incoming == null) return false;
+    if (incoming == null || identical(incoming, _fadingOutPlayer)) return false;
 
     _cancelCrossfade(silenceStandby: false);
     AudioDspService.instance.clearTransitionFilters();
@@ -349,10 +555,10 @@ class PlaybackEngine {
       unawaited(outgoing?.stop().catchError((_) {}));
       _activeIsA = !_activeIsA;
       _preloadGen++;
-      _preloadedUrl = null;
+      _clearStandbyMetadata();
       final newActive = activePlayer!;
       await _applyPlayerSettings(newActive);
-      await newActive.play();
+      _startNonBlockingPlay(newActive, context: 'switchToStandby play');
       AudioDspService.instance.attachPlayer(newActive);
       onPlayerChanged?.call(newActive);
       return true;
@@ -370,30 +576,42 @@ class PlaybackEngine {
     required Duration duration,
     PlaybackTransitionMode mode = PlaybackTransitionMode.automix,
     String? expectedUrl,
+    String? expectedTrackId,
     AutomixPlan? plan,
     VoidCallback? onSwapped,
   }) async {
     final outgoing = activePlayer;
     final incoming = standbyPlayer;
-    final outgoingDeckId = activeDeckId;
-    final incomingDeckId = standbyDeckId;
     final outgoingDeckKey = activeDeckKey;
     final incomingDeckKey = standbyDeckKey;
     if (outgoing == null || incoming == null) return false;
+    if (_isCrossfading || identical(incoming, _fadingOutPlayer)) return false;
 
-    final standbyReady = expectedUrl != null
-        ? isStandbyReadyFor(expectedUrl)
-        : (incoming.audioSource != null &&
-            (incoming.processingState == ProcessingState.ready ||
-                incoming.processingState == ProcessingState.buffering));
+    final standbyReady = (expectedTrackId != null && expectedTrackId.trim().isNotEmpty)
+        ? (isStandbyReadyForTrack(expectedTrackId) ||
+            (expectedUrl != null && isStandbyReadyFor(expectedUrl)))
+        : (expectedUrl != null
+            ? isStandbyReadyFor(expectedUrl)
+            : (incoming.audioSource != null &&
+                (incoming.processingState == ProcessingState.ready ||
+                    incoming.processingState == ProcessingState.buffering)));
     if (!standbyReady) {
       return false;
     }
 
-    final effectiveDur = (plan != null && plan.blendDurationMs >= 0)
-        ? Duration(milliseconds: plan.blendDurationMs)
-        : duration;
+    int effectiveBlendMs = (plan != null && plan.blendDurationMs >= 0)
+        ? plan.blendDurationMs
+        : duration.inMilliseconds;
+    final outDur = outgoing.duration;
+    if (effectiveBlendMs > 0 && outDur != null && outDur.inMilliseconds > 0) {
+      final outRemMs = outDur.inMilliseconds - outgoing.position.inMilliseconds;
+      if (outRemMs > 0 && outRemMs < effectiveBlendMs + AutomixPlanner.lateTriggerSafetyMarginMs) {
+        effectiveBlendMs = AutomixPlanner.clampBlendForRemainingMs(effectiveBlendMs, outRemMs);
+      }
+    }
+    final effectiveDur = Duration(milliseconds: effectiveBlendMs);
     final incomingStartMs = plan?.incomingStartMs ?? 0;
+    final prevPreloadedSeekMs = _preloadedSeekMs;
 
     if (effectiveDur.inMilliseconds <= 0 || mode == PlaybackTransitionMode.gapless) {
       // 0ms Gapless immediate switch (still honors dead-silence lead skip!)
@@ -402,15 +620,17 @@ class PlaybackEngine {
       await outgoing.stop();
       _activeIsA = !_activeIsA;
       _preloadGen++;
-      _preloadedUrl = null;
+      _clearStandbyMetadata();
       final newActive = activePlayer!;
       await _applyPlayerSettings(newActive);
-      if (incomingStartMs > 0) {
+      if (incomingStartMs > 0 && (incomingStartMs - prevPreloadedSeekMs).abs() > 300) {
         try {
-          await newActive.seek(Duration(milliseconds: incomingStartMs));
+          await newActive
+              .seek(Duration(milliseconds: incomingStartMs))
+              .timeout(const Duration(seconds: 3));
         } catch (_) {}
       }
-      await newActive.play();
+      _startNonBlockingPlay(newActive, context: 'gapless play');
       AudioDspService.instance.attachPlayer(newActive);
       onPlayerChanged?.call(newActive);
       onSwapped?.call();
@@ -420,17 +640,21 @@ class PlaybackEngine {
     _cancelCrossfade(silenceStandby: false);
     final gen = ++_crossfadeGen;
     _isCrossfading = true;
+    _fadingOutPlayer = outgoing;
+    _preloadGen++;
+    _clearStandbyMetadata();
     _crossfadeProgress = 0.0;
     onCrossfadeChanged?.call(true);
     onCrossfadeProgress?.call(0.0);
 
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     final useAutomix = mode == PlaybackTransitionMode.automix;
     final useBassSwap = plan?.useBassSwap ?? useAutomix;
-    final useTempoMatch = plan?.useTempoMatch ?? false;
+    final useTempoMatch = (plan?.useTempoMatch ?? false) && effectiveBlendMs >= 1500;
     final inStartSpeed = useTempoMatch ? (plan?.incomingStartSpeed ?? 1.0) : 1.0;
     final outEndSpeed = useTempoMatch ? (plan?.outgoingEndSpeed ?? 1.0) : 1.0;
 
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    if (isAndroid) {
       final outSid = outgoing.androidAudioSessionId;
       final inSid = incoming.androidAudioSessionId;
       if (outSid != null && outSid > 0) {
@@ -443,25 +667,25 @@ class PlaybackEngine {
 
     if (useBassSwap) {
       final initIso = AutomixCurves.isolatorSwap(0.0);
-      AudioDspService.instance.setDeckTransitionFilter(
-        incomingDeckId,
-        'highpass=f=${AutomixCurves.incomingHighPassHz(0.0)}:poles=2',
-      );
-      AudioDspService.instance.setDeckIsolator(
-        incomingDeckKey,
-        lowDb: initIso.incoming.lowDb,
-        midDb: initIso.incoming.midDb,
-        highDb: initIso.incoming.highDb,
-      );
+      if (isAndroid) {
+        AudioDspService.instance.setDeckIsolator(
+          incomingDeckKey,
+          lowDb: initIso.incoming.lowDb,
+          midDb: initIso.incoming.midDb,
+          highDb: initIso.incoming.highDb,
+        );
+      }
       onMixerTelemetry?.call(initIso.outgoing, initIso.incoming, 1.0, 0.0);
     }
 
     try {
       await incoming.setVolume(0.0);
       await incoming.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off);
-      if (incomingStartMs > 0) {
+      if (incomingStartMs > 0 && (incomingStartMs - prevPreloadedSeekMs).abs() > 300) {
         try {
-          await incoming.seek(Duration(milliseconds: incomingStartMs));
+          await incoming
+              .seek(Duration(milliseconds: incomingStartMs))
+              .timeout(const Duration(seconds: 3));
         } catch (_) {}
       }
       if (useTempoMatch && (inStartSpeed - 1.0).abs() > 0.005) {
@@ -470,12 +694,25 @@ class PlaybackEngine {
         } catch (_) {}
       }
       AudioDspService.instance.reapply();
-      await incoming.play();
+      _startNonBlockingPlay(incoming, context: 'crossfade incoming play');
+      final flowing = await _waitUntilAudioFlowing(
+        incoming,
+        timeout: const Duration(milliseconds: 900),
+      );
+      if (gen != _crossfadeGen || _disposed) {
+        return false;
+      }
+      if (!flowing && incoming.processingState == ProcessingState.idle) {
+        throw StateError('Incoming deck dropped to idle before crossfade');
+      }
     } catch (e) {
       debugPrint('PlaybackEngine crossfade start incoming error: $e');
       AudioDspService.instance.clearTransitionFilters();
       unawaited(incoming.setSpeed(1.0).catchError((_) {}));
       if (gen == _crossfadeGen) {
+        if (identical(_fadingOutPlayer, outgoing)) {
+          _fadingOutPlayer = null;
+        }
         _isCrossfading = false;
         _crossfadeProgress = 0.0;
         onMixerTelemetry?.call(DjIsolatorState.zero, DjIsolatorState.zero, 1.0, 0.0);
@@ -487,7 +724,9 @@ class PlaybackEngine {
 
     final inGainFactor = (plan?.incomingGainFactor ?? 1.0).clamp(0.63, 1.19);
 
-    // 50ms volume automation ticks; continuous isolator/filter sweeps throttled every 100ms.
+    // 50ms volume automation ticks; continuous Android DynamicsProcessing isolator sweeps every 100ms.
+    // On Desktop (mpv), keep crossfade on a glitch-free equal-power S-curve volume ramp without
+    // rebuilding the mpv `af` filter graph every 100ms.
     const tickMs = 50;
     final totalSteps = (effectiveDur.inMilliseconds / tickMs).clamp(6, 320).toInt();
     int currentStep = 0;
@@ -511,10 +750,10 @@ class PlaybackEngine {
         _crossfadeProgress = t;
         onCrossfadeProgress?.call(t);
 
-        // Stall guard: if incoming died mid-blend, clean hard cut & restore.
+        // Stall guard: if incoming died mid-blend, abort crossfade cleanly.
         if (currentStep > 4 && incoming.processingState == ProcessingState.idle) {
           timer.cancel();
-          _cancelCrossfade(silenceStandby: false);
+          _cancelCrossfade(silenceStandby: true);
           return;
         }
 
@@ -523,39 +762,34 @@ class PlaybackEngine {
         final gainOut = gains.gainOut;
         final gainIn = (gains.gainIn * easedInFactor).clamp(0.0, 1.0);
 
-        // Smooth continuous 3-band DJ Isolator + log-frequency HPF sweep every 100ms.
+        // Smooth continuous 3-band DJ Isolator every 100ms (hardware DynamicsProcessing on Android;
+        // telemetry-only on Desktop mpv to prevent 10Hz lavfi graph teardown glitches).
         if (useBassSwap && (currentStep - lastIsoTick >= 2 || currentStep >= totalSteps)) {
           lastIsoTick = currentStep;
           if (currentStep >= totalSteps) {
             lastOutIso = DjIsolatorState.zero;
             lastInIso = DjIsolatorState.zero;
-            AudioDspService.instance.clearTransitionFilters();
+            if (isAndroid) {
+              AudioDspService.instance.clearTransitionFilters();
+            }
           } else {
             final iso = AutomixCurves.isolatorSwap(t);
             lastOutIso = iso.outgoing;
             lastInIso = iso.incoming;
-            final outHpHz = AutomixCurves.outgoingHighPassHz(t);
-            final inHpHz = AutomixCurves.incomingHighPassHz(t);
-            AudioDspService.instance.setDeckTransitionFilter(
-              outgoingDeckId,
-              outHpHz > 50 ? 'highpass=f=$outHpHz:poles=2' : '',
-            );
-            AudioDspService.instance.setDeckTransitionFilter(
-              incomingDeckId,
-              inHpHz > 40 ? 'highpass=f=$inHpHz:poles=2' : '',
-            );
-            AudioDspService.instance.setDeckIsolator(
-              outgoingDeckKey,
-              lowDb: iso.outgoing.lowDb,
-              midDb: iso.outgoing.midDb,
-              highDb: iso.outgoing.highDb,
-            );
-            AudioDspService.instance.setDeckIsolator(
-              incomingDeckKey,
-              lowDb: iso.incoming.lowDb,
-              midDb: iso.incoming.midDb,
-              highDb: iso.incoming.highDb,
-            );
+            if (isAndroid) {
+              AudioDspService.instance.setDeckIsolator(
+                outgoingDeckKey,
+                lowDb: iso.outgoing.lowDb,
+                midDb: iso.outgoing.midDb,
+                highDb: iso.outgoing.highDb,
+              );
+              AudioDspService.instance.setDeckIsolator(
+                incomingDeckKey,
+                lowDb: iso.incoming.lowDb,
+                midDb: iso.incoming.midDb,
+                highDb: iso.incoming.highDb,
+              );
+            }
           }
         }
         onMixerTelemetry?.call(lastOutIso, lastInIso, gainOut, gainIn);
@@ -580,7 +814,8 @@ class PlaybackEngine {
           return;
         }
 
-        // Swap active player on first tick so Now Playing displays the incoming song
+        // Swap active player on first tick so Now Playing displays the incoming song.
+        // `_fadingOutPlayer` continues protecting `outgoing` until the blend finishes.
         if (!hasSwappedActive && currentStep >= 1) {
           hasSwappedActive = true;
           _activeIsA = !_activeIsA;
@@ -595,13 +830,7 @@ class PlaybackEngine {
           timer.cancel();
           if (gen != _crossfadeGen) return;
           _crossfadeTimer = null;
-          _isCrossfading = false;
-          _crossfadeProgress = 0.0;
-          AudioDspService.instance.clearTransitionFilters();
-          onMixerTelemetry?.call(DjIsolatorState.zero, DjIsolatorState.zero, 1.0, 0.0);
-          onCrossfadeProgress?.call(0.0);
-          onCrossfadeChanged?.call(false);
-          _preloadedUrl = null;
+          _clearStandbyMetadata();
           try {
             await outgoing.stop();
             await outgoing.setSpeed(1.0);
@@ -609,6 +838,16 @@ class PlaybackEngine {
             await outgoing.setVolume(_masterVolume);
             await _applyPlayerSettings(incoming);
           } catch (_) {}
+          if (identical(_fadingOutPlayer, outgoing)) {
+            _fadingOutPlayer = null;
+          }
+          if (gen != _crossfadeGen) return;
+          _isCrossfading = false;
+          _crossfadeProgress = 0.0;
+          AudioDspService.instance.clearTransitionFilters();
+          onMixerTelemetry?.call(DjIsolatorState.zero, DjIsolatorState.zero, 1.0, 0.0);
+          onCrossfadeProgress?.call(0.0);
+          onCrossfadeChanged?.call(false);
         }
       } finally {
         tickInFlight = false;
@@ -624,6 +863,8 @@ class PlaybackEngine {
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
     final wasCrossfading = _isCrossfading;
+    final fadingOut = _fadingOutPlayer;
+    _fadingOutPlayer = null;
     _isCrossfading = false;
     _crossfadeProgress = 0.0;
     AudioDspService.instance.clearTransitionFilters();
@@ -636,11 +877,16 @@ class PlaybackEngine {
       }
     }
     if (silenceStandby) {
+      if (fadingOut != null && !identical(fadingOut, activePlayer)) {
+        unawaited(fadingOut.stop().catchError((_) {}));
+      }
       final sb = standbyPlayer;
       if (sb != null && (wasCrossfading || sb.playing)) {
         _preloadGen++;
-        _preloadedUrl = null;
-        unawaited(sb.stop().catchError((_) {}));
+        _clearStandbyMetadata();
+        if (!identical(sb, fadingOut)) {
+          unawaited(sb.stop().catchError((_) {}));
+        }
       }
     }
     if (wasCrossfading) {
@@ -660,12 +906,7 @@ class PlaybackEngine {
   Future<void> play() async {
     final p = activePlayer;
     if (p == null) return;
-    try {
-      await p.play();
-    } catch (e) {
-      debugPrint('PlaybackEngine play() error: $e');
-      rethrow;
-    }
+    _startNonBlockingPlay(p, context: 'resume play');
   }
 
   Future<void> pause() async {
@@ -678,7 +919,8 @@ class PlaybackEngine {
 
   Future<void> stop() async {
     _cancelCrossfade();
-    _preloadedUrl = null;
+    _preloadGen++;
+    _clearStandbyMetadata();
     await _playerA?.stop();
     await _playerB?.stop();
     unawaited(_playerA?.setSpeed(1.0).catchError((_) {}));

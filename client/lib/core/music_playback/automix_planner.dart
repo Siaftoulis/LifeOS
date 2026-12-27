@@ -219,6 +219,28 @@ class AutomixPlan {
     this.harmonicScore = 0.7,
     this.label = 'Automix',
   });
+
+  /// Returns a copy whose [blendDurationMs] is safely clamped to the actual
+  /// remaining time on the outgoing track so late triggers blend smoothly
+  /// instead of letting the outgoing track hit EOF mid-fade.
+  AutomixPlan clampedToRemainingMs(int remainingMs) {
+    final clamped =
+        AutomixPlanner.clampBlendForRemainingMs(blendDurationMs, remainingMs);
+    if (clamped == blendDurationMs) return this;
+    final allowTempo = clamped >= 1500 && useTempoMatch;
+    return AutomixPlan(
+      triggerRemainingMs: triggerRemainingMs,
+      incomingStartMs: incomingStartMs,
+      blendDurationMs: clamped,
+      useTempoMatch: allowTempo,
+      incomingStartSpeed: allowTempo ? incomingStartSpeed : 1.0,
+      outgoingEndSpeed: allowTempo ? outgoingEndSpeed : 1.0,
+      incomingGainFactor: incomingGainFactor,
+      useBassSwap: clamped >= 500 ? useBassSwap : false,
+      harmonicScore: harmonicScore,
+      label: label,
+    );
+  }
 }
 
 /// Pure-Dart Smart Automix planner combining Mixxx equal-power + isolator math,
@@ -226,6 +248,20 @@ class AutomixPlan {
 class AutomixPlanner {
   static const double minBpmConfidence = 0.55;
   static const double maxTempoDeltaRatio = 0.08; // +-8% safe tempo stretch gate
+  static const int lateTriggerSafetyMarginMs = 250;
+  static const int minLateBlendMs = 500;
+
+  /// Clamps a planned crossfade duration to `min(plannedBlendMs, remainingMs - 250)`
+  /// with a `>= 500ms` floor whenever remaining time permits (and graceful short-fade
+  /// or 0ms gapless fallback when `< 500ms` remains).
+  static int clampBlendForRemainingMs(int plannedBlendMs, int remainingMs) {
+    if (plannedBlendMs <= 0 || remainingMs <= 0) return 0;
+    final availableMs = remainingMs - lateTriggerSafetyMarginMs;
+    if (availableMs < minLateBlendMs) {
+      return availableMs >= lateTriggerSafetyMarginMs ? availableMs : 0;
+    }
+    return math.min(plannedBlendMs, availableMs);
+  }
 
   static AutomixPlan build({
     TrackAudioFeatures? outgoing,
@@ -233,6 +269,7 @@ class AutomixPlanner {
     required int outgoingDurationMs,
     required int userDurationSec,
     required PlaybackTransitionMode mode,
+    int? remainingMs,
   }) {
     final baseBlendMs = (userDurationSec.clamp(0, 15)) * 1000;
     if (mode == PlaybackTransitionMode.gapless || baseBlendMs <= 0) {
@@ -332,6 +369,11 @@ class AutomixPlanner {
       if (cliffRemaining > tailTrimMs && cliffRemaining <= 16000) {
         energyCliffLeadMs = ((cliffRemaining - tailTrimMs) * 0.55).round().clamp(0, 4500);
       }
+    } else if (isAutomix && outgoing == null && outgoingDurationMs > 60000) {
+      // Un-analyzed streamed tracks (e.g. fresh YouTube streams before server
+      // ffmpeg DSP finishes) frequently end with a quiet 2-4s fadeout; start
+      // ~1.8s earlier so AutoMix overlaps actual music instead of dead air.
+      energyCliffLeadMs = 1800;
     } else if (isAutomix && outgoingDurationMs > 45000) {
       energyCliffLeadMs = 800;
     }
@@ -339,7 +381,7 @@ class AutomixPlanner {
     final triggerRemainingMs = (blendMs + tailTrimMs + energyCliffLeadMs)
         .clamp(blendMs, (outgoingDurationMs * 0.35).round().clamp(blendMs, 24000));
 
-    return AutomixPlan(
+    final plan = AutomixPlan(
       triggerRemainingMs: triggerRemainingMs,
       incomingStartMs: incomingStartMs,
       blendDurationMs: blendMs,
@@ -351,6 +393,11 @@ class AutomixPlanner {
       harmonicScore: harmony.score,
       label: label,
     );
+
+    if (remainingMs != null) {
+      return plan.clampedToRemainingMs(remainingMs);
+    }
+    return plan;
   }
 
   static double _matchOctaveBpm(double refBpm, double candidateBpm) {

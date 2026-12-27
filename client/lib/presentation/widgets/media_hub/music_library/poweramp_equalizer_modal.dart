@@ -1755,6 +1755,36 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                         ),
                       ],
                     ),
+                    if (kIsWeb) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: skin.bg2.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                              color: skin.fg.withValues(alpha: 0.08)),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.info_outline_rounded,
+                                size: 15, color: skin.textMuted),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Dual-deck Automix transitions are supported in the native Android and Desktop apps.',
+                                style: TextStyle(
+                                  color: skin.textMuted,
+                                  fontSize: 11,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     Row(
                       children: modeOptions.map((opt) {

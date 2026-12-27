@@ -281,11 +281,26 @@ class PlaybackController extends ChangeNotifier {
   StreamSubscription<dynamic>? _processingSub;
   StreamSubscription<dynamic>? _playerStateSub;
   StreamSubscription<dynamic>? _positionSub;
+  StreamSubscription<dynamic>? _playbackEventSub;
   final Set<String> _precachedTrackIds = {};
   bool _hasPrecachedMidpoint = false;
   bool _hasPrecachedEightyPercent = false;
   bool _standbyPreloadAttempted = false;
   bool _isCrossfadingTrack = false;
+
+  // Deterministic shuffle lookahead + singleflight radio + seek-error recovery
+  int? _peekedShuffleNextIndex;
+  int _queueSessionToken = 0;
+  int _skipToken = 0;
+  Future<int>? _radioFetchInFlight;
+  int _radioFetchSessionToken = -1;
+  bool get isFetchingRadio => _radioFetchInFlight != null;
+
+  Duration? _pendingSeekTarget;
+  DateTime? _pendingSeekAt;
+  Duration _lastKnownPosition = Duration.zero;
+  int _seekRecoveryCountForTrack = 0;
+  bool _isRecoveringSeek = false;
 
   String _activeStreamType = 'OPUS';
   String get activeStreamType => _activeStreamType;
@@ -348,6 +363,11 @@ class PlaybackController extends ChangeNotifier {
 
   void _flushDeferredPrecache() {
     if (_isLoadingTrack) return;
+    if (_infiniteRadio &&
+        _state.queue.isNotEmpty &&
+        _state.currentIndex >= _state.queue.length - (_lookaheadWindow + 1)) {
+      unawaited(_fetchAndAppendRadio());
+    }
     if (_dataSaver) {
       _directPendingServerCacheIds.clear();
       _deferredPrecacheIds.clear();
@@ -374,9 +394,10 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
-  /// Fast (~10ms on LAN, ~300–900ms on cellular/Tailscale) server-side disk-cache
-  /// check that never invokes yt-dlp or newpipe-bridge. Returns the server stream
-  /// URL if the track is already stored locally or cached on disk, or `null`.
+  /// Fast (~10ms on LAN, capped at 350ms so cellular/Tailscale never stalls)
+  /// server-side disk-cache check that never invokes yt-dlp or newpipe-bridge.
+  /// Returns the server stream URL if the track is already stored locally or
+  /// cached on disk, or `null`.
   Future<({String url, String streamType})?> _checkServerDiskCache(String trackId) async {
     if (kIsWeb || !ApiClient.hasInstance || trackId.isEmpty) return null;
     if (_isDaemonLibraryLocal(trackId)) {
@@ -395,7 +416,7 @@ class PlaybackController extends ChangeNotifier {
       final res = await ApiClient.instance
           .getDaemonSlow(
               '/api/v1/music/resolve?cache_only=1&id=${Uri.encodeComponent(trackId)}')
-          .timeout(const Duration(milliseconds: 1500));
+          .timeout(const Duration(milliseconds: 350));
       if (res is Map) {
         final isLocal = res['local_library'] == true;
         final isDiskCached = res['disk_cached'] == true;
@@ -572,30 +593,51 @@ class PlaybackController extends ChangeNotifier {
   }
 
   void _triggerEarlyStandbyPreload() {
-    if (kIsWeb || _standbyPreloadAttempted || _dataSaver) return;
+    if (kIsWeb || _standbyPreloadAttempted) return;
     final nextIdx = computeNextIndex();
     if (nextIdx != null && nextIdx < _state.queue.length) {
-      _standbyPreloadAttempted = true;
       final nextItem = _state.queue[nextIdx];
-      precacheTrack(nextItem.id, prefetch: true);
+      final isLocalOrVault =
+          _isDeviceLocalItem(nextItem) || _isDaemonLibraryLocal(nextItem.id);
+      if (_dataSaver && !isLocalOrVault) return;
+      _standbyPreloadAttempted = true;
+      if (!_dataSaver) {
+        precacheTrack(nextItem.id, prefetch: true);
+      }
       unawaited(_preloadStandbyHybrid(nextItem));
     }
   }
 
   final Map<String, TrackAudioFeatures> _audioFeaturesCache = {};
-  final Set<String> _audioFeaturesRequested = {};
+  final Map<String, DateTime> _audioFeaturesRetryAfter = {};
   AutomixPlan? _activeAutomixPlan;
   AutomixPlan? get activeAutomixPlan => _activeAutomixPlan;
 
+  int _plannedIncomingCueMs(String? curId, String nextId) {
+    final incomingFeat = _audioFeaturesCache[nextId];
+    if (incomingFeat == null) return 0;
+    final outDurMs = (player?.duration ?? const Duration(seconds: 180)).inMilliseconds;
+    return AutomixPlanner.build(
+      outgoing: curId != null ? _audioFeaturesCache[curId] : null,
+      incoming: incomingFeat,
+      outgoingDurationMs: outDurMs,
+      userDurationSec: _crossfadeDuration,
+      mode: _transitionMode,
+    ).incomingStartMs;
+  }
+
   Future<void> _prefetchAudioFeaturesForPair(String? curId, String? nextId) async {
     if (kIsWeb || !ApiClient.hasInstance) return;
+    final now = DateTime.now();
     final ids = <String>[];
     for (final raw in [curId, nextId]) {
       final id = raw?.trim() ?? '';
       if (id.isEmpty || id.startsWith('phone_') || id.startsWith('local_')) continue;
-      if (_audioFeaturesCache.containsKey(id) || _audioFeaturesRequested.contains(id)) continue;
+      if (_audioFeaturesCache.containsKey(id)) continue;
+      final retryAfter = _audioFeaturesRetryAfter[id];
+      if (retryAfter != null && now.isBefore(retryAfter)) continue;
       ids.add(id);
-      _audioFeaturesRequested.add(id);
+      _audioFeaturesRetryAfter[id] = now.add(const Duration(seconds: 9));
     }
     if (ids.isEmpty) return;
     try {
@@ -614,55 +656,162 @@ class PlaybackController extends ChangeNotifier {
                 _audioFeaturesCache.remove(_audioFeaturesCache.keys.first);
               }
               _audioFeaturesCache[parsed.trackId] = parsed;
+              _audioFeaturesRetryAfter.remove(parsed.trackId);
             }
+          }
+        }
+        // If incoming features arrived after Deck B already preloaded, pre-seek Deck B now.
+        final cleanNext = nextId?.trim() ?? '';
+        if (cleanNext.isNotEmpty &&
+            _audioFeaturesCache.containsKey(cleanNext) &&
+            playbackEngine.isStandbyReadyForTrack(cleanNext)) {
+          final updatedCueMs = _plannedIncomingCueMs(currentItem?.id, cleanNext);
+          if (updatedCueMs > 0) {
+            unawaited(playbackEngine.updateStandbyCue(cleanNext, updatedCueMs));
           }
         }
       }
     } catch (_) {
+      // Keep short retry cooldown on transient errors rather than hammering immediately.
+      final retryAt = DateTime.now().add(const Duration(seconds: 6));
       for (final id in ids) {
-        _audioFeaturesRequested.remove(id);
+        if (!_audioFeaturesCache.containsKey(id)) {
+          _audioFeaturesRetryAfter[id] = retryAt;
+        }
       }
     }
   }
 
-  Future<void> _preloadStandbyHybrid(PlaybackItem nextItem) async {
-    if (_dataSaver) return;
+  Future<void> _preloadStandbyHybrid(
+    PlaybackItem nextItem, {
+    bool allowUnderDataSaver = false,
+  }) async {
+    final isLocalOrVault =
+        _isDeviceLocalItem(nextItem) || _isDaemonLibraryLocal(nextItem.id);
+    if (_dataSaver && !allowUnderDataSaver && !isLocalOrVault) return;
     unawaited(_prefetchAudioFeaturesForPair(currentItem?.id, nextItem.id));
+    final cueMs = _plannedIncomingCueMs(currentItem?.id, nextItem.id);
     final fallbackUrl = _resolvePlaybackUrl(nextItem);
-    if (_isDeviceLocalItem(nextItem) || _isDaemonLibraryLocal(nextItem.id)) {
-      await playbackEngine.preloadStandby(fallbackUrl);
+    if (isLocalOrVault) {
+      await playbackEngine.preloadStandby(
+        fallbackUrl,
+        trackId: nextItem.id,
+        initialSeekMs: cueMs,
+      );
       return;
     }
-    // 1. Server cache/vault first.
+    // 1. Server cache/vault first (fast 350ms check).
     final serverHit = await _checkServerDiskCache(nextItem.id);
     if (serverHit != null) {
-      await playbackEngine.preloadStandby(serverHit.url);
+      await playbackEngine.preloadStandby(
+        serverHit.url,
+        trackId: nextItem.id,
+        initialSeekMs: cueMs,
+      );
       return;
     }
-    // 2. Otherwise direct device stream through 512 KB chunked loopback proxy.
+    // 2. Otherwise true direct device stream (DASH MPD / HLS / hardened proxy).
     if (DirectYouTubeStreamResolver.isYouTubeVideoId(nextItem.id)) {
       final direct = await DirectYouTubeStreamResolver.instance
           .resolve(nextItem.id, dataSaver: _dataSaver);
       if (direct != null) {
-        final proxyUrl = await DirectChunkedStreamProxy.instance.register(direct);
-        if (proxyUrl != null) {
-          _directProxyUrlsByTrackId[nextItem.id] = proxyUrl;
-          await playbackEngine.preloadStandby(proxyUrl);
-          return;
+        final prepared = await _prepareDirectStream(nextItem, direct);
+        final ok = await playbackEngine.preloadStandby(
+          prepared.url,
+          headers: prepared.headers,
+          trackId: nextItem.id,
+          initialSeekMs: cueMs,
+        );
+        if (!ok && prepared.usedDashMpd) {
+          final fallbackDirect = await _prepareDirectStream(
+            nextItem,
+            direct,
+            allowDashMpd: false,
+          );
+          await playbackEngine.preloadStandby(
+            fallbackDirect.url,
+            headers: fallbackDirect.headers,
+            trackId: nextItem.id,
+            initialSeekMs: cueMs,
+          );
         }
-        await playbackEngine.preloadStandby(direct.url, headers: direct.headers);
         return;
       }
     }
-    await playbackEngine.preloadStandby(fallbackUrl);
+    await playbackEngine.preloadStandby(
+      fallbackUrl,
+      trackId: nextItem.id,
+      initialSeekMs: cueMs,
+    );
+  }
+
+  Future<bool> _handleMidTrackPlaybackError(Object error) async {
+    if (kIsWeb || !_userWantsPlay || _isLoadingTrack || _isRecoveringSeek || _isCrossfadingTrack) {
+      return false;
+    }
+    final item = currentItem;
+    final idx = _state.currentIndex;
+    if (item == null || idx < 0 || idx >= _state.queue.length) return false;
+    if (_seekRecoveryCountForTrack >= 1) return false;
+
+    final now = DateTime.now();
+    final hasRecentSeek = _pendingSeekTarget != null &&
+        _pendingSeekAt != null &&
+        now.difference(_pendingSeekAt!) <= const Duration(seconds: 10);
+    final isRemoteDirect = _activeStreamType == 'DIRECT' ||
+        DirectYouTubeStreamResolver.isYouTubeVideoId(item.id);
+    if (!hasRecentSeek && !isRemoteDirect) return false;
+
+    final targetMs = hasRecentSeek
+        ? _pendingSeekTarget!.inMilliseconds
+        : _lastKnownPosition.inMilliseconds;
+    if (!hasRecentSeek && targetMs <= 1000) return false;
+
+    final token = _playToken;
+    final session = _queueSessionToken;
+    _isRecoveringSeek = true;
+    _seekRecoveryCountForTrack++;
+    debugPrint(
+        'Music mid-track/seek recovery for "${item.title}" at ${targetMs}ms (err: $error)');
+    try {
+      DirectYouTubeStreamResolver.instance.evict(item.id);
+      _directProxyUrlsByTrackId.remove(item.id);
+      if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
+        await DirectYouTubeStreamResolver.instance
+            .invalidateAndResolve(item.id, dataSaver: _dataSaver);
+      }
+      if (token != _playToken ||
+          session != _queueSessionToken ||
+          !_userWantsPlay ||
+          idx >= _state.queue.length ||
+          _state.queue[idx].id != item.id) {
+        return false;
+      }
+      _pendingResumeTrackId = item.id;
+      _pendingResumePositionMs = targetMs;
+      await _playAt(idx, isSeekRecovery: true);
+      return true;
+    } catch (e) {
+      debugPrint('Music seek recovery failed: $e');
+      return false;
+    } finally {
+      _isRecoveringSeek = false;
+    }
   }
 
   void _bindPlayerStreams() {
     _processingSub?.cancel();
     _playerStateSub?.cancel();
     _positionSub?.cancel();
+    _playbackEventSub?.cancel();
     final p = player;
     if (p == null) return;
+    _playbackEventSub = p.playbackEventStream.listen(
+      (_) {},
+      onError: (Object error, StackTrace st) {
+        unawaited(_handleMidTrackPlaybackError(error));
+      },
+    );
     _processingSub = p.processingStateStream.listen((state) {
       if (state == ProcessingState.completed) {
         _onTrackCompleted();
@@ -683,11 +832,15 @@ class PlaybackController extends ChangeNotifier {
     });
     _positionSub = p.positionStream.listen((pos) {
       final dur = p.duration;
+      if (pos > Duration.zero) {
+        _lastKnownPosition = pos;
+      }
       if (p.playing && pos.inMilliseconds > 1000) {
         persistPlaybackPosition(force: false);
       }
-      // Early lookahead (disabled in Data Saver): wait until 18s or 45% so quick skips save data.
-      if (!kIsWeb && !_dataSaver && !_standbyPreloadAttempted) {
+      // Early lookahead: wait until 18s or 45% so quick skips save data
+      // (local/vault tracks still preload even in Data Saver).
+      if (!kIsWeb && !_standbyPreloadAttempted) {
         final earlyByTime = pos.inSeconds >= 18;
         final earlyByPct = dur != null &&
             dur.inMilliseconds > 16000 &&
@@ -704,22 +857,30 @@ class PlaybackController extends ChangeNotifier {
           if (!_dataSaver) {
             precacheUpcoming();
           }
-          if (_infiniteRadio && _state.currentIndex >= _state.queue.length - (_lookaheadWindow + 1)) {
-            _fetchAndAppendRadio();
+          if (_infiniteRadio &&
+              _state.currentIndex >= _state.queue.length - (_lookaheadWindow + 1)) {
+            unawaited(_fetchAndAppendRadio());
           }
         }
       }
 
-      // Retry standby preload at 75% if earlier attempt hadn't landed (skipped in Data Saver)
-      if (!_dataSaver && !_hasPrecachedEightyPercent && dur != null && dur.inSeconds > 15) {
+      // Retry standby preload & analysis fetch at 75% if earlier attempt hadn't landed
+      if (!_hasPrecachedEightyPercent && dur != null && dur.inSeconds > 15) {
         if (pos.inMilliseconds >= (dur.inMilliseconds * 0.75)) {
           _hasPrecachedEightyPercent = true;
           final nextIdx = computeNextIndex();
           if (nextIdx != null && nextIdx < _state.queue.length) {
             final nextItem = _state.queue[nextIdx];
-            precacheTrack(nextItem.id, prefetch: true);
-            if (!kIsWeb && _readyStandbyUrlFor(nextItem) == null) {
-              unawaited(_preloadStandbyHybrid(nextItem));
+            final isLocalOrVault =
+                _isDeviceLocalItem(nextItem) || _isDaemonLibraryLocal(nextItem.id);
+            if (!_dataSaver) {
+              precacheTrack(nextItem.id, prefetch: true);
+            }
+            if (!kIsWeb) {
+              unawaited(_prefetchAudioFeaturesForPair(currentItem?.id, nextItem.id));
+              if ((!_dataSaver || isLocalOrVault) && !_isStandbyReadyFor(nextItem)) {
+                unawaited(_preloadStandbyHybrid(nextItem));
+              }
             }
           }
         }
@@ -738,24 +899,27 @@ class PlaybackController extends ChangeNotifier {
         if (nextIdx != null && nextIdx < _state.queue.length) {
           final curItem = currentItem;
           final nextItem = _state.queue[nextIdx];
-          final plan = AutomixPlanner.build(
-            outgoing: curItem != null ? _audioFeaturesCache[curItem.id] : null,
-            incoming: _audioFeaturesCache[nextItem.id],
-            outgoingDurationMs: dur.inMilliseconds,
-            userDurationSec: _crossfadeDuration,
-            mode: _transitionMode,
-          );
           final remainingMs = dur.inMilliseconds - pos.inMilliseconds;
-          if (remainingMs <= plan.triggerRemainingMs && remainingMs > 200) {
-            if (_readyStandbyUrlFor(nextItem) != null) {
-              _isCrossfadingTrack = true;
-              _activeAutomixPlan = plan;
-              _lastSkipDirection = 1;
-              unawaited(_performCrossfadeTransition(
-                nextIdx,
-                Duration(milliseconds: plan.blendDurationMs),
-                plan: plan,
-              ));
+          if (remainingMs > 200) {
+            final plan = AutomixPlanner.build(
+              outgoing: curItem != null ? _audioFeaturesCache[curItem.id] : null,
+              incoming: _audioFeaturesCache[nextItem.id],
+              outgoingDurationMs: dur.inMilliseconds,
+              userDurationSec: _crossfadeDuration,
+              mode: _transitionMode,
+              remainingMs: remainingMs,
+            );
+            if (remainingMs <= plan.triggerRemainingMs) {
+              if (_isStandbyReadyFor(nextItem)) {
+                _isCrossfadingTrack = true;
+                _activeAutomixPlan = plan;
+                _lastSkipDirection = 1;
+                unawaited(_performCrossfadeTransition(
+                  nextIdx,
+                  Duration(milliseconds: plan.blendDurationMs),
+                  plan: plan,
+                ));
+              }
             }
           }
         }
@@ -818,30 +982,45 @@ class PlaybackController extends ChangeNotifier {
 
   void setQueue(List<PlaybackItem> items, {int currentIndex = 0}) {
     final safeStart = items.isEmpty ? -1 : currentIndex.clamp(0, items.length - 1);
+    _queueSessionToken++;
+    _skipToken++;
+    _peekedShuffleNextIndex = null;
     _state = _state.copyWith(queue: List.of(items), currentIndex: safeStart);
     notifyListeners();
   }
 
   Future<void> playQueue(List<PlaybackItem> items, {int startIndex = 0}) async {
     if (!isAvailable || items.isEmpty) return;
+    await ensureInitialized();
     final safeStart = startIndex.clamp(0, items.length - 1);
+    _queueSessionToken++;
+    _skipToken++;
+    _peekedShuffleNextIndex = null;
     _state = _state.copyWith(queue: List.of(items), currentIndex: safeStart);
     notifyListeners();
+    if (_infiniteRadio && safeStart >= _state.queue.length - (_lookaheadWindow + 1)) {
+      unawaited(_fetchAndAppendRadio());
+    }
     await _playAt(safeStart);
   }
 
   /// Plays a selected track immediately and seeds fresh YouTube Music radio
-  /// recommendations into the Up Next queue, discarding stale search lists.
+  /// recommendations into the Up Next queue in parallel so radio finishes
+  /// while the first song loads.
   Future<void> playTrackAndStartRadio(PlaybackItem item) async {
     if (!isAvailable) return;
+    await ensureInitialized();
     setQueue([item], currentIndex: 0);
+    unawaited(_fetchAndAppendRadio());
     await _playAt(0);
-    await _fetchAndAppendRadio();
   }
 
   Future<void> playAt(int i) async {
     if (!isAvailable) return;
     if (i < 0 || i >= _state.queue.length) return;
+    await ensureInitialized();
+    _skipToken++;
+    _peekedShuffleNextIndex = null;
     _consecutiveFailures = 0;
     _playbackError = null;
     _isCrossfadingTrack = false;
@@ -850,6 +1029,81 @@ class PlaybackController extends ChangeNotifier {
     _userWantsPlay = true;
     notifyListeners();
     await _playAt(i);
+  }
+
+  void _persistLastTrackMeta(PlaybackItem item, {required bool resetPosition}) {
+    SharedPreferences.getInstance().then((p) {
+      p.setString('music_last_track_id', item.id);
+      p.setString('music_last_track_url', item.url);
+      p.setString('music_last_track_title', item.title);
+      p.setString('music_last_track_artist', item.artist);
+      p.setString('music_last_track_artist_id', item.artistId);
+      p.setString('music_last_track_thumbnail', item.thumbnail);
+      p.setString('music_last_track_album', item.album);
+      p.setString('music_last_track_album_id', item.albumId);
+      p.setString('music_last_track_genre', item.genre);
+      p.setString('music_last_track_filepath', item.filePath);
+      if (resetPosition) {
+        p.setInt('music_last_track_position_ms', 0);
+      }
+    }).catchError((_) => null);
+  }
+
+  void _updateActiveStreamMetadataForItem(PlaybackItem item) {
+    if (item.id.startsWith('phone_') || item.id.startsWith('local_')) {
+      _activeStreamType = 'LOCAL';
+      _activeBitrate = 320000;
+    } else if (item.url.contains('/offline/') || MusicRepository.instance.isOffline(item.id)) {
+      _activeStreamType = 'OFFLINE';
+      _activeBitrate = 320000;
+    } else if (_isDaemonLibraryLocal(item.id)) {
+      _activeStreamType = 'VAULT';
+      _activeBitrate = 320000;
+    } else {
+      _activeStreamType = 'OPUS';
+      _activeBitrate = 160000;
+    }
+  }
+
+  /// Prepares the optimal direct playback target for a resolved YouTube stream:
+  /// 1. True direct DASH `.mpd` manifest (zero audio bytes proxied) when
+  ///    `initRange`/`indexRange` are available and [allowDashMpd] is true.
+  /// 2. Direct HLS manifest URL when available.
+  /// 3. Hardened `&range=` loopback chunked proxy with automatic `onRefresh`.
+  Future<({String url, Map<String, String>? headers, bool usedDashMpd})>
+      _prepareDirectStream(
+    PlaybackItem item,
+    DirectAudioStream direct, {
+    bool allowDashMpd = true,
+  }) async {
+    if (allowDashMpd && direct.hasDashRanges) {
+      final mpdUrl = await DirectChunkedStreamProxy.instance
+          .registerDashMpd(direct, videoId: item.id);
+      if (mpdUrl != null) {
+        _directProxyUrlsByTrackId[item.id] = mpdUrl;
+        return (url: mpdUrl, headers: direct.headers, usedDashMpd: true);
+      }
+    }
+    if (direct.hlsManifestUrl.isNotEmpty) {
+      _directProxyUrlsByTrackId[item.id] = direct.hlsManifestUrl;
+      return (
+        url: direct.hlsManifestUrl,
+        headers: direct.headers,
+        usedDashMpd: false,
+      );
+    }
+    final proxyUrl = await DirectChunkedStreamProxy.instance.register(
+      direct,
+      videoId: item.id,
+      onRefresh: () => DirectYouTubeStreamResolver.instance
+          .invalidateAndResolve(item.id, dataSaver: _dataSaver),
+    );
+    if (proxyUrl != null) {
+      _directProxyUrlsByTrackId[item.id] = proxyUrl;
+      return (url: proxyUrl, headers: null, usedDashMpd: false);
+    }
+    _directProxyUrlsByTrackId[item.id] = direct.url;
+    return (url: direct.url, headers: direct.headers, usedDashMpd: false);
   }
 
   int _playToken = 0;
@@ -877,7 +1131,11 @@ class PlaybackController extends ChangeNotifier {
     return isDirect ? 'Direct playback failed' : 'Playback failed';
   }
 
-  Future<void> _playAt(int i, {bool isAutoSkip = false}) async {
+  Future<void> _playAt(
+    int i, {
+    bool isAutoSkip = false,
+    bool isSeekRecovery = false,
+  }) async {
     if (i < 0 || i >= _state.queue.length) return;
     final token = ++_playToken;
     final item = _state.queue[i];
@@ -888,6 +1146,13 @@ class PlaybackController extends ChangeNotifier {
     _hasPrecachedEightyPercent = false;
     _standbyPreloadAttempted = false;
     _isCrossfadingTrack = false;
+    if (!isSeekRecovery) {
+      _peekedShuffleNextIndex = null;
+      _pendingSeekTarget = null;
+      _pendingSeekAt = null;
+      _lastKnownPosition = Duration.zero;
+      _seekRecoveryCountForTrack = 0;
+    }
     if (!isAutoSkip) {
       _playbackError = null;
       _consecutiveFailures = 0;
@@ -900,76 +1165,66 @@ class PlaybackController extends ChangeNotifier {
 
     // Persist last played track for cold start resume (e.g. from Android widget or after OS kill)
     final shouldResetSavedPos = _pendingResumeTrackId != item.id;
-    SharedPreferences.getInstance().then((p) {
-      p.setString('music_last_track_id', item.id);
-      p.setString('music_last_track_url', item.url);
-      p.setString('music_last_track_title', item.title);
-      p.setString('music_last_track_artist', item.artist);
-      p.setString('music_last_track_artist_id', item.artistId);
-      p.setString('music_last_track_thumbnail', item.thumbnail);
-      p.setString('music_last_track_album', item.album);
-      p.setString('music_last_track_album_id', item.albumId);
-      p.setString('music_last_track_genre', item.genre);
-      p.setString('music_last_track_filepath', item.filePath);
-      if (shouldResetSavedPos) {
-        p.setInt('music_last_track_position_ms', 0);
-      }
-    }).catchError((_) => null);
-
-    if (item.id.startsWith('phone_') || item.id.startsWith('local_')) {
-      _activeStreamType = 'LOCAL';
-      _activeBitrate = 320000;
-    } else if (item.url.contains('/offline/') || MusicRepository.instance.isOffline(item.id)) {
-      _activeStreamType = 'OFFLINE';
-      _activeBitrate = 320000;
-    } else if (_isDaemonLibraryLocal(item.id)) {
-      _activeStreamType = 'VAULT';
-      _activeBitrate = 320000;
-    } else {
-      _activeStreamType = 'OPUS';
-      _activeBitrate = 160000;
-    }
+    _persistLastTrackMeta(item, resetPosition: shouldResetSavedPos);
+    _updateActiveStreamMetadataForItem(item);
 
     notifyListeners();
 
+    // Ensure infinite radio expands immediately on any single-track or near-end playback
+    // regardless of whether the track streams directly or via the daemon.
+    if (_infiniteRadio && i >= _state.queue.length - (_lookaheadWindow + 1)) {
+      unawaited(_fetchAndAppendRadio());
+    }
+
     // Promote standby player immediately ONLY if confirmed ready (0ms transition!)
-    final standbyUrl = _readyStandbyUrlFor(item);
-    if (standbyUrl != null) {
-      final swapped = await playbackEngine.switchToStandbyIfPreloaded(standbyUrl);
-      if (swapped && token == _playToken) {
-        final directCached = DirectYouTubeStreamResolver.instance.getCached(item.id);
-        final directProxyUrl = _directProxyUrlsByTrackId[item.id];
-        final usedDirect = directCached != null &&
-            (standbyUrl == directCached.url || standbyUrl == directProxyUrl);
-        if (usedDirect) {
-          _activeStreamType = 'DIRECT';
-          _activeBitrate = directCached.bitrate;
-          if (!_dataSaver) {
-            _directPendingServerCacheIds.add(item.id);
+    if (!isSeekRecovery) {
+      final standbyUrl = _readyStandbyUrlFor(item);
+      if (standbyUrl != null) {
+        final swapped = await playbackEngine.switchToStandbyIfPreloaded(
+          standbyUrl,
+          trackId: item.id,
+        );
+        if (swapped && token == _playToken) {
+          final directCached = DirectYouTubeStreamResolver.instance.getCached(item.id);
+          final directProxyUrl = _directProxyUrlsByTrackId[item.id];
+          final usedDirect = (directCached != null &&
+                  (standbyUrl == directCached.url ||
+                      (directCached.hlsManifestUrl.isNotEmpty &&
+                          standbyUrl == directCached.hlsManifestUrl))) ||
+              (directProxyUrl != null && standbyUrl == directProxyUrl);
+          if (usedDirect) {
+            _activeStreamType = 'DIRECT';
+            _activeBitrate = directCached?.bitrate ?? 160000;
+            if (!_dataSaver) {
+              _directPendingServerCacheIds.add(item.id);
+            }
           }
-        }
-        _isLoadingTrack = false;
-        _optimisticPlaying = null;
-        _playbackError = null;
-        _consecutiveFailures = 0;
-        _flushDeferredPrecache();
-        notifyListeners();
-        if (!usedDirect) {
+          _isLoadingTrack = false;
+          _optimisticPlaying = null;
+          _playbackError = null;
+          _consecutiveFailures = 0;
+          _flushDeferredPrecache();
+          notifyListeners();
           _precacheNext(i);
-          _enrichTrackMetadata(item, i, token);
+          if (!usedDirect) {
+            _enrichTrackMetadata(item, i, token);
+          }
+          return;
         }
-        return;
       }
     }
 
     String targetUrl = playUrl;
     Map<String, String>? targetHeaders;
     bool usingDirectStream = false;
+    bool usedDirectMpd = false;
+    DirectAudioStream? activeDirectStream;
 
     final isLocalOrOffline = _isDeviceLocalItem(item);
     final isDaemonLocal = _isDaemonLibraryLocal(item.id);
     if (!kIsWeb && !isLocalOrOffline && !isDaemonLocal) {
-      // Step 1: Check if already cached/saved on the server (1500ms cellular-friendly timeout).
+      // Step 1: Fast disk-cache check (<= 350ms cap for uncached tracks so
+      // direct YouTube resolution starts immediately without a 1.5s stall).
       final serverHit = await _checkServerDiskCache(item.id);
       if (token != _playToken) return;
       if (serverHit != null) {
@@ -978,9 +1233,8 @@ class PlaybackController extends ChangeNotifier {
         _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
         notifyListeners();
       } else if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
-        // Step 2: Not cached on server — stream directly to the device via YouTube
-        // InnerTube (with visitorData) + 512 KB chunked loopback proxy (~12 Mbps
-        // instead of throttled ~0.25 Mbps NO_RANGE), then cache on server in background.
+        // Step 2: True direct YouTube stream (DASH MPD zero-audio-proxy / HLS
+        // primary, hardened `&range=` loopback proxy fallback).
         final direct = await DirectYouTubeStreamResolver.instance
             .resolve(item.id, dataSaver: _dataSaver);
         if (token != _playToken) return;
@@ -991,16 +1245,12 @@ class PlaybackController extends ChangeNotifier {
           meta: DirectYouTubeStreamResolver.instance.getCachedMetadata(item.id),
         );
         if (direct != null) {
-          final proxyUrl = await DirectChunkedStreamProxy.instance.register(direct);
+          activeDirectStream = direct;
+          final prepared = await _prepareDirectStream(item, direct);
           if (token != _playToken) return;
-          if (proxyUrl != null) {
-            _directProxyUrlsByTrackId[item.id] = proxyUrl;
-            targetUrl = proxyUrl;
-            targetHeaders = null;
-          } else {
-            targetUrl = direct.url;
-            targetHeaders = direct.headers;
-          }
+          targetUrl = prepared.url;
+          targetHeaders = prepared.headers;
+          usedDirectMpd = prepared.usedDashMpd;
           usingDirectStream = true;
           _activeStreamType = 'DIRECT';
           _activeBitrate = direct.bitrate;
@@ -1009,8 +1259,7 @@ class PlaybackController extends ChangeNotifier {
           }
           notifyListeners();
         } else {
-          // Step 3: Direct extraction unavailable (e.g. bot check / PoToken / CGNAT) —
-          // fall back to server live proxy, which tees bytes to server disk for next time.
+          // Step 3: Direct extraction unavailable — fall back to server live proxy.
           final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
           if (token != _playToken) return;
           if (warmed != null) {
@@ -1039,8 +1288,11 @@ class PlaybackController extends ChangeNotifier {
     }
 
     Object? lastError;
-    // Direct gets 1 fallback attempt (server live proxy). Server proxy gets 1 bounded attempt.
-    final maxAttempts = _isRemoteStreamUrl(targetUrl) ? (usingDirectStream ? 2 : 1) : 1;
+    // Direct MPD gets: MPD -> hardened chunked proxy -> server proxy (3 attempts).
+    // Direct non-MPD gets: direct -> server proxy (2 attempts). Server gets 1 bounded attempt.
+    final maxAttempts = _isRemoteStreamUrl(targetUrl)
+        ? (usingDirectStream ? (usedDirectMpd ? 3 : 2) : 1)
+        : 1;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
       final attemptTimeout =
           usingDirectStream ? loadTimeout : const Duration(seconds: 20);
@@ -1057,7 +1309,7 @@ class PlaybackController extends ChangeNotifier {
         if (token != _playToken) return;
 
         lastError = null;
-        if (_pendingResumeTrackId == item.id && _pendingResumePositionMs > 3000) {
+        if (_pendingResumeTrackId == item.id && _pendingResumePositionMs > 500) {
           final resumeMs = _pendingResumePositionMs;
           _pendingResumeTrackId = null;
           _pendingResumePositionMs = 0;
@@ -1070,23 +1322,44 @@ class PlaybackController extends ChangeNotifier {
           _pendingResumeTrackId = null;
           _pendingResumePositionMs = 0;
         }
-        if (_userWantsPlay && !usingDirectStream) {
-          _precacheNext(i);
-          _enrichTrackMetadata(item, i, token);
+        if (_userWantsPlay) {
+          if (!usingDirectStream) {
+            _precacheNext(i);
+            _enrichTrackMetadata(item, i, token);
+          } else if (_infiniteRadio &&
+              i >= _state.queue.length - (_lookaheadWindow + 1)) {
+            unawaited(_fetchAndAppendRadio());
+          }
         }
         break;
       } catch (e) {
         _watchdogTimer?.cancel();
         lastError = e;
-        debugPrint('Music playback setUrl attempt ${attempt + 1}/$maxAttempts (direct=$usingDirectStream) failed: $e');
+        debugPrint(
+            'Music playback setUrl attempt ${attempt + 1}/$maxAttempts (direct=$usingDirectStream, mpd=$usedDirectMpd) failed: $e');
         if (token != _playToken || !_userWantsPlay) return;
         if (attempt + 1 < maxAttempts) {
+          if (usingDirectStream && usedDirectMpd && activeDirectStream != null) {
+            // DASH MPD wasn't accepted by this platform player — fall back cleanly
+            // to the hardened `&range=` loopback chunked proxy before server proxy.
+            usedDirectMpd = false;
+            final fallbackDirect = await _prepareDirectStream(
+              item,
+              activeDirectStream,
+              allowDashMpd: false,
+            );
+            if (token != _playToken || !_userWantsPlay) return;
+            targetUrl = fallbackDirect.url;
+            targetHeaders = fallbackDirect.headers;
+            continue;
+          }
           if (usingDirectStream) {
             // Direct stream failed (e.g. 403/network): evict and fall back cleanly to server proxy.
             DirectYouTubeStreamResolver.instance.evict(item.id);
             _directProxyUrlsByTrackId.remove(item.id);
             _directPendingServerCacheIds.remove(item.id);
             usingDirectStream = false;
+            usedDirectMpd = false;
             targetHeaders = null;
             targetUrl = playUrl;
             _activeStreamType = 'OPUS';
@@ -1218,19 +1491,32 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
-  /// Returns whichever URL (server proxy/vault, loopback chunked direct proxy,
-  /// or cached direct YouTube stream) is currently confirmed ready on the
-  /// standby deck, or `null`.
+  /// True when the standby deck is confirmed ready for [item] (by track ID first,
+  /// avoiding signed vs unsigned URL mismatches, then URL fallback).
+  bool _isStandbyReadyFor(PlaybackItem item) => _readyStandbyUrlFor(item) != null;
+
+  /// Returns whichever URL (trackId-matched preloaded URL, server proxy/vault,
+  /// loopback DASH/chunked direct proxy, or cached direct YouTube stream) is
+  /// currently confirmed ready on the standby deck, or `null`.
   String? _readyStandbyUrlFor(PlaybackItem item) {
+    if (item.id.isNotEmpty && playbackEngine.isStandbyReadyForTrack(item.id)) {
+      return playbackEngine.preloadedUrl ?? _resolvePlaybackUrl(item);
+    }
     final proxyUrl = _resolvePlaybackUrl(item);
     if (playbackEngine.isStandbyReadyFor(proxyUrl)) return proxyUrl;
     final loopbackUrl = _directProxyUrlsByTrackId[item.id];
     if (loopbackUrl != null && playbackEngine.isStandbyReadyFor(loopbackUrl)) {
       return loopbackUrl;
     }
-    final directUrl = DirectYouTubeStreamResolver.instance.getCached(item.id)?.url;
-    if (directUrl != null && playbackEngine.isStandbyReadyFor(directUrl)) {
-      return directUrl;
+    final directCached = DirectYouTubeStreamResolver.instance.getCached(item.id);
+    if (directCached != null) {
+      if (directCached.hlsManifestUrl.isNotEmpty &&
+          playbackEngine.isStandbyReadyFor(directCached.hlsManifestUrl)) {
+        return directCached.hlsManifestUrl;
+      }
+      if (playbackEngine.isStandbyReadyFor(directCached.url)) {
+        return directCached.url;
+      }
     }
     return null;
   }
@@ -1379,7 +1665,12 @@ class PlaybackController extends ChangeNotifier {
     final nextUrl = _readyStandbyUrlFor(nextItem);
     if (nextUrl != null) {
       final directCached = DirectYouTubeStreamResolver.instance.getCached(nextItem.id);
-      final usedDirect = directCached != null && nextUrl == directCached.url;
+      final directProxyUrl = _directProxyUrlsByTrackId[nextItem.id];
+      final usedDirect = (directCached != null &&
+              (nextUrl == directCached.url ||
+                  (directCached.hlsManifestUrl.isNotEmpty &&
+                      nextUrl == directCached.hlsManifestUrl))) ||
+          (directProxyUrl != null && nextUrl == directProxyUrl);
       bool started = false;
       try {
         started = await playbackEngine.startCrossfade(
@@ -1388,11 +1679,17 @@ class PlaybackController extends ChangeNotifier {
               ? PlaybackTransitionMode.gapless
               : _transitionMode,
           expectedUrl: nextUrl,
+          expectedTrackId: nextItem.id,
           plan: plan,
           onSwapped: () {
             if (transitionToken != _playToken) return;
             if (nextIdx < 0 || nextIdx >= _state.queue.length) return;
             _state = _state.copyWith(currentIndex: nextIdx);
+            _peekedShuffleNextIndex = null;
+            _pendingSeekTarget = null;
+            _pendingSeekAt = null;
+            _lastKnownPosition = Duration.zero;
+            _seekRecoveryCountForTrack = 0;
             _hasPrecachedMidpoint = false;
             _hasPrecachedEightyPercent = false;
             _standbyPreloadAttempted = false;
@@ -1400,11 +1697,14 @@ class PlaybackController extends ChangeNotifier {
             _consecutiveFailures = 0;
             if (usedDirect) {
               _activeStreamType = 'DIRECT';
-              _activeBitrate = directCached.bitrate;
+              _activeBitrate = directCached?.bitrate ?? 160000;
               if (!_dataSaver) {
                 precacheTrack(nextItem.id, prefetch: true);
               }
+            } else {
+              _updateActiveStreamMetadataForItem(nextItem);
             }
+            _persistLastTrackMeta(nextItem, resetPosition: true);
             _precacheNext(nextIdx);
             if (!usedDirect) {
               _enrichTrackMetadata(nextItem, nextIdx, transitionToken);
@@ -1425,57 +1725,89 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
-  bool _isFetchingRadio = false;
+  /// Fetches recommended tracks for the tail of the queue using singleflight
+  /// deduplication per queue session so concurrent callers (e.g. `next()` taps)
+  /// await the active fetch instead of returning early.
+  Future<int> _fetchAndAppendRadio() {
+    if (_state.queue.isEmpty) return Future<int>.value(0);
+    final session = _queueSessionToken;
+    final inFlight = _radioFetchInFlight;
+    if (inFlight != null && _radioFetchSessionToken == session) {
+      return inFlight;
+    }
 
-  Future<void> _fetchAndAppendRadio() async {
-    if (_isFetchingRadio || _state.queue.isEmpty) return;
-    _isFetchingRadio = true;
-    try {
-      final lastItem = _state.queue.last;
-      final recs = await MusicRepository.instance.getRecommendations(
-        seedTrackId: lastItem.id,
-        artist: lastItem.artist,
-        genre: lastItem.genre,
-        title: lastItem.title,
-        limit: 15,
-      );
+    final lastItem = _state.queue.last;
+    _radioFetchSessionToken = session;
+    late final Future<int> fut;
+    fut = () async {
+      try {
+        final List<MusicTrack> recs;
+        if (radioFetcherForTest != null) {
+          recs = await radioFetcherForTest!(
+            seedTrackId: lastItem.id,
+            artist: lastItem.artist,
+            genre: lastItem.genre,
+            title: lastItem.title,
+            limit: 15,
+          );
+        } else {
+          recs = await MusicRepository.instance.getRecommendations(
+            seedTrackId: lastItem.id,
+            artist: lastItem.artist,
+            genre: lastItem.genre,
+            title: lastItem.title,
+            limit: 15,
+          );
+        }
 
-      final existingIds = _state.queue.map((i) => i.id).toSet();
-      final existingTitles = _state.queue.map((i) => i.title.trim().toLowerCase()).toSet();
-      final cleanSeedTitle = lastItem.title.toLowerCase().replaceAll(RegExp(r'[\(\[\{].*?[\)\]\}]'), '').trim();
+        // Discard stale results if the user switched queues while awaiting.
+        if (session != _queueSessionToken || _state.queue.isEmpty) return 0;
 
-      int addedCount = 0;
-      if (recs.isNotEmpty) {
-        for (final r in recs) {
-          if (existingIds.contains(r.id)) continue;
+        final existingIds = _state.queue.map((i) => i.id).toSet();
+        final existingTitles =
+            _state.queue.map((i) => i.title.trim().toLowerCase()).toSet();
+        final cleanSeedTitle = lastItem.title
+            .toLowerCase()
+            .replaceAll(RegExp(r'[\(\[\{].*?[\)\]\}]'), '')
+            .trim();
+
+        final toAppend = <PlaybackItem>[];
+        final daemonBase = ApiClient.hasInstance ? ApiClient.instance.daemonUrl : '';
+
+        void considerCandidate(MusicTrack r, {bool strictRemixFilter = true}) {
+          if (r.id.isEmpty || existingIds.contains(r.id)) return;
           final rTitleLower = r.title.trim().toLowerCase();
-          if (existingTitles.contains(rTitleLower)) continue;
+          if (rTitleLower.isEmpty || existingTitles.contains(rTitleLower)) return;
 
-          // Strictly filter out duplicates or remixes of the seed song
           if (cleanSeedTitle.isNotEmpty && cleanSeedTitle.length >= 3) {
-            if (rTitleLower.contains(cleanSeedTitle) || cleanSeedTitle.contains(rTitleLower)) {
-              continue;
+            if (rTitleLower.contains(cleanSeedTitle) ||
+                (rTitleLower.length >= 4 && cleanSeedTitle.contains(rTitleLower))) {
+              return;
             }
           }
-          if ((rTitleLower.contains('remix') ||
+          if (strictRemixFilter &&
+              (rTitleLower.contains('remix') ||
                   rTitleLower.contains('vip edit') ||
                   rTitleLower.contains('cover') ||
                   rTitleLower.contains('karaoke') ||
                   rTitleLower.contains('slowed') ||
                   rTitleLower.contains('reverb')) &&
               !cleanSeedTitle.contains('remix')) {
-            continue;
+            return;
           }
 
           existingIds.add(r.id);
           existingTitles.add(rTitleLower);
-          addedCount++;
 
-          final isLocal = (r.filePath.isNotEmpty && !kIsWeb) || r.id.startsWith('local_') || r.id.startsWith('phone_');
+          final isLocal = (r.filePath.isNotEmpty && !kIsWeb) ||
+              r.id.startsWith('local_') ||
+              r.id.startsWith('phone_');
           final streamUrl = isLocal && r.filePath.isNotEmpty
               ? r.filePath
-              : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(r.id)}&proxy=true';
-          addToQueue(PlaybackItem(
+              : (daemonBase.isNotEmpty
+                  ? '$daemonBase/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(r.id)}&proxy=true'
+                  : '/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(r.id)}&proxy=true');
+          toAppend.add(PlaybackItem(
             id: r.id,
             url: streamUrl,
             title: r.title,
@@ -1489,54 +1821,94 @@ class PlaybackController extends ChangeNotifier {
             filePath: r.filePath,
           ));
         }
-      }
 
-      // If remote recommendations are sparse or offline, fallback to user's library tracks
-      if (addedCount < 5) {
-        final libTracks = MusicRepository.instance.tracks.value;
-        if (libTracks.isNotEmpty) {
-          final candidates = libTracks.where((t) {
-            if (existingIds.contains(t.id)) return false;
-            final tTitle = t.title.trim().toLowerCase();
-            if (existingTitles.contains(tTitle)) return false;
-            if (cleanSeedTitle.isNotEmpty && tTitle.contains(cleanSeedTitle)) return false;
-            return true;
-          }).toList()..shuffle();
+        for (final r in recs) {
+          considerCandidate(r, strictRemixFilter: true);
+        }
 
-          for (final t in candidates.take(10 - addedCount)) {
-            existingIds.add(t.id);
-            existingTitles.add(t.title.trim().toLowerCase());
-            final isLocal = (t.filePath.isNotEmpty && !kIsWeb) || t.id.startsWith('local_') || t.id.startsWith('phone_');
-            final streamUrl = isLocal && t.filePath.isNotEmpty
-                ? t.filePath
-                : '${ApiClient.instance.daemonUrl}/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(t.id)}&proxy=true';
-            addToQueue(PlaybackItem(
-              id: t.id,
-              url: streamUrl,
-              title: t.title,
-              artist: t.artist,
-              thumbnail: t.thumbnail.isNotEmpty ? t.thumbnail : t.thumbnailUrl,
-              album: t.album,
-              genre: t.genre,
-              year: t.year ?? 0,
-              filePath: t.filePath,
-            ));
+        // If remote/local-DAO recommendations are sparse or offline, draw from
+        // every in-memory track pool (library, liked, offline, YTM home shelves,
+        // and remembered search/history metadata) so Next always has tracks.
+        if (toAppend.length < 5) {
+          final fallbackPool = <MusicTrack>[
+            ...MusicRepository.instance.tracks.value,
+            ...MusicRepository.instance.likedTracks.value,
+            ...MusicRepository.instance.offlineTracks.value.map(
+              (o) => MusicTrack(
+                id: o.id,
+                title: o.title,
+                artist: o.artist ?? '',
+                album: o.album ?? '',
+                thumbnail: o.thumbnail ?? '',
+                thumbnailUrl: o.thumbnail ?? '',
+                filePath: o.filePath,
+                duration: o.duration.toDouble(),
+              ),
+            ),
+            for (final shelf in MusicRepository.instance.ytmHomeShelves.value)
+              ...shelf.tracks,
+            ...MusicRepository.instance.knownTrackMetadata.values,
+          ];
+          if (fallbackPool.isNotEmpty) {
+            final shuffled = List<MusicTrack>.from(fallbackPool)..shuffle(_rng);
+            for (final t in shuffled) {
+              if (toAppend.length >= 10) break;
+              considerCandidate(t, strictRemixFilter: false);
+            }
           }
         }
-      }
 
-      precacheUpcoming();
-    } catch (e) {
-      debugPrint('Error fetching infinite radio recommendations: $e');
-    } finally {
-      _isFetchingRadio = false;
+        if (session != _queueSessionToken || _state.queue.isEmpty) return 0;
+
+        if (toAppend.isNotEmpty) {
+          final merged = List<PlaybackItem>.of(_state.queue)..addAll(toAppend);
+          _state = _state.copyWith(queue: merged);
+          _peekedShuffleNextIndex = null;
+          notifyListeners();
+          precacheUpcoming();
+          if (!_dataSaver && !kIsWeb) {
+            unawaited(_warmUpcomingDirectStream());
+          }
+        }
+
+        return toAppend.length;
+      } catch (e) {
+        debugPrint('Error fetching infinite radio recommendations: $e');
+        return 0;
+      } finally {
+        if (identical(_radioFetchInFlight, fut)) {
+          _radioFetchInFlight = null;
+          notifyListeners();
+        }
+      }
+    }();
+    _radioFetchInFlight = fut;
+    notifyListeners();
+    return fut;
+  }
+
+  /// Warms the direct YouTube stream URL for the next queued track in the
+  /// background so early Next taps resolve near-instantly.
+  Future<void> _warmUpcomingDirectStream() async {
+    if (kIsWeb || _dataSaver || _state.queue.isEmpty) return;
+    final nextIdx = computeNextIndex();
+    if (nextIdx == null || nextIdx < 0 || nextIdx >= _state.queue.length) return;
+    final nextItem = _state.queue[nextIdx];
+    if (_isDeviceLocalItem(nextItem) || _isDaemonLibraryLocal(nextItem.id)) return;
+    if (!DirectYouTubeStreamResolver.isYouTubeVideoId(nextItem.id)) return;
+    if (DirectYouTubeStreamResolver.instance.getCached(nextItem.id, dataSaver: _dataSaver) != null) {
+      return;
     }
+    try {
+      await DirectYouTubeStreamResolver.instance
+          .resolve(nextItem.id, dataSaver: _dataSaver);
+    } catch (_) {}
   }
 
   void _precacheNext(int i) {
     precacheUpcoming();
     if (_infiniteRadio && i >= _state.queue.length - (_lookaheadWindow + 1)) {
-      _fetchAndAppendRadio();
+      unawaited(_fetchAndAppendRadio());
     }
   }
 
@@ -1569,6 +1941,9 @@ class PlaybackController extends ChangeNotifier {
             _pendingResumePositionMs = lastPosMs;
           }
           setQueue([restoredItem], currentIndex: 0);
+          if (_infiniteRadio) {
+            unawaited(_fetchAndAppendRadio());
+          }
           await _playAt(0);
           return;
         }
@@ -1627,7 +2002,11 @@ class PlaybackController extends ChangeNotifier {
         (!p.playing && _playbackError != null)) {
       _playbackError = null;
       _consecutiveFailures = 0;
-      await _playAt(_state.currentIndex.clamp(0, _state.queue.length - 1));
+      final idx = _state.currentIndex.clamp(0, _state.queue.length - 1);
+      if (_infiniteRadio && idx >= _state.queue.length - (_lookaheadWindow + 1)) {
+        unawaited(_fetchAndAppendRadio());
+      }
+      await _playAt(idx);
       return;
     }
 
@@ -1679,14 +2058,22 @@ class PlaybackController extends ChangeNotifier {
     final q = _state.queue;
     final idx = _state.currentIndex;
     if (_state.shuffle && q.length > 1) {
+      final peeked = _peekedShuffleNextIndex;
+      if (peeked != null && peeked >= 0 && peeked < q.length && peeked != idx) {
+        return peeked;
+      }
       int target;
       do {
         target = _rng.nextInt(q.length);
       } while (target == idx);
+      _peekedShuffleNextIndex = target;
       return target;
     } else if (idx < q.length - 1) {
       return idx + 1;
     } else if (_state.repeat == PlaybackRepeat.all) {
+      // On a single-track queue with Infinite Radio enabled, expand radio
+      // instead of endlessly replaying track 0.
+      if (q.length == 1 && _infiniteRadio) return null;
       return 0;
     }
     return null;
@@ -1746,11 +2133,16 @@ class PlaybackController extends ChangeNotifier {
       _isCrossfadingTrack = false;
       playbackEngine.cancelCrossfade();
       if (_infiniteRadio) {
-        unawaited(_fetchAndAppendRadio().then((_) {
-          if (_state.currentIndex < _state.queue.length - 1) {
-            playAt(_state.currentIndex + 1);
-          }
-        }));
+        final mySkip = ++_skipToken;
+        final mySession = _queueSessionToken;
+        await _fetchAndAppendRadio();
+        if (mySkip != _skipToken || mySession != _queueSessionToken) return;
+        final nextIdx = computeNextIndex();
+        if (nextIdx != null &&
+            nextIdx < _state.queue.length &&
+            nextIdx != _state.currentIndex) {
+          await playAt(nextIdx);
+        }
       } else if (_state.queue.length > 1 && _state.repeat == PlaybackRepeat.all) {
         await playAt(0);
       }
@@ -1764,7 +2156,7 @@ class PlaybackController extends ChangeNotifier {
         _djTransitions &&
         _transitionMode != PlaybackTransitionMode.gapless &&
         target < _state.queue.length) {
-      if (_readyStandbyUrlFor(_state.queue[target]) != null) {
+      if (_isStandbyReadyFor(_state.queue[target])) {
         final curItem = currentItem;
         final skipPlan = AutomixPlanner.build(
           outgoing: curItem != null ? _audioFeaturesCache[curItem.id] : null,
@@ -1823,13 +2215,13 @@ class PlaybackController extends ChangeNotifier {
   Future<String?> _executeManualMix(int nextIdx) async {
     final nextItem = _state.queue[nextIdx];
     final curItem = currentItem;
-    if (_readyStandbyUrlFor(nextItem) == null) {
+    if (!_isStandbyReadyFor(nextItem)) {
       mixTelemetry.value = const MixTelemetry(
         isPreparing: true,
         planLabel: 'Buffering Deck B…',
       );
-      await _preloadStandbyHybrid(nextItem);
-      if (_readyStandbyUrlFor(nextItem) == null) {
+      await _preloadStandbyHybrid(nextItem, allowUnderDataSaver: true);
+      if (!_isStandbyReadyFor(nextItem)) {
         mixTelemetry.value = const MixTelemetry();
         return 'Could not buffer next track for mixing.';
       }
@@ -1838,12 +2230,22 @@ class PlaybackController extends ChangeNotifier {
     final mode = _transitionMode == PlaybackTransitionMode.gapless
         ? PlaybackTransitionMode.automix
         : _transitionMode;
+    final p = player;
+    final outDurMs = (p?.duration ?? const Duration(seconds: 180)).inMilliseconds;
+    int? remMs;
+    if (p?.duration != null && outDurMs > 0) {
+      final candidateRem = outDurMs - p!.position.inMilliseconds;
+      if (candidateRem > 0) {
+        remMs = candidateRem;
+      }
+    }
     final plan = AutomixPlanner.build(
       outgoing: curItem != null ? _audioFeaturesCache[curItem.id] : null,
       incoming: _audioFeaturesCache[nextItem.id],
-      outgoingDurationMs: (player?.duration ?? const Duration(seconds: 180)).inMilliseconds,
+      outgoingDurationMs: outDurMs,
       userDurationSec: durSec,
       mode: mode,
+      remainingMs: remMs,
     );
     _isCrossfadingTrack = true;
     _activeAutomixPlan = plan;
@@ -1859,13 +2261,14 @@ class PlaybackController extends ChangeNotifier {
   Future<void> previous() async {
     if (!isAvailable || _state.queue.isEmpty) return;
     _lastSkipDirection = -1;
+    _skipToken++;
     _isCrossfadingTrack = false;
     _consecutiveFailures = 0;
     _playbackError = null;
     playbackEngine.cancelCrossfade();
     final p = player;
     if (p != null && p.position > const Duration(seconds: 3)) {
-      await p.seek(Duration.zero);
+      await seek(Duration.zero);
       return;
     }
     final target = computePreviousIndex();
@@ -1875,6 +2278,8 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> seek(Duration position) async {
+    _pendingSeekTarget = position;
+    _pendingSeekAt = DateTime.now();
     await playbackEngine.seek(position);
   }
 
@@ -1901,7 +2306,7 @@ class PlaybackController extends ChangeNotifier {
 
     final target = computeNextIndex();
     if (target != null && target < _state.queue.length) {
-      if (_readyStandbyUrlFor(_state.queue[target]) != null) {
+      if (_isStandbyReadyFor(_state.queue[target])) {
         // Standby player is confirmed ready: 0ms gapless transition!
         await _performCrossfadeTransition(target, Duration.zero);
         return;
@@ -1914,6 +2319,7 @@ class PlaybackController extends ChangeNotifier {
 
   void setRepeat(PlaybackRepeat mode) {
     _state = _state.copyWith(repeat: mode);
+    _peekedShuffleNextIndex = null;
     _standbyPreloadAttempted = false;
     notifyListeners();
     playbackEngine.setRepeatOne(mode == PlaybackRepeat.one);
@@ -1921,6 +2327,7 @@ class PlaybackController extends ChangeNotifier {
 
   void toggleShuffle() {
     _state = _state.copyWith(shuffle: !_state.shuffle);
+    _peekedShuffleNextIndex = null;
     _standbyPreloadAttempted = false;
     notifyListeners();
   }
@@ -1928,6 +2335,7 @@ class PlaybackController extends ChangeNotifier {
   void setShuffle(bool enabled) {
     if (_state.shuffle == enabled) return;
     _state = _state.copyWith(shuffle: enabled);
+    _peekedShuffleNextIndex = null;
     _standbyPreloadAttempted = false;
     notifyListeners();
   }
@@ -1948,6 +2356,7 @@ class PlaybackController extends ChangeNotifier {
     } else {
       _state = _state.copyWith(queue: q);
     }
+    _peekedShuffleNextIndex = null;
     _standbyPreloadAttempted = false;
     notifyListeners();
   }
@@ -1961,6 +2370,7 @@ class PlaybackController extends ChangeNotifier {
       q.add(item);
     }
     _state = _state.copyWith(queue: q);
+    _peekedShuffleNextIndex = null;
     _standbyPreloadAttempted = false;
     precacheTrack(item.id, prefetch: true);
     if (!kIsWeb && isPlaying) {
@@ -1993,6 +2403,7 @@ class PlaybackController extends ChangeNotifier {
       newIdx = idx + 1;
     }
     _state = _state.copyWith(queue: q, currentIndex: newIdx);
+    _peekedShuffleNextIndex = null;
     _standbyPreloadAttempted = false;
     notifyListeners();
   }
@@ -2002,6 +2413,13 @@ class PlaybackController extends ChangeNotifier {
 
   void clearQueue() {
     _playToken++;
+    _queueSessionToken++;
+    _skipToken++;
+    _peekedShuffleNextIndex = null;
+    _pendingSeekTarget = null;
+    _pendingSeekAt = null;
+    _lastKnownPosition = Duration.zero;
+    _seekRecoveryCountForTrack = 0;
     _userWantsPlay = false;
     _isLoadingTrack = false;
     _isCrossfadingTrack = false;
@@ -2120,6 +2538,49 @@ class PlaybackController extends ChangeNotifier {
   @visibleForTesting
   void flushDeferredPrecacheForTest() => _flushDeferredPrecache();
 
+  /// Optional test seam for injecting deterministic recommendations without
+  /// touching ApiClient / Drift / network.
+  @visibleForTesting
+  Future<List<MusicTrack>> Function({
+    String? seedTrackId,
+    String? artist,
+    String? genre,
+    String? title,
+    int limit,
+  })? radioFetcherForTest;
+
+  @visibleForTesting
+  Future<int> fetchAndAppendRadioForTest() => _fetchAndAppendRadio();
+
+  @visibleForTesting
+  int? get peekedShuffleNextIndexForTest => _peekedShuffleNextIndex;
+
+  @visibleForTesting
+  int get queueSessionTokenForTest => _queueSessionToken;
+
+  @visibleForTesting
+  Duration? get pendingSeekTargetForTest => _pendingSeekTarget;
+
+  @visibleForTesting
+  int get seekRecoveryCountForTest => _seekRecoveryCountForTrack;
+
+  @visibleForTesting
+  int get pendingResumePositionMsForTest => _pendingResumePositionMs;
+
+  @visibleForTesting
+  void setUserWantsPlayForTest(bool wants) {
+    _userWantsPlay = wants;
+  }
+
+  @visibleForTesting
+  void setLastKnownPositionForTest(Duration pos) {
+    _lastKnownPosition = pos;
+  }
+
+  @visibleForTesting
+  Future<bool> handleMidTrackErrorForTest(Object error) =>
+      _handleMidTrackPlaybackError(error);
+
   /// The current stream URL for the playing item.
   String get currentPlaybackUrl => currentItem?.url ?? '';
 
@@ -2131,6 +2592,7 @@ class PlaybackController extends ChangeNotifier {
     _processingSub?.cancel();
     _playerStateSub?.cancel();
     _positionSub?.cancel();
+    _playbackEventSub?.cancel();
     playbackEngine.dispose();
     super.dispose();
   }

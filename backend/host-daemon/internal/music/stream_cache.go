@@ -296,11 +296,44 @@ type bridgeStreamsResponse struct {
 	AudioBitrate int    `json:"audio_bitrate"`
 	AudioItag    int    `json:"audio_itag"`
 	MP4          string `json:"mp4"`
+	UserAgent    string `json:"user_agent,omitempty"`
 }
 
 const (
 	defaultStreamUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
+	androidStreamUserAgent = "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip"
+	iosStreamUserAgent     = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
 )
+
+// inferBridgeUserAgent preserves an explicit User-Agent returned by newpipe-bridge
+// or derives one matching the YouTube client parameter (`c`/`cver`) embedded in
+// the signed googlevideo URL so mid-stream range/seek requests do not trigger 403.
+func inferBridgeUserAgent(rawURL, bridgeUA string) string {
+	if ua := strings.TrimSpace(bridgeUA); ua != "" {
+		return ua
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		q := u.Query()
+		client := strings.ToUpper(strings.TrimSpace(q.Get("c")))
+		cver := strings.TrimSpace(q.Get("cver"))
+		switch {
+		case strings.HasPrefix(client, "ANDROID"):
+			if cver != "" {
+				return fmt.Sprintf("com.google.android.youtube/%s (Linux; U; Android 14) gzip", cver)
+			}
+			return androidStreamUserAgent
+		case strings.HasPrefix(client, "IOS"):
+			if cver != "" {
+				return fmt.Sprintf("com.google.ios.youtube/%s (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)", cver)
+			}
+			return iosStreamUserAgent
+		case client == "WEB", client == "MWEB", client == "WEB_REMIX", client == "WEB_EMBEDDED_PLAYER",
+			client == "TVHTML5", client == "TVHTML5_SIMPLY_EMBEDDED_PLAYER":
+			return defaultStreamUserAgent
+		}
+	}
+	return androidStreamUserAgent
+}
 
 var (
 	resolveInFlightMu sync.Mutex
@@ -389,6 +422,7 @@ func resolveViaNewPipeBridge(ctx context.Context, videoID string) (StreamCacheIt
 		StreamType: streamType,
 		Bitrate:    bitrate,
 		Itag:       itag,
+		UserAgent:  inferBridgeUserAgent(targetURL, bResp.UserAgent),
 		ExpiresAt:  computeStreamExpiry(targetURL, time.Now()),
 	}, nil
 }

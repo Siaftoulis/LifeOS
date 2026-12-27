@@ -12,6 +12,7 @@ import '../../database/database.dart'
         PlaylistTrack,
         DownloadQueueItem;
 import '../../database/music_dao.dart';
+import '../music_playback/direct_youtube_stream_resolver.dart';
 import '../offline_music_download.dart';
 import '../services/local_audio_metadata_service.dart';
 import '../telemetry/telemetry_reporter.dart';
@@ -1094,41 +1095,82 @@ class MusicRepository extends DaemonRepository {
     int limit = 20,
     String? mode,
   }) async {
-    try {
-      var endpoint = '/api/v1/music/recommendations?limit=$limit';
-      if (seedTrackId != null && seedTrackId.isNotEmpty) {
-        endpoint += '&id=${Uri.encodeComponent(seedTrackId)}';
+    if (ApiClient.hasInstance) {
+      try {
+        var endpoint = '/api/v1/music/recommendations?limit=$limit';
+        if (seedTrackId != null && seedTrackId.isNotEmpty) {
+          endpoint += '&id=${Uri.encodeComponent(seedTrackId)}';
+        }
+        if (artist != null && artist.isNotEmpty) {
+          endpoint += '&artist=${Uri.encodeComponent(artist)}';
+        }
+        if (genre != null && genre.isNotEmpty) {
+          endpoint += '&genre=${Uri.encodeComponent(genre)}';
+        }
+        if (title != null && title.isNotEmpty) {
+          endpoint += '&title=${Uri.encodeComponent(title)}';
+        }
+        if (mode != null && mode.isNotEmpty) {
+          endpoint += '&mode=${Uri.encodeComponent(mode)}';
+        }
+        final res = await ApiClient.instance
+            .getDaemonSlow(endpoint)
+            .timeout(const Duration(seconds: 18));
+        if (res is List && res.isNotEmpty) {
+          final list = res
+              .whereType<Map>()
+              .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
+              .toList();
+          rememberTracks(list);
+          return list;
+        }
+      } catch (e) {
+        debugPrint('Get recommendations error: $e');
       }
-      if (artist != null && artist.isNotEmpty) {
-        endpoint += '&artist=${Uri.encodeComponent(artist)}';
+    }
+
+    // Native direct device fallback via YouTube Music InnerTube /next when the
+    // daemon is unreachable, slow, or returned an empty list.
+    final cleanSeed = (seedTrackId ?? '').trim();
+    if (!kIsWeb &&
+        mode != 'local' &&
+        DirectYouTubeStreamResolver.isYouTubeVideoId(cleanSeed)) {
+      try {
+        final rawNext = await DirectYouTubeStreamResolver.instance
+            .fetchRadioNext(cleanSeed, limit: limit);
+        if (rawNext.isNotEmpty) {
+          final mapped = <MusicTrack>[];
+          for (final item in rawNext) {
+            final id = item['id']?.toString().trim() ?? '';
+            final tTitle = item['title']?.toString().trim() ?? '';
+            if (id.isEmpty || tTitle.isEmpty) continue;
+            final thumb = item['thumbnail']?.toString().trim() ?? '';
+            final durSec = (item['duration_sec'] as num?)?.toDouble() ?? 0.0;
+            mapped.add(MusicTrack(
+              id: id,
+              title: tTitle,
+              artist: item['artist']?.toString().trim() ?? '',
+              album: '',
+              thumbnail: thumb,
+              thumbnailUrl: thumb,
+              duration: durSec,
+            ));
+          }
+          if (mapped.isNotEmpty) {
+            rememberTracks(mapped);
+            return mapped;
+          }
+        }
+      } catch (e) {
+        debugPrint('Direct InnerTube radio fallback error: $e');
       }
-      if (genre != null && genre.isNotEmpty) {
-        endpoint += '&genre=${Uri.encodeComponent(genre)}';
-      }
-      if (title != null && title.isNotEmpty) {
-        endpoint += '&title=${Uri.encodeComponent(title)}';
-      }
-      if (mode != null && mode.isNotEmpty) {
-        endpoint += '&mode=${Uri.encodeComponent(mode)}';
-      }
-      final res = await ApiClient.instance.getDaemon(endpoint);
-      if (res is List && res.isNotEmpty) {
-        final list = res
-            .whereType<Map>()
-            .map((m) => MusicTrack.fromJson(Map<String, dynamic>.from(m)))
-            .toList();
-        rememberTracks(list);
-        return list;
-      }
-    } catch (e) {
-      debugPrint('Get recommendations error: $e');
     }
 
     // Local / Offline Radio fallback via Drift database
     try {
       final dao = MusicDao(AppDatabase.instance);
       final localRadio = await dao.getLocalTrackRadio(
-        seedTrackId: seedTrackId ?? '',
+        seedTrackId: cleanSeed,
         artist: artist,
         genre: genre,
         limit: limit,

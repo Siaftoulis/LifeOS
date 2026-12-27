@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import '../../../../theme/app_skin_manager.dart';
 import '../../../../api_client.dart';
+import '../../../../core/music_playback/playback_controller.dart';
 import '../../../../core/telemetry/telemetry_reporter.dart';
 
 /// True Centered Karaoke Lyrics Viewer inspired by Apple Music & Spotify.
@@ -160,7 +161,12 @@ class _LyricsSyncViewerState extends State<LyricsSyncViewer> {
     if (index < 0 || index >= _lines.length) return;
     final t = (_lines[index]['time'] as num?)?.toDouble() ?? -1;
     if (t >= 0) {
-      widget.player.seek(Duration(milliseconds: (t * 1000).round()));
+      final target = Duration(milliseconds: (t * 1000).round());
+      if (PlaybackController.instance.isAvailable) {
+        PlaybackController.instance.seek(target);
+      } else {
+        widget.player.seek(target);
+      }
     }
   }
 
@@ -258,81 +264,97 @@ class _LyricsSyncViewerState extends State<LyricsSyncViewer> {
       );
     }
 
+    final fadeBg = widget.isEmbedded ? skin.bg1 : skin.bg0;
     return LayoutBuilder(
       builder: (context, constraints) {
         // Vertical padding to ensure the active line (and line 0) aligns to the exact center
         final verticalPadding = ((constraints.maxHeight - _kItemHeight) / 2.0).clamp(20.0, 500.0);
+        final fadeHeight = (constraints.maxHeight * 0.16).clamp(24.0, 64.0);
 
-        return ShaderMask(
-          shaderCallback: (rect) {
-            return const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.transparent,
-                Colors.black,
-                Colors.black,
-                Colors.transparent,
-              ],
-              stops: [0.0, 0.18, 0.82, 1.0],
-            ).createShader(rect);
-          },
-          blendMode: BlendMode.dstIn,
-          child: ListView.builder(
-            controller: _scroll,
-            physics: const BouncingScrollPhysics(),
-            itemExtent: _kItemHeight,
-            padding: EdgeInsets.symmetric(vertical: verticalPadding, horizontal: 16),
-            itemCount: _lines.length,
-            itemBuilder: (context, i) {
-              final time = (_lines[i]['time'] as num?)?.toDouble() ?? -1;
-              final text = _lines[i]['text']?.toString() ?? '';
-              final isActive = time >= 0 && i == _active;
-              final isPast = time >= 0 && i < _active;
+        return Stack(
+          children: [
+            ListView.builder(
+              controller: _scroll,
+              physics: const BouncingScrollPhysics(),
+              itemExtent: _kItemHeight,
+              padding: EdgeInsets.symmetric(vertical: verticalPadding, horizontal: 16),
+              itemCount: _lines.length,
+              itemBuilder: (context, i) {
+                final time = (_lines[i]['time'] as num?)?.toDouble() ?? -1;
+                final text = _lines[i]['text']?.toString() ?? '';
+                final isActive = time >= 0 && i == _active;
+                final isPast = time >= 0 && i < _active;
 
-              return InkWell(
-                onTap: time >= 0 ? () => _seekToLine(i) : null,
-                borderRadius: BorderRadius.circular(16),
-                splashColor: skin.accent.withValues(alpha: 0.12),
-                child: Container(
-                  height: _kItemHeight,
-                  alignment: Alignment.center,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: AnimatedDefaultTextStyle(
-                    duration: const Duration(milliseconds: 350),
-                    curve: Curves.easeOutCubic,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: time < 0
-                          ? skin.textMuted
-                          : isActive
-                              ? skin.accent
-                              : isPast
-                                  ? skin.fg.withValues(alpha: 0.30)
-                                  : skin.fg.withValues(alpha: 0.50),
-                      fontSize: isActive ? 21 : 14.5,
-                      fontWeight: isActive ? FontWeight.bold : FontWeight.w500,
-                      letterSpacing: isActive ? -0.3 : 0,
-                      shadows: isActive
-                          ? [
-                              Shadow(
-                                color: skin.accent.withValues(alpha: 0.6),
-                                blurRadius: 18,
-                              ),
-                            ]
-                          : null,
-                    ),
-                    child: Text(
-                      text,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                return InkWell(
+                  onTap: time >= 0 ? () => _seekToLine(i) : null,
+                  borderRadius: BorderRadius.circular(16),
+                  splashColor: skin.accent.withValues(alpha: 0.12),
+                  child: Container(
+                    height: _kItemHeight,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: AnimatedDefaultTextStyle(
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
                       textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: time < 0
+                            ? skin.textMuted
+                            : isActive
+                                ? skin.accent
+                                : isPast
+                                    ? skin.fg.withValues(alpha: 0.30)
+                                    : skin.fg.withValues(alpha: 0.50),
+                        fontSize: isActive ? 21 : 14.5,
+                        fontWeight: isActive ? FontWeight.bold : FontWeight.w500,
+                        letterSpacing: isActive ? -0.3 : 0,
+                      ),
+                      child: Text(
+                        text,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: fadeHeight,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [fadeBg, fadeBg.withValues(alpha: 0.0)],
                     ),
                   ),
                 ),
-              );
-            },
-          ),
+              ),
+            ),
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              height: fadeHeight,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.bottomCenter,
+                      end: Alignment.topCenter,
+                      colors: [fadeBg, fadeBg.withValues(alpha: 0.0)],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         );
       },
     );

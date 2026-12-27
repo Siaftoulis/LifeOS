@@ -40,6 +40,102 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
     this.dt = 0.016,
   });
 
+  // Reusable static paint/geometry caches to avoid per-frame allocations & TextPainter layouts
+  static final Paint _barsPaint = Paint()
+    ..strokeCap = StrokeCap.round
+    ..style = PaintingStyle.fill;
+  static final Paint _capPaint = Paint()
+    ..strokeCap = StrokeCap.round
+    ..style = PaintingStyle.fill;
+  static Size? _cachedBarsShaderSize;
+  static int _cachedBarsShaderColors = 0;
+
+  static final Paint _gridPaint = Paint()..strokeWidth = 1.0;
+  static final Paint _centerAxisPaint = Paint()..strokeWidth = 1.2;
+  static final Paint _idleGlowPaint = Paint()
+    ..strokeWidth = 5.5
+    ..strokeCap = StrokeCap.round;
+  static final Paint _idleCorePaint = Paint()..strokeWidth = 1.6;
+  static final Paint _beamGlowPaint = Paint()
+    ..strokeWidth = 7.5
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  static final Paint _beamRefPaint = Paint()
+    ..strokeWidth = 2.0
+    ..style = PaintingStyle.stroke;
+  static final Paint _beamCorePaint = Paint()
+    ..strokeWidth = 2.8
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+  static final Paint _beamFilamentPaint = Paint()
+    ..color = Colors.white
+    ..strokeWidth = 1.2
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+  static final Path _beamPath = Path();
+  static final Path _beamReflectionPath = Path();
+
+  static final Paint _haloCenterPaint = Paint();
+  static final Paint _haloRingPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.5;
+  static final Paint _haloRayPaint = Paint()
+    ..strokeWidth = 2.4
+    ..strokeCap = StrokeCap.round;
+  static final Paint _haloDotPaint = Paint()..style = PaintingStyle.fill;
+
+  static final Paint _vuBgPaint = Paint();
+  static final Paint _vuBorderPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0;
+  static final Paint _vuScalePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.5;
+  static final Paint _vuRedZonePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.0;
+  static final Paint _vuTickPaint = Paint();
+  static final Paint _vuNeedleShadowPaint = Paint()
+    ..color = Colors.black.withValues(alpha: 0.4)
+    ..strokeWidth = 2.0
+    ..strokeCap = StrokeCap.round;
+  static final Paint _vuNeedlePaint = Paint()
+    ..strokeWidth = 1.6
+    ..strokeCap = StrokeCap.round;
+  static final Paint _vuPivotPaint = Paint()..style = PaintingStyle.fill;
+  static final Paint _vuPivotRingPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.2;
+  static final Paint _vuLedPaint = Paint()..style = PaintingStyle.fill;
+
+  static final Map<String, TextPainter> _vuLabelPainters = {};
+  static int _vuLabelColorValue = 0;
+
+  static TextPainter _getVuLabelPainter(String label, Color color) {
+    final cv = color.toARGB32();
+    if (_vuLabelColorValue != cv) {
+      _vuLabelPainters.clear();
+      _vuLabelColorValue = cv;
+    }
+    return _vuLabelPainters.putIfAbsent(label, () {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            color: color,
+            fontSize: 8.0,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.4,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      );
+      tp.layout();
+      return tp;
+    });
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     switch (style) {
@@ -77,19 +173,17 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
     final colorMid = _s.accent;
     final colorBot = _s.green;
 
-    final barPaint = Paint()
-      ..shader = LinearGradient(
+    final colorsHash = Object.hash(colorTop, colorMid, colorBot);
+    if (_cachedBarsShaderSize != size || _cachedBarsShaderColors != colorsHash) {
+      _barsPaint.shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: [colorTop, colorMid, colorBot],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.fill;
-
-    final capPaint = Paint()
-      ..color = colorTop
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.fill;
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+      _cachedBarsShaderSize = size;
+      _cachedBarsShaderColors = colorsHash;
+    }
+    _capPaint.color = colorTop;
 
     for (int i = 0; i < barCount; i++) {
       final x = i * totalStep + (barWidth / 2);
@@ -135,7 +229,7 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
         Rect.fromLTRB(x - (barWidth / 2), topY, x + (barWidth / 2), bottomY),
         Radius.circular(barWidth / 2),
       );
-      canvas.drawRRect(rect, barPaint);
+      canvas.drawRRect(rect, _barsPaint);
 
       final currentPeak = (i < peakCaps.length) ? peakCaps[i] : targetHeight;
       final capTopY = bottomY - currentPeak - 4;
@@ -143,7 +237,7 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
         Rect.fromLTRB(x - (barWidth / 2), capTopY - 2.5, x + (barWidth / 2), capTopY),
         const Radius.circular(1.5),
       );
-      canvas.drawRRect(capRect, capPaint);
+      canvas.drawRRect(capRect, _capPaint);
     }
   }
 
@@ -155,43 +249,34 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
     final glowColor = _s.accentSecondary;
 
     // Reticle Grid Lines
-    final gridPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.06)
-      ..strokeWidth = 1.0;
+    _gridPaint.color = Colors.white.withValues(alpha: 0.06);
 
     for (int y = -2; y <= 2; y++) {
       final lineY = centerY + (y * (size.height * 0.18));
-      canvas.drawLine(Offset(10, lineY), Offset(size.width - 10, lineY), gridPaint);
+      canvas.drawLine(Offset(10, lineY), Offset(size.width - 10, lineY), _gridPaint);
     }
     for (int x = 1; x <= 5; x++) {
       final lineX = (size.width / 6) * x;
-      canvas.drawLine(Offset(lineX, 20), Offset(lineX, size.height - 20), gridPaint);
+      canvas.drawLine(Offset(lineX, 20), Offset(lineX, size.height - 20), _gridPaint);
     }
 
     // Baseline axis
-    final centerAxisPaint = Paint()
-      ..color = _s.fg.withValues(alpha: 0.12)
-      ..strokeWidth = 1.2;
-    canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), centerAxisPaint);
+    _centerAxisPaint.color = _s.fg.withValues(alpha: 0.12);
+    canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), _centerAxisPaint);
 
     if (!playing) {
       // Idle straight beam (zero blur)
-      final idleGlow = Paint()
-        ..color = accentColor.withValues(alpha: 0.22)
-        ..strokeWidth = 5.5
-        ..strokeCap = StrokeCap.round;
-      final idleCore = Paint()
-        ..color = accentColor
-        ..strokeWidth = 1.6;
-      canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), idleGlow);
-      canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), idleCore);
+      _idleGlowPaint.color = accentColor.withValues(alpha: 0.22);
+      _idleCorePaint.color = accentColor;
+      canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), _idleGlowPaint);
+      canvas.drawLine(Offset(0, centerY), Offset(size.width, centerY), _idleCorePaint);
       return;
     }
 
     const int steps = 64;
     final stepX = size.width / steps;
-    final path = Path();
-    final reflectionPath = Path();
+    _beamPath.reset();
+    _beamReflectionPath.reset();
 
     const beatIntervalMs = (60000.0 / 120.0);
     final beatPhase = (elapsedMs % beatIntervalMs) / beatIntervalMs;
@@ -212,45 +297,28 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
       final refY = centerY - (yOffset * 0.45);
 
       if (i == 0) {
-        path.moveTo(x, y);
-        reflectionPath.moveTo(x, refY);
+        _beamPath.moveTo(x, y);
+        _beamReflectionPath.moveTo(x, refY);
       } else {
-        path.lineTo(x, y);
-        reflectionPath.lineTo(x, refY);
+        _beamPath.lineTo(x, y);
+        _beamReflectionPath.lineTo(x, refY);
       }
     }
 
     // Outer halo (zero blur)
-    final glowPaint = Paint()
-      ..color = glowColor.withValues(alpha: 0.20)
-      ..strokeWidth = 7.5
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(path, glowPaint);
+    _beamGlowPaint.color = glowColor.withValues(alpha: 0.20);
+    canvas.drawPath(_beamPath, _beamGlowPaint);
 
     // Reflection
-    final refPaint = Paint()
-      ..color = accentColor.withValues(alpha: 0.15)
-      ..strokeWidth = 2.0
-      ..style = PaintingStyle.stroke;
-    canvas.drawPath(reflectionPath, refPaint);
+    _beamRefPaint.color = accentColor.withValues(alpha: 0.15);
+    canvas.drawPath(_beamReflectionPath, _beamRefPaint);
 
     // Neon laser beam
-    final corePaint = Paint()
-      ..color = accentColor
-      ..strokeWidth = 2.8
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    canvas.drawPath(path, corePaint);
+    _beamCorePaint.color = accentColor;
+    canvas.drawPath(_beamPath, _beamCorePaint);
 
     // Center electron filament
-    final filamentPaint = Paint()
-      ..color = Colors.white
-      ..strokeWidth = 1.2
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    canvas.drawPath(path, filamentPaint);
+    canvas.drawPath(_beamPath, _beamFilamentPaint);
   }
 
   // ------------------------------------------------------------- 3. Halo (Radial)
@@ -272,23 +340,19 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
     final pulseScale = 1.0 + (playing ? (beatPulse * 0.08 * (1.0 + bassBoost)) : 0.0);
     final currentInnerRadius = innerRadius * pulseScale;
 
-    final centerPaint = Paint()
-      ..shader = RadialGradient(
-        colors: [
-          accent.withValues(alpha: playing ? 0.35 : 0.15),
-          secondary.withValues(alpha: 0.05),
-          Colors.transparent,
-        ],
-        stops: const [0.0, 0.7, 1.0],
-      ).createShader(Rect.fromCircle(center: center, radius: currentInnerRadius));
-    canvas.drawCircle(center, currentInnerRadius, centerPaint);
+    _haloCenterPaint.shader = RadialGradient(
+      colors: [
+        accent.withValues(alpha: playing ? 0.35 : 0.15),
+        secondary.withValues(alpha: 0.05),
+        Colors.transparent,
+      ],
+      stops: const [0.0, 0.7, 1.0],
+    ).createShader(Rect.fromCircle(center: center, radius: currentInnerRadius));
+    canvas.drawCircle(center, currentInnerRadius, _haloCenterPaint);
 
     // Inner bounding ring
-    final ringPaint = Paint()
-      ..color = accent.withValues(alpha: 0.3)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    canvas.drawCircle(center, currentInnerRadius, ringPaint);
+    _haloRingPaint.color = accent.withValues(alpha: 0.3);
+    canvas.drawCircle(center, currentInnerRadius, _haloRingPaint);
 
     // 40 Radial audio rays
     const int rayCount = 40;
@@ -305,32 +369,28 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
             .clamp(4.0, maxRayHeight);
       }
 
-      final startOffset = center + Offset(
-        currentInnerRadius * math.cos(angle),
-        currentInnerRadius * math.sin(angle),
+      final cosA = math.cos(angle);
+      final sinA = math.sin(angle);
+      final startOffset = Offset(
+        center.dx + currentInnerRadius * cosA,
+        center.dy + currentInnerRadius * sinA,
       );
-      final endOffset = center + Offset(
-        (currentInnerRadius + rayHeight) * math.cos(angle),
-        (currentInnerRadius + rayHeight) * math.sin(angle),
+      final endOffset = Offset(
+        center.dx + (currentInnerRadius + rayHeight) * cosA,
+        center.dy + (currentInnerRadius + rayHeight) * sinA,
       );
 
       final rayColor = Color.lerp(accent, secondary, i / rayCount)!;
-      final rayPaint = Paint()
-        ..color = rayColor
-        ..strokeWidth = 2.4
-        ..strokeCap = StrokeCap.round;
-
-      canvas.drawLine(startOffset, endOffset, rayPaint);
+      _haloRayPaint.color = rayColor;
+      canvas.drawLine(startOffset, endOffset, _haloRayPaint);
 
       // Orbiting peak dots
-      final dotOffset = center + Offset(
-        (currentInnerRadius + rayHeight + 4.0) * math.cos(angle),
-        (currentInnerRadius + rayHeight + 4.0) * math.sin(angle),
+      final dotOffset = Offset(
+        center.dx + (currentInnerRadius + rayHeight + 4.0) * cosA,
+        center.dy + (currentInnerRadius + rayHeight + 4.0) * sinA,
       );
-      final dotPaint = Paint()
-        ..color = rayColor.withValues(alpha: 0.6)
-        ..style = PaintingStyle.fill;
-      canvas.drawCircle(dotOffset, 1.2, dotPaint);
+      _haloDotPaint.color = rayColor.withValues(alpha: 0.6);
+      canvas.drawCircle(dotOffset, 1.2, _haloDotPaint);
     }
   }
 
@@ -347,26 +407,20 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
   void _paintSingleVu(Canvas canvas, Rect rect, String label, {required bool isLeft}) {
     final elapsedMs = animTimeMs > 0 ? animTimeMs : position.inMilliseconds.toDouble();
     final accent = _s.accent;
+    final redColor = skin?.red ?? const Color(0xFFE67E80);
 
     // Bezel Box
-    final bgPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          _s.bg0,
-          _s.bg1,
-        ],
-      ).createShader(rect);
+    _vuBgPaint.shader = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [_s.bg0, _s.bg1],
+    ).createShader(rect);
 
     final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(14));
-    canvas.drawRRect(rrect, bgPaint);
+    canvas.drawRRect(rrect, _vuBgPaint);
 
-    final borderPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.08)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-    canvas.drawRRect(rrect, borderPaint);
+    _vuBorderPaint.color = Colors.white.withValues(alpha: 0.08);
+    canvas.drawRRect(rrect, _vuBorderPaint);
 
     // Arched Meter Scale
     final pivot = Offset(rect.center.dx, rect.bottom - 12);
@@ -376,35 +430,29 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
     const angleRange = maxAngle - minAngle;
 
     final scaleRect = Rect.fromCircle(center: pivot, radius: meterRadius);
-    final scalePaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.15)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    canvas.drawArc(scaleRect, minAngle, angleRange, false, scalePaint);
+    _vuScalePaint.color = Colors.white.withValues(alpha: 0.15);
+    canvas.drawArc(scaleRect, minAngle, angleRange, false, _vuScalePaint);
 
     // Red Warning Zone (+0dB to +3dB)
-    final redZonePaint = Paint()
-      ..color = skin?.red ?? const Color(0xFFE67E80)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.0;
-    canvas.drawArc(scaleRect, minAngle + (angleRange * 0.72), angleRange * 0.28, false, redZonePaint);
+    _vuRedZonePaint.color = redColor;
+    canvas.drawArc(scaleRect, minAngle + (angleRange * 0.72), angleRange * 0.28, false, _vuRedZonePaint);
 
-    // Scale Ticks & Labels
+    // Scale Ticks
     const ticks = [-20, -10, -7, -5, -3, -1, 0, 1, 2, 3];
     for (int i = 0; i < ticks.length; i++) {
       final t = i / (ticks.length - 1);
       final angle = minAngle + (angleRange * t);
       final isRed = ticks[i] >= 0;
+      final cosA = math.cos(angle);
+      final sinA = math.sin(angle);
 
-      final p1 = pivot + Offset((meterRadius - 4) * math.cos(angle), (meterRadius - 4) * math.sin(angle));
-      final p2 = pivot + Offset(meterRadius * math.cos(angle), meterRadius * math.sin(angle));
+      final p1 = Offset(pivot.dx + (meterRadius - 4) * cosA, pivot.dy + (meterRadius - 4) * sinA);
+      final p2 = Offset(pivot.dx + meterRadius * cosA, pivot.dy + meterRadius * sinA);
 
-      final tickPaint = Paint()
-        ..color = isRed
-            ? (skin?.red ?? const Color(0xFFE67E80))
-            : Colors.white.withValues(alpha: 0.4)
+      _vuTickPaint
+        ..color = isRed ? redColor : Colors.white.withValues(alpha: 0.4)
         ..strokeWidth = (ticks[i] == 0) ? 2.0 : 1.0;
-      canvas.drawLine(p1, p2, tickPaint);
+      canvas.drawLine(p1, p2, _vuTickPaint);
     }
 
     // Dynamic Needle Deflection
@@ -423,44 +471,20 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
     final needleEnd = pivot + Offset((meterRadius - 2) * math.cos(needleAngle), (meterRadius - 2) * math.sin(needleAngle));
 
     // Needle shadow
-    final needleShadow = Paint()
-      ..color = Colors.black.withValues(alpha: 0.4)
-      ..strokeWidth = 2.0
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(pivot + const Offset(1, 1), needleEnd + const Offset(1, 1), needleShadow);
+    canvas.drawLine(pivot + const Offset(1, 1), needleEnd + const Offset(1, 1), _vuNeedleShadowPaint);
 
     // Needle line
-    final needlePaint = Paint()
-      ..color = (fraction > 0.72) ? (skin?.red ?? const Color(0xFFE67E80)) : Colors.white
-      ..strokeWidth = 1.6
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(pivot, needleEnd, needlePaint);
+    _vuNeedlePaint.color = (fraction > 0.72) ? redColor : Colors.white;
+    canvas.drawLine(pivot, needleEnd, _vuNeedlePaint);
 
     // Pivot cap
-    final pivotPaint = Paint()
-      ..color = _s.bg2
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(pivot, 5, pivotPaint);
-    final pivotRing = Paint()
-      ..color = accent
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
-    canvas.drawCircle(pivot, 5, pivotRing);
+    _vuPivotPaint.color = _s.bg2;
+    canvas.drawCircle(pivot, 5, _vuPivotPaint);
+    _vuPivotRingPaint.color = accent;
+    canvas.drawCircle(pivot, 5, _vuPivotRingPaint);
 
-    // Label
-    final textPainter = TextPainter(
-      text: TextSpan(
-        text: label,
-        style: TextStyle(
-          color: _s.textMuted,
-          fontSize: 8.0,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.4,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    );
-    textPainter.layout();
+    // Cached Label TextPainter
+    final textPainter = _getVuLabelPainter(label, _s.textMuted);
     textPainter.paint(canvas, Offset(rect.center.dx - (textPainter.width / 2), rect.top + 8));
 
     // Peak LED (zero blur)
@@ -469,18 +493,22 @@ class AudioReactiveSpectrogramPainter extends CustomPainter {
     final ledCenter = Offset(rect.right - 14, rect.top + 14);
 
     if (isPeak) {
-      canvas.drawCircle(
-        ledCenter,
-        5.5,
-        Paint()..color = peakLedColor.withValues(alpha: 0.28),
-      );
+      _vuLedPaint.color = peakLedColor.withValues(alpha: 0.28);
+      canvas.drawCircle(ledCenter, 5.5, _vuLedPaint);
     }
-    canvas.drawCircle(ledCenter, 2.5, Paint()..color = peakLedColor);
+    _vuLedPaint.color = peakLedColor;
+    canvas.drawCircle(ledCenter, 2.5, _vuLedPaint);
   }
 
   @override
   bool shouldRepaint(covariant AudioReactiveSpectrogramPainter oldDelegate) {
-    return true;
+    return playing ||
+        oldDelegate.playing != playing ||
+        oldDelegate.animTimeMs != animTimeMs ||
+        oldDelegate.style != style ||
+        oldDelegate.trackId != trackId ||
+        oldDelegate.skin != skin ||
+        oldDelegate.bassBoost != bassBoost;
   }
 }
 

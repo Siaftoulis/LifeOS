@@ -179,6 +179,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   late PlaybackRepeat _repeat;
   late AnimationController _visualizerAnim;
   StreamSubscription<PlayerState>? _playerStateSub;
+  AudioPlayer? _boundPlayer;
 
   String? _feedbackText;
   IconData? _feedbackIcon;
@@ -192,13 +193,23 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   int _lastTickMicros = 0;
   final Stopwatch _visualizerStopwatch = Stopwatch();
 
-  late final PageController _coverPageController;
+  late PageController _coverPageController;
+  final List<PageController> _retiredPageControllers = [];
+  int _pageControllerRevision = 0;
   int _lastSyncedQueueIndex = -1;
+  int _coverSyncGen = 0;
   bool _isSyncingCoverPage = false;
   final ValueNotifier<double> _dragOffsetNotifier = ValueNotifier<double>(0.0);
   bool _isDraggingDismiss = false;
   String _lastNotifiedTrackId = '';
+  String _lastNotifiedThumbnail = '';
+  String _lastNotifiedTitle = '';
+  String _lastNotifiedArtist = '';
+  int _lastNotifiedQueueIndex = -1;
   bool _lastNotifiedPlaying = false;
+  bool _lastNotifiedLoading = false;
+  bool _lastNotifiedCrossfading = false;
+  String _lastNotifiedStreamType = '';
   int _lastNotifiedQueueLen = -1;
 
   List<PlaybackItem> get _effectiveQueue {
@@ -219,19 +230,17 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
 
   PlaybackItem? get _activeItem => PlaybackController.instance.currentItem;
   String get _activeTitle =>
-      (_activeItem?.title.isNotEmpty == true) ? _activeItem!.title : widget.title;
+      _activeItem != null ? _activeItem!.title : widget.title;
   String get _activeArtist =>
-      (_activeItem?.artist.isNotEmpty == true) ? _activeItem!.artist : widget.artist;
+      _activeItem != null ? _activeItem!.artist : widget.artist;
   String get _activeAlbum =>
-      (_activeItem?.album.isNotEmpty == true) ? _activeItem!.album : widget.album;
+      _activeItem != null ? _activeItem!.album : widget.album;
   String get _activeThumbnail =>
-      (_activeItem?.thumbnail.isNotEmpty == true)
-          ? _activeItem!.thumbnail
-          : widget.thumbnailUrl;
+      _activeItem != null ? _activeItem!.thumbnail : widget.thumbnailUrl;
   String get _activeTrackId =>
-      (_activeItem?.id.isNotEmpty == true) ? _activeItem!.id : widget.trackId;
+      _activeItem != null ? _activeItem!.id : widget.trackId;
   String get _activeStreamUrl =>
-      (_activeItem?.url.isNotEmpty == true) ? _activeItem!.url : widget.streamUrl;
+      _activeItem != null ? _activeItem!.url : widget.streamUrl;
 
   bool get _isCurrentDownloaded =>
       MusicRepository.instance.tracks.value.any((t) => t.id == _activeTrackId);
@@ -247,7 +256,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
         artist: item.artist,
         album: item.album,
         thumbnail: item.thumbnail,
-        duration: widget.player.duration?.inSeconds.toDouble() ?? 0,
+        duration: _activePlayer.duration?.inSeconds.toDouble() ?? 0,
       );
     }
     return MusicTrack(
@@ -256,8 +265,105 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       artist: widget.artist,
       album: widget.album,
       thumbnail: widget.thumbnailUrl,
-      duration: widget.player.duration?.inSeconds.toDouble() ?? 0,
+      duration: _activePlayer.duration?.inSeconds.toDouble() ?? 0,
     );
+  }
+
+  AudioPlayer get _activePlayer => PlaybackController.instance.player ?? widget.player;
+
+  void _rebindPlayerStream() {
+    final target = _activePlayer;
+    if (identical(_boundPlayer, target)) return;
+    _boundPlayer = target;
+    _playerStateSub?.cancel();
+    _syncVisualizerWithPlayer(target.playerState);
+    _playerStateSub = target.playerStateStream.listen(_syncVisualizerWithPlayer);
+  }
+
+  void _updateVisualizerTicker({bool? playingOverride}) {
+    final isPlaying = playingOverride ??
+        (PlaybackController.instance.isAvailable
+            ? PlaybackController.instance.isPlaying
+            : (_activePlayer.playing &&
+                _activePlayer.processingState != ProcessingState.completed));
+    final shouldRun = _cardMode == NowPlayingCardMode.visualizer && isPlaying;
+    if (shouldRun) {
+      if (!_visualizerAnim.isAnimating) _visualizerAnim.repeat();
+      if (!_visualizerStopwatch.isRunning) _visualizerStopwatch.start();
+    } else {
+      if (_visualizerAnim.isAnimating) _visualizerAnim.stop();
+      if (_visualizerStopwatch.isRunning) _visualizerStopwatch.stop();
+    }
+  }
+
+  void _recreateCoverPageController(int targetPage) {
+    final qLen = _effectiveQueue.length;
+    final safePage = qLen > 0 ? targetPage.clamp(0, qLen - 1) : 0;
+    final old = _coverPageController;
+    _coverSyncGen++;
+    _isSyncingCoverPage = false;
+    _coverPageController = PageController(
+      initialPage: safePage,
+      viewportFraction: 0.90,
+    );
+    _pageControllerRevision++;
+    _lastSyncedQueueIndex = safePage;
+    _retiredPageControllers.add(old);
+    Timer(const Duration(milliseconds: 420), () {
+      if (_retiredPageControllers.remove(old)) {
+        old.dispose();
+      }
+    });
+  }
+
+  void _scheduleCoverPageSync(int requestedIdx, {bool forceJump = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _cardMode != NowPlayingCardMode.artwork) return;
+      final qLen = _effectiveQueue.length;
+      final idx = _effectiveQueueIndex;
+      if (qLen <= 1 || idx < 0 || idx >= qLen) return;
+      if (!_coverPageController.hasClients ||
+          _coverPageController.positions.length != 1) {
+        return;
+      }
+      final curPage = (_coverPageController.page ??
+              _coverPageController.initialPage.toDouble())
+          .round();
+      _lastSyncedQueueIndex = idx;
+      if (curPage == idx) return;
+
+      final gen = ++_coverSyncGen;
+      _isSyncingCoverPage = true;
+      if (forceJump || (curPage - idx).abs() > 2) {
+        _coverPageController.jumpToPage(idx);
+        if (gen == _coverSyncGen) {
+          _isSyncingCoverPage = false;
+        }
+      } else {
+        _coverPageController
+            .animateToPage(
+              idx,
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic,
+            )
+            .whenComplete(() {
+          if (gen == _coverSyncGen) {
+            _isSyncingCoverPage = false;
+          }
+        });
+      }
+    });
+  }
+
+  void _setCardMode(NowPlayingCardMode nextMode) {
+    if (_cardMode == nextMode) return;
+    setState(() {
+      _cardMode = nextMode;
+      if (nextMode == NowPlayingCardMode.artwork) {
+        _recreateCoverPageController(_effectiveQueueIndex);
+      }
+    });
+    _updateVisualizerTicker();
   }
 
   @override
@@ -280,66 +386,92 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       vsync: this,
       duration: const Duration(seconds: 3600),
     );
-    _syncVisualizerWithPlayer(widget.player.playerState);
-    _playerStateSub =
-        widget.player.playerStateStream.listen(_syncVisualizerWithPlayer);
+    _lastNotifiedTrackId = _activeTrackId;
+    _lastNotifiedThumbnail = _activeThumbnail;
+    _lastNotifiedTitle = _activeTitle;
+    _lastNotifiedArtist = _activeArtist;
+    _lastNotifiedQueueIndex = _effectiveQueueIndex;
+    _lastNotifiedPlaying = PlaybackController.instance.isPlaying;
+    _lastNotifiedLoading = PlaybackController.instance.isLoading;
+    _lastNotifiedCrossfading = PlaybackController.instance.isCrossfading;
+    _lastNotifiedStreamType = PlaybackController.instance.activeStreamType;
+    _lastNotifiedQueueLen = _effectiveQueue.length;
+    _rebindPlayerStream();
     PlaybackController.instance.addListener(_onPlaybackChanged);
     MusicRepository.instance.tracks.addListener(_onTracksChanged);
   }
 
-  AudioPlayer get _activePlayer => PlaybackController.instance.player ?? widget.player;
-
   void _onPlaybackChanged() {
     if (!mounted) return;
-    final isPlaying = PlaybackController.instance.isPlaying;
-    final err = PlaybackController.instance.playbackError;
+    final pc = PlaybackController.instance;
+    final isPlaying = pc.isPlaying;
+    final isLoading = pc.isLoading;
+    final isCrossfading = pc.isCrossfading;
+    final streamType = pc.activeStreamType;
+    final err = pc.playbackError;
     if (err != null && err != _lastShownError) {
       _lastShownError = err;
       _showFeedback(err, Icons.error_outline_rounded, duration: const Duration(seconds: 3));
     } else if (err == null) {
       _lastShownError = null;
     }
-    if (isPlaying) {
-      if (!_visualizerAnim.isAnimating) _visualizerAnim.repeat();
-      if (!_visualizerStopwatch.isRunning) _visualizerStopwatch.start();
-    } else {
-      if (_visualizerAnim.isAnimating) _visualizerAnim.stop();
-      _visualizerStopwatch.stop();
+
+    final playerSwapped = !identical(_boundPlayer, _activePlayer);
+    if (playerSwapped) {
+      _rebindPlayerStream();
     }
+    _updateVisualizerTicker(playingOverride: isPlaying);
+
     final idx = _effectiveQueueIndex;
     final qLen = _effectiveQueue.length;
-    if (idx >= 0 && idx < qLen && idx != _lastSyncedQueueIndex) {
-      _lastSyncedQueueIndex = idx;
-      if (_coverPageController.hasClients) {
-        final curPage = (_coverPageController.page ?? _coverPageController.initialPage.toDouble()).round();
-        if (curPage != idx) {
-          _isSyncingCoverPage = true;
-          _coverPageController
-              .animateToPage(
-                idx,
-                duration: const Duration(milliseconds: 340),
-                curve: Curves.easeOutCubic,
-              )
-              .whenComplete(() => _isSyncingCoverPage = false);
-        }
-      }
-    }
+    final crossedCarouselBoundary =
+        (_lastNotifiedQueueLen <= 1 && qLen > 1) ||
+            (_lastNotifiedQueueLen > 1 && qLen <= 1);
+    final needsPageSync =
+        qLen > 1 && idx >= 0 && idx < qLen && idx != _lastSyncedQueueIndex;
+
     final nextTrackId = _activeTrackId;
-    final nextShuffle = PlaybackController.instance.shuffle;
-    final nextRepeat = PlaybackController.instance.repeat;
+    final nextThumbnail = _activeThumbnail;
+    final nextTitle = _activeTitle;
+    final nextArtist = _activeArtist;
+    final nextShuffle = pc.shuffle;
+    final nextRepeat = pc.repeat;
     final changed = nextTrackId != _lastNotifiedTrackId ||
+        nextThumbnail != _lastNotifiedThumbnail ||
+        nextTitle != _lastNotifiedTitle ||
+        nextArtist != _lastNotifiedArtist ||
+        idx != _lastNotifiedQueueIndex ||
         isPlaying != _lastNotifiedPlaying ||
+        isLoading != _lastNotifiedLoading ||
+        isCrossfading != _lastNotifiedCrossfading ||
+        streamType != _lastNotifiedStreamType ||
         qLen != _lastNotifiedQueueLen ||
         nextShuffle != _isShuffle ||
-        nextRepeat != _repeat;
+        nextRepeat != _repeat ||
+        playerSwapped;
+
     if (changed) {
       _lastNotifiedTrackId = nextTrackId;
+      _lastNotifiedThumbnail = nextThumbnail;
+      _lastNotifiedTitle = nextTitle;
+      _lastNotifiedArtist = nextArtist;
+      _lastNotifiedQueueIndex = idx;
       _lastNotifiedPlaying = isPlaying;
+      _lastNotifiedLoading = isLoading;
+      _lastNotifiedCrossfading = isCrossfading;
+      _lastNotifiedStreamType = streamType;
       _lastNotifiedQueueLen = qLen;
       setState(() {
         _isShuffle = nextShuffle;
         _repeat = nextRepeat;
+        if (crossedCarouselBoundary && qLen > 1) {
+          _recreateCoverPageController(idx);
+        }
       });
+    }
+
+    if (needsPageSync && !crossedCarouselBoundary) {
+      _scheduleCoverPageSync(idx);
     }
   }
 
@@ -351,24 +483,16 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   void _syncVisualizerWithPlayer(PlayerState state) {
     final isPlaying =
         state.playing && state.processingState != ProcessingState.completed;
-    if (isPlaying) {
-      if (!_visualizerAnim.isAnimating) {
-        _visualizerAnim.repeat();
-      }
-      if (!_visualizerStopwatch.isRunning) {
-        _visualizerStopwatch.start();
-      }
-    } else {
-      if (_visualizerAnim.isAnimating) {
-        _visualizerAnim.stop();
-      }
-      _visualizerStopwatch.stop();
-    }
+    _updateVisualizerTicker(playingOverride: isPlaying);
   }
 
   @override
   void dispose() {
     _focusNode.dispose();
+    for (final c in _retiredPageControllers) {
+      c.dispose();
+    }
+    _retiredPageControllers.clear();
     _coverPageController.dispose();
     _dragOffsetNotifier.dispose();
     PlaybackController.instance.removeListener(_onPlaybackChanged);
@@ -396,15 +520,16 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   void _seekRelative(Duration delta) {
-    final cur = widget.player.position;
-    final dur = widget.player.duration ?? Duration.zero;
+    final p = _activePlayer;
+    final cur = p.position;
+    final dur = p.duration ?? Duration.zero;
     final target = Duration(
       milliseconds: (cur.inMilliseconds + delta.inMilliseconds).clamp(0, dur.inMilliseconds),
     );
     if (PlaybackController.instance.isAvailable) {
       PlaybackController.instance.seek(target);
     } else {
-      widget.player.seek(target);
+      p.seek(target);
     }
     final sign = delta.inSeconds >= 0 ? '+' : '';
     final icon = delta.inSeconds >= 0 ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded;
@@ -525,19 +650,17 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   void _cycleCardMode() {
-    setState(() {
-      switch (_cardMode) {
-        case NowPlayingCardMode.artwork:
-          _cardMode = NowPlayingCardMode.lyrics;
-          break;
-        case NowPlayingCardMode.lyrics:
-          _cardMode = NowPlayingCardMode.visualizer;
-          break;
-        case NowPlayingCardMode.visualizer:
-          _cardMode = NowPlayingCardMode.artwork;
-          break;
-      }
-    });
+    switch (_cardMode) {
+      case NowPlayingCardMode.artwork:
+        _setCardMode(NowPlayingCardMode.lyrics);
+        break;
+      case NowPlayingCardMode.lyrics:
+        _setCardMode(NowPlayingCardMode.visualizer);
+        break;
+      case NowPlayingCardMode.visualizer:
+        _setCardMode(NowPlayingCardMode.artwork);
+        break;
+    }
   }
 
   @override
@@ -550,10 +673,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       _repeat = widget.repeat;
     }
     if (oldWidget.player != widget.player) {
-      _playerStateSub?.cancel();
-      _syncVisualizerWithPlayer(widget.player.playerState);
-      _playerStateSub =
-          widget.player.playerStateStream.listen(_syncVisualizerWithPlayer);
+      _rebindPlayerStream();
     }
   }
 
@@ -645,7 +765,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       album: _activeAlbum,
       trackId: _activeTrackId,
       url: _activeStreamUrl,
-      duration: widget.player.duration ?? Duration.zero,
+      duration: _activePlayer.duration ?? Duration.zero,
     );
   }
 
@@ -938,12 +1058,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                               if (artistName.trim().isEmpty && (artistId == null || artistId.isEmpty)) return;
                               MusicNavigation.dismissKeyboard();
                               Navigator.pop(context);
-                              MusicNavigation.openArtist(
-                                context,
-                                artistId: artistId,
-                                artistName: artistName,
-                                thumbnailHint: thumb,
-                              );
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                MusicNavigation.openArtist(
+                                  context,
+                                  artistId: artistId,
+                                  artistName: artistName,
+                                  thumbnailHint: thumb,
+                                );
+                              });
                             },
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
@@ -1192,7 +1314,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       key: ValueKey('desktop_lyrics_$_activeTrackId'),
       title: _activeTitle,
       artist: _activeArtist,
-      player: widget.player,
+      player: _activePlayer,
       isEmbedded: true,
     );
   }
@@ -1424,10 +1546,11 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   Widget _buildDesktopVolumeSlider(AppSkin skin) {
+    final p = _activePlayer;
     return StreamBuilder<double>(
-      stream: widget.player.volumeStream,
+      stream: p.volumeStream,
       builder: (context, snap) {
-        final vol = snap.data ?? widget.player.volume;
+        final vol = snap.data ?? p.volume;
         return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1437,7 +1560,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                 color: skin.textMuted,
                 size: 20,
               ),
-              onPressed: () => widget.player.setVolume(vol > 0 ? 0.0 : 1.0),
+              onPressed: () {
+                final next = vol > 0 ? 0.0 : 1.0;
+                if (PlaybackController.instance.isAvailable) {
+                  PlaybackController.instance.setMasterVolume(next);
+                } else {
+                  p.setVolume(next);
+                }
+              },
             ),
             SizedBox(
               width: 100,
@@ -1454,7 +1584,13 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                   value: vol,
                   min: 0.0,
                   max: 1.0,
-                  onChanged: (v) => widget.player.setVolume(v),
+                  onChanged: (v) {
+                    if (PlaybackController.instance.isAvailable) {
+                      PlaybackController.instance.setMasterVolume(v);
+                    } else {
+                      p.setVolume(v);
+                    }
+                  },
                 ),
               ),
             ),
@@ -1634,7 +1770,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
           behavior: HitTestBehavior.translucent,
           onTap: () {
             if (isLyricsMode) {
-              setState(() => _cardMode = NowPlayingCardMode.artwork);
+              _setCardMode(NowPlayingCardMode.artwork);
             } else {
               _cycleCardMode();
             }
@@ -1661,7 +1797,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             alignment: Alignment.center,
             children: [
               AnimatedSwitcher(
-                duration: const Duration(milliseconds: 300),
+                duration: const Duration(milliseconds: 260),
                 transitionBuilder: (child, anim) => FadeTransition(
                   opacity: anim,
                   child: ScaleTransition(
@@ -1699,12 +1835,13 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
         }
 
         // Real 1:1 scroll-linked horizontal cover carousel with scale & opacity depth.
+        final ctrl = _coverPageController;
         return SizedBox(
-          key: const ValueKey('artwork_carousel'),
+          key: ValueKey('artwork_carousel_$_pageControllerRevision'),
           width: double.infinity,
           height: cardSize + 8,
           child: PageView.builder(
-            controller: _coverPageController,
+            controller: ctrl,
             physics: const BouncingScrollPhysics(parent: PageScrollPhysics()),
             itemCount: queue.length,
             onPageChanged: (idx) {
@@ -1719,11 +1856,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             itemBuilder: (context, idx) {
               final item = queue[idx];
               return AnimatedBuilder(
-                animation: _coverPageController,
+                key: ValueKey('cover_page_${item.id}_${item.thumbnail}_$idx'),
+                animation: ctrl,
                 builder: (context, child) {
-                  double page = _coverPageController.initialPage.toDouble();
-                  if (_coverPageController.position.haveDimensions) {
-                    page = _coverPageController.page ?? page;
+                  double page = ctrl.initialPage.toDouble();
+                  if (ctrl.hasClients &&
+                      ctrl.positions.length == 1 &&
+                      ctrl.position.haveDimensions) {
+                    page = ctrl.page ?? page;
                   }
                   final dist = (idx - page).abs().clamp(0.0, 1.0);
                   final scale = 1.0 - (dist * 0.12);
@@ -1742,6 +1882,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                   width: cardSize,
                   height: cardSize,
                   child: MusicCoverArt(
+                    key: ValueKey('cover_art_${item.id}_${item.thumbnail}'),
                     url: item.thumbnail,
                     trackId: item.id,
                     filePath: item.filePath.isNotEmpty
@@ -1778,7 +1919,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                       key: ValueKey('lyrics_viewer_${_activeTrackId}'),
                       title: _activeTitle,
                       artist: _activeArtist,
-                      player: widget.player,
+                      player: _activePlayer,
                       isEmbedded: true,
                     ),
                   ),
@@ -1792,7 +1933,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     GestureDetector(
-                      onTap: () => setState(() => _cardMode = NowPlayingCardMode.artwork),
+                      onTap: () => _setCardMode(NowPlayingCardMode.artwork),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                         decoration: BoxDecoration(
@@ -1816,7 +1957,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                       ),
                     ),
                     GestureDetector(
-                      onTap: () => setState(() => _cardMode = NowPlayingCardMode.visualizer),
+                      onTap: () => _setCardMode(NowPlayingCardMode.visualizer),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                         decoration: BoxDecoration(
@@ -1847,6 +1988,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
         );
 
       case NowPlayingCardMode.visualizer:
+        final activePlayer = _activePlayer;
         return Container(
           key: ValueKey('visualizer_card_${_activeTrackId}'),
           width: cardSize,
@@ -1859,44 +2001,46 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
           child: Stack(
             children: [
               Positioned.fill(
-                child: StreamBuilder<Duration>(
-                  stream: widget.player.positionStream,
-                  builder: (context, posSnap) {
-                    final pos = posSnap.data ?? Duration.zero;
-                    return StreamBuilder<PlayerState>(
-                      stream: widget.player.playerStateStream,
-                      builder: (context, stateSnap) {
-                        final playing = stateSnap.data?.playing ?? false;
-                        return AnimatedBuilder(
-                          animation: _visualizerAnim,
-                          builder: (context, _) {
-                            final nowMicros = DateTime.now().microsecondsSinceEpoch;
-                            final dt = _lastTickMicros == 0
-                                ? 0.016
-                                : ((nowMicros - _lastTickMicros) / 1000000.0).clamp(0.001, 0.05);
-                            _lastTickMicros = nowMicros;
-                            final continuousMs = pos.inMilliseconds.toDouble() +
-                                (playing ? (_visualizerStopwatch.elapsedMilliseconds % 1000) : 0.0);
-                            return CustomPaint(
-                              painter: AudioReactiveSpectrogramPainter(
-                                position: pos,
-                                trackId: _activeTrackId,
-                                playing: playing,
-                                peakCaps: _peakCaps,
-                                capVelocities: _capVelocities,
-                                dspGains: AudioDspService.instance.bands,
-                                bassBoost: AudioDspService.instance.bassBoost,
-                                style: _visualizerStyle,
-                                skin: skin,
-                                animTimeMs: continuousMs,
-                                dt: dt,
-                              ),
-                            );
-                          },
-                        );
-                      },
-                    );
-                  },
+                child: RepaintBoundary(
+                  child: StreamBuilder<Duration>(
+                    stream: activePlayer.positionStream,
+                    builder: (context, posSnap) {
+                      final pos = posSnap.data ?? Duration.zero;
+                      return StreamBuilder<PlayerState>(
+                        stream: activePlayer.playerStateStream,
+                        builder: (context, stateSnap) {
+                          final playing = stateSnap.data?.playing ?? false;
+                          return AnimatedBuilder(
+                            animation: _visualizerAnim,
+                            builder: (context, _) {
+                              final nowMicros = DateTime.now().microsecondsSinceEpoch;
+                              final dt = _lastTickMicros == 0
+                                  ? 0.016
+                                  : ((nowMicros - _lastTickMicros) / 1000000.0).clamp(0.001, 0.05);
+                              _lastTickMicros = nowMicros;
+                              final continuousMs = pos.inMilliseconds.toDouble() +
+                                  (playing ? (_visualizerStopwatch.elapsedMilliseconds % 1000) : 0.0);
+                              return CustomPaint(
+                                painter: AudioReactiveSpectrogramPainter(
+                                  position: pos,
+                                  trackId: _activeTrackId,
+                                  playing: playing,
+                                  peakCaps: _peakCaps,
+                                  capVelocities: _capVelocities,
+                                  dspGains: AudioDspService.instance.bands,
+                                  bassBoost: AudioDspService.instance.bassBoost,
+                                  style: _visualizerStyle,
+                                  skin: skin,
+                                  animTimeMs: continuousMs,
+                                  dt: dt,
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      );
+                    },
+                  ),
                 ),
               ),
               Positioned(
@@ -2102,7 +2246,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () => setState(() => _cardMode = mode),
+        onTap: () => _setCardMode(mode),
         borderRadius: BorderRadius.circular(18),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
@@ -2170,12 +2314,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                   if (artistName.trim().isEmpty && (artistId == null || artistId.isEmpty)) return;
                   MusicNavigation.dismissKeyboard();
                   Navigator.pop(context);
-                  MusicNavigation.openArtist(
-                    context,
-                    artistId: artistId,
-                    artistName: artistName,
-                    thumbnailHint: thumb,
-                  );
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    MusicNavigation.openArtist(
+                      context,
+                      artistId: artistId,
+                      artistName: artistName,
+                      thumbnailHint: thumb,
+                    );
+                  });
                 },
                 child: Text(
                   _activeArtist.isNotEmpty ? _activeArtist : 'Unknown Artist',
@@ -2435,27 +2581,36 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
 
 
   Widget _buildWaveformBar(AppSkin skin) {
-    return StreamBuilder<Duration>(
-      stream: widget.player.positionStream,
-      builder: (context, posSnap) {
-        final pos = posSnap.data ?? Duration.zero;
-        return StreamBuilder<Duration?>(
-          stream: widget.player.durationStream,
-          builder: (context, durSnap) {
-            final dur = durSnap.data ?? Duration.zero;
-            return WaveformSeekbar(
-              position: pos,
-              duration: dur,
-              trackId: _activeTrackId,
-              audioUrl: _activeStreamUrl,
-              height: 42,
-              activeColor: skin.accent,
-              inactiveColor: skin.bg2,
-              onSeek: (target) => widget.player.seek(target),
-            );
-          },
-        );
-      },
+    final activePlayer = _activePlayer;
+    return RepaintBoundary(
+      child: StreamBuilder<Duration>(
+        stream: activePlayer.positionStream,
+        builder: (context, posSnap) {
+          final pos = posSnap.data ?? Duration.zero;
+          return StreamBuilder<Duration?>(
+            stream: activePlayer.durationStream,
+            builder: (context, durSnap) {
+              final dur = durSnap.data ?? Duration.zero;
+              return WaveformSeekbar(
+                position: pos,
+                duration: dur,
+                trackId: _activeTrackId,
+                audioUrl: _activeStreamUrl,
+                height: 42,
+                activeColor: skin.accent,
+                inactiveColor: skin.bg2,
+                onSeek: (target) {
+                  if (PlaybackController.instance.isAvailable) {
+                    PlaybackController.instance.seek(target);
+                  } else {
+                    activePlayer.seek(target);
+                  }
+                },
+              );
+            },
+          );
+        },
+      ),
     );
   }
 
@@ -2591,11 +2746,11 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             label: 'LYRICS',
             active: _cardMode == NowPlayingCardMode.lyrics,
             onTap: () {
-              setState(() {
-                _cardMode = _cardMode == NowPlayingCardMode.lyrics
+              _setCardMode(
+                _cardMode == NowPlayingCardMode.lyrics
                     ? NowPlayingCardMode.artwork
-                    : NowPlayingCardMode.lyrics;
-              });
+                    : NowPlayingCardMode.lyrics,
+              );
             },
           ),
         ),
@@ -2606,11 +2761,11 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             label: 'SPECTRUM',
             active: _cardMode == NowPlayingCardMode.visualizer,
             onTap: () {
-              setState(() {
-                _cardMode = _cardMode == NowPlayingCardMode.visualizer
+              _setCardMode(
+                _cardMode == NowPlayingCardMode.visualizer
                     ? NowPlayingCardMode.artwork
-                    : NowPlayingCardMode.visualizer;
-              });
+                    : NowPlayingCardMode.visualizer,
+              );
             },
           ),
         ),

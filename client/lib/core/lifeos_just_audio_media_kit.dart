@@ -14,6 +14,8 @@ class LifeOSJustAudioMediaKit extends JustAudioPlatform {
   static final _logger = Logger('LifeOSJustAudioMediaKit');
   final _players = HashMap<String, LifeOSMediaKitPlayer>();
   static String? lastCreatedPlayerId;
+  static final Set<String> activePlayerIds = <String>{};
+  static void Function(String playerId)? onPlayerInitialized;
 
   static void ensureInitialized({
     bool linux = true,
@@ -45,13 +47,16 @@ class LifeOSJustAudioMediaKit extends JustAudioPlatform {
     _logger.fine('Instantiating LifeOSMediaKitPlayer ${request.id}');
     final player = LifeOSMediaKitPlayer(request.id);
     _players[request.id] = player;
+    activePlayerIds.add(request.id);
     lastCreatedPlayerId = request.id;
+    onPlayerInitialized?.call(request.id);
     await player.ready();
     return player;
   }
 
   @override
   Future<DisposePlayerResponse> disposePlayer(DisposePlayerRequest request) async {
+    activePlayerIds.remove(request.id);
     final player = _players.remove(request.id);
     if (player != null) {
       await player.release();

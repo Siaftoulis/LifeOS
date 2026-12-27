@@ -8,10 +8,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,7 +21,17 @@ import (
 var (
 	resolveAudioStreamFn         = ResolveAudioStream
 	resolveAudioStreamReliableFn = ResolveAudioStreamReliable
-	upstreamHTTPClient           = http.DefaultClient
+	isGoogleVideoURLFn           = defaultIsGoogleVideoURL
+	googleVideoChunkSize   int64 = 2 * 1024 * 1024
+	upstreamHTTPClient           = &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			MaxIdleConns:          100,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       60 * time.Second,
+			ResponseHeaderTimeout: 10 * time.Second,
+		},
+	}
 )
 
 func lookupLocalLibraryTrack(ctx context.Context, id string) (string, os.FileInfo, bool) {
@@ -82,6 +94,7 @@ func serveLocalLibraryTrack(w http.ResponseWriter, r *http.Request, id string) b
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeContent(w, r, filepath.Base(filePath), stat.ModTime(), file)
 	return true
 }
@@ -308,9 +321,6 @@ func HandleYTStream(w http.ResponseWriter, r *http.Request) {
 
 func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Stream-Error")
-	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Expires", "0")
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
@@ -355,15 +365,17 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 
-	// 1. Serve the on-disk copy only while it is a whole, fresh audio file.
+	// 1. Serve the on-disk copy only while it is a whole, fresh audio file AND
+	// safe to serve without swapping formats mid-playback.
 	// A stale, short or corrupt file would keep the client waiting for audio
 	// that never arrives, so drop it here and resolve a live stream instead.
 	stat, usable := cachedStreamFileUsable(cacheFilePath)
 	if usable {
-		serveCachedFile(w, r, cacheFilePath, stat)
-		return
-	}
-	if stat != nil {
+		if canServeCachedFileForRequest(r, id, cacheFilePath, stat) {
+			serveCachedFile(w, r, cacheFilePath, stat)
+			return
+		}
+	} else if stat != nil {
 		_ = os.Remove(cacheFilePath)
 		log.Printf("music ytstream %s dropping stale cached file (%d bytes); re-resolving", id, stat.Size())
 	}
@@ -389,6 +401,136 @@ func serveYTStreamByID(w http.ResponseWriter, r *http.Request, id string) {
 	proxyLiveAudio(w, r, id, stream)
 }
 
+type liveStreamSession struct {
+	startedAt   time.Time
+	lastActive  time.Time
+	totalSize   int64
+	contentType string
+	itag        int
+}
+
+const liveSessionTTL = 15 * time.Minute
+
+var (
+	liveSessionsMu sync.RWMutex
+	liveSessions   = make(map[string]liveStreamSession)
+)
+
+func markLiveSessionStarted(id string, itag int) {
+	if id == "" {
+		return
+	}
+	now := time.Now()
+	liveSessionsMu.Lock()
+	defer liveSessionsMu.Unlock()
+	if len(liveSessions) > 200 {
+		for k, v := range liveSessions {
+			if now.Sub(v.lastActive) > liveSessionTTL {
+				delete(liveSessions, k)
+			}
+		}
+	}
+	if sess, ok := liveSessions[id]; ok && now.Sub(sess.lastActive) <= liveSessionTTL {
+		sess.lastActive = now
+		if sess.itag == 0 && itag > 0 {
+			sess.itag = itag
+		}
+		liveSessions[id] = sess
+		return
+	}
+	liveSessions[id] = liveStreamSession{
+		startedAt:  now,
+		lastActive: now,
+		itag:       itag,
+	}
+}
+
+func updateLiveSessionMeta(id string, totalSize int64, contentType string, itag int) {
+	if id == "" {
+		return
+	}
+	now := time.Now()
+	liveSessionsMu.Lock()
+	defer liveSessionsMu.Unlock()
+	sess, ok := liveSessions[id]
+	if !ok {
+		sess = liveStreamSession{startedAt: now}
+	}
+	sess.lastActive = now
+	if totalSize > 0 {
+		sess.totalSize = totalSize
+	}
+	if contentType != "" {
+		sess.contentType = contentType
+	}
+	if itag > 0 {
+		sess.itag = itag
+	}
+	liveSessions[id] = sess
+}
+
+func clearLiveSession(id string) {
+	if id == "" {
+		return
+	}
+	liveSessionsMu.Lock()
+	delete(liveSessions, id)
+	liveSessionsMu.Unlock()
+}
+
+func getActiveLiveSession(id string) (liveStreamSession, bool) {
+	liveSessionsMu.RLock()
+	sess, ok := liveSessions[id]
+	liveSessionsMu.RUnlock()
+	if !ok || time.Since(sess.lastActive) > liveSessionTTL {
+		return liveStreamSession{}, false
+	}
+	return sess, true
+}
+
+func sameBaseMediaType(ctA, ctB string) bool {
+	base := func(s string) string {
+		if idx := strings.IndexByte(s, ';'); idx >= 0 {
+			s = s[:idx]
+		}
+		return strings.ToLower(strings.TrimSpace(s))
+	}
+	a, b := base(ctA), base(ctB)
+	return a != "" && a == b
+}
+
+func sniffFileAudioContentType(filePath string) string {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	buf := make([]byte, 512)
+	n, _ := f.Read(buf)
+	return sniffMagicAudioContentType(buf[:n])
+}
+
+func canServeCachedFileForRequest(r *http.Request, id, cacheFilePath string, stat os.FileInfo) bool {
+	if isStartOfStreamRequest(r) {
+		clearLiveSession(id)
+		return true
+	}
+	sess, active := getActiveLiveSession(id)
+	if !active {
+		return true
+	}
+	if sess.totalSize <= 0 || stat.Size() != sess.totalSize {
+		return false
+	}
+	if sess.contentType != "" {
+		cachedCT := sniffFileAudioContentType(cacheFilePath)
+		if cachedCT == "" || !sameBaseMediaType(cachedCT, sess.contentType) {
+			return false
+		}
+	}
+	return true
+}
+
 func isUpstreamRetryableStatus(status int) bool {
 	return status == http.StatusUnauthorized ||
 		status == http.StatusForbidden ||
@@ -396,9 +538,175 @@ func isUpstreamRetryableStatus(status int) bool {
 		status == http.StatusTooManyRequests
 }
 
+type parsedByteRange struct {
+	hasRange bool
+	valid    bool
+	start    int64
+	end      int64 // -1 means open-ended ("bytes=start-")
+	suffix   int64 // > 0 means suffix range ("bytes=-N")
+}
+
+func parseClientByteRange(header string) parsedByteRange {
+	hdr := strings.TrimSpace(header)
+	if hdr == "" {
+		return parsedByteRange{hasRange: false, valid: true, start: 0, end: -1}
+	}
+	if !strings.HasPrefix(strings.ToLower(hdr), "bytes=") {
+		return parsedByteRange{hasRange: true, valid: false}
+	}
+	spec := strings.TrimSpace(hdr[len("bytes="):])
+	if spec == "" || strings.Contains(spec, ",") {
+		return parsedByteRange{hasRange: true, valid: false}
+	}
+	dash := strings.IndexByte(spec, '-')
+	if dash < 0 {
+		return parsedByteRange{hasRange: true, valid: false}
+	}
+	startStr := strings.TrimSpace(spec[:dash])
+	endStr := strings.TrimSpace(spec[dash+1:])
+	if startStr == "" {
+		n, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || n <= 0 {
+			return parsedByteRange{hasRange: true, valid: false}
+		}
+		return parsedByteRange{hasRange: true, valid: true, suffix: n, end: -1}
+	}
+	start, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || start < 0 {
+		return parsedByteRange{hasRange: true, valid: false}
+	}
+	if endStr == "" {
+		return parsedByteRange{hasRange: true, valid: true, start: start, end: -1}
+	}
+	end, err := strconv.ParseInt(endStr, 10, 64)
+	if err != nil || end < start {
+		return parsedByteRange{hasRange: true, valid: false}
+	}
+	return parsedByteRange{hasRange: true, valid: true, start: start, end: end}
+}
+
+func parseContentRangeHeader(cr string) (start, end, total int64, ok bool) {
+	s := strings.TrimSpace(cr)
+	if !strings.HasPrefix(strings.ToLower(s), "bytes ") {
+		return 0, 0, 0, false
+	}
+	rest := strings.TrimSpace(s[len("bytes "):])
+	slash := strings.IndexByte(rest, '/')
+	if slash < 0 {
+		return 0, 0, 0, false
+	}
+	rangePart := strings.TrimSpace(rest[:slash])
+	totalPart := strings.TrimSpace(rest[slash+1:])
+	if rangePart == "*" {
+		return 0, 0, 0, false
+	}
+	dash := strings.IndexByte(rangePart, '-')
+	if dash < 0 {
+		return 0, 0, 0, false
+	}
+	st, err1 := strconv.ParseInt(strings.TrimSpace(rangePart[:dash]), 10, 64)
+	en, err2 := strconv.ParseInt(strings.TrimSpace(rangePart[dash+1:]), 10, 64)
+	if err1 != nil || err2 != nil || st < 0 || en < st {
+		return 0, 0, 0, false
+	}
+	if totalPart == "*" {
+		return st, en, -1, true
+	}
+	tot, err3 := strconv.ParseInt(totalPart, 10, 64)
+	if err3 != nil || tot <= 0 {
+		return 0, 0, 0, false
+	}
+	return st, en, tot, true
+}
+
 func isStartOfStreamRequest(r *http.Request) bool {
-	rng := strings.TrimSpace(r.Header.Get("Range"))
-	return rng == "" || strings.HasPrefix(rng, "bytes=0-")
+	rng := parseClientByteRange(r.Header.Get("Range"))
+	return !rng.hasRange || (rng.valid && rng.suffix == 0 && rng.start == 0)
+}
+
+func isWholeTrackFromZeroResponse(r *http.Request, statusCode int, contentRange string) bool {
+	if !isStartOfStreamRequest(r) {
+		return false
+	}
+	if statusCode == http.StatusOK {
+		return true
+	}
+	if statusCode == http.StatusPartialContent {
+		st, en, total, ok := parseContentRangeHeader(contentRange)
+		if ok && st == 0 && total > 0 && en == total-1 {
+			return true
+		}
+	}
+	return false
+}
+
+func defaultIsGoogleVideoURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "googlevideo.com" || strings.HasSuffix(host, ".googlevideo.com")
+}
+
+func parseGoogleVideoContentLength(rawURL string) int64 {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return 0
+	}
+	clenStr := strings.TrimSpace(u.Query().Get("clen"))
+	if clenStr == "" {
+		return 0
+	}
+	n, err := strconv.ParseInt(clenStr, 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func withRangeQueryParam(rawURL string, start, end int64) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	rawQuery := u.RawQuery
+	if rawQuery == "" {
+		u.RawQuery = fmt.Sprintf("range=%d-%d", start, end)
+		return u.String(), nil
+	}
+	parts := strings.Split(rawQuery, "&")
+	kept := make([]string, 0, len(parts)+1)
+	for _, p := range parts {
+		if p == "" || p == "range" || strings.HasPrefix(p, "range=") {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	kept = append(kept, fmt.Sprintf("range=%d-%d", start, end))
+	u.RawQuery = strings.Join(kept, "&")
+	return u.String(), nil
+}
+
+// hasContainerStartMagic reports whether buf begins with a file-start audio container
+// header (WebM EBML, MP4 ftyp, FLAC, or ID3v2) that cannot legitimately appear mid-stream.
+func hasContainerStartMagic(buf []byte) bool {
+	if len(buf) < 4 {
+		return false
+	}
+	if bytes.HasPrefix(buf, []byte("\x1a\x45\xdf\xa3")) {
+		return true
+	}
+	if len(buf) >= 8 && string(buf[4:8]) == "ftyp" {
+		return true
+	}
+	if bytes.HasPrefix(buf, []byte("fLaC")) {
+		return true
+	}
+	if len(buf) >= 5 && bytes.HasPrefix(buf, []byte("ID3")) && buf[3] <= 4 && buf[4] == 0 {
+		return true
+	}
+	return false
 }
 
 // sniffMagicAudioContentType inspects leading magic bytes of an audio container.
@@ -475,9 +783,517 @@ func resolveAudioContentType(sniffBuf []byte, stream StreamCacheItem, upstreamCT
 	return "audio/mp4"
 }
 
+func resolveStreamUserAgent(stream StreamCacheItem) string {
+	if ua := strings.TrimSpace(stream.UserAgent); ua != "" {
+		return ua
+	}
+	return defaultStreamUserAgent
+}
+
+func waitRetryAfter(ctx context.Context, retryAfter string) bool {
+	waitDur := 500 * time.Millisecond
+	if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && secs > 0 {
+		waitDur = time.Duration(min(secs, 2)) * time.Second
+	}
+	select {
+	case <-time.After(waitDur):
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stream StreamCacheItem) {
+	markLiveSessionStarted(videoID, stream.Itag)
+
+	clientRange := parseClientByteRange(r.Header.Get("Range"))
+	if r.Method == http.MethodGet && clientRange.valid && isGoogleVideoURLFn(stream.URL) {
+		if clientRange.suffix > 0 {
+			if clen := parseGoogleVideoContentLength(stream.URL); clen > 0 {
+				start := clen - clientRange.suffix
+				if start < 0 {
+					start = 0
+				}
+				clientRange = parsedByteRange{
+					hasRange: true,
+					valid:    true,
+					start:    start,
+					end:      clen - 1,
+				}
+				proxyGoogleVideoChunked(w, r, videoID, stream, clientRange)
+				return
+			}
+		} else {
+			proxyGoogleVideoChunked(w, r, videoID, stream, clientRange)
+			return
+		}
+	}
+
+	proxyLiveAudioDirect(w, r, videoID, stream, clientRange)
+}
+
+// proxyGoogleVideoChunked streams YouTube googlevideo.com URLs using bounded
+// `&range=start-chunkEnd` query windows (no open-ended HTTP Range header) to avoid
+// GoogleVideo throttling, while presenting exact HTTP 200/206 + Content-Range/Length
+// semantics to the client.
+func proxyGoogleVideoChunked(w http.ResponseWriter, r *http.Request, videoID string, stream StreamCacheItem, clientRange parsedByteRange) {
+	current := stream
+	chunkSize := googleVideoChunkSize
+	if chunkSize <= 0 {
+		chunkSize = 2 * 1024 * 1024
+	}
+
+	reqStart := clientRange.start
+	reqEnd := clientRange.end // -1 if open-ended
+
+	var (
+		resp             *http.Response
+		totalSize        int64
+		effectiveEnd     int64
+		chunkStart       int64
+		chunkEnd         int64
+		expectedChunkLen int64
+		firstChunk       []byte
+		firstReadErr     error
+	)
+	buf := make([]byte, 32*1024)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if !isGoogleVideoURLFn(current.URL) {
+			proxyLiveAudioDirect(w, r, videoID, current, clientRange)
+			return
+		}
+
+		totalSize = parseGoogleVideoContentLength(current.URL)
+		if totalSize > 0 {
+			if reqStart >= totalSize {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", totalSize))
+				http.Error(w, "Range Not Satisfiable", http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			if reqEnd < 0 || reqEnd >= totalSize {
+				effectiveEnd = totalSize - 1
+			} else {
+				effectiveEnd = reqEnd
+			}
+		} else {
+			effectiveEnd = reqEnd
+		}
+
+		chunkStart = reqStart
+		chunkEnd = chunkStart + chunkSize - 1
+		if totalSize > 0 && chunkEnd > effectiveEnd {
+			chunkEnd = effectiveEnd
+		} else if totalSize == 0 && reqEnd >= 0 && chunkEnd > reqEnd {
+			chunkEnd = reqEnd
+		}
+		expectedChunkLen = chunkEnd - chunkStart + 1
+
+		chunkURL, err := withRangeQueryParam(current.URL, chunkStart, chunkEnd)
+		if err != nil {
+			log.Printf("music ytstream %s chunk URL build failed: %v", videoID, err)
+			w.Header().Set("X-Stream-Error", "request-build-failed")
+			http.Error(w, "Stream request failed", http.StatusInternalServerError)
+			return
+		}
+
+		outReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, chunkURL, nil)
+		if err != nil {
+			log.Printf("music ytstream %s request build failed: %v", videoID, err)
+			w.Header().Set("X-Stream-Error", "request-build-failed")
+			http.Error(w, "Stream request failed", http.StatusInternalServerError)
+			return
+		}
+		outReq.Header.Set("User-Agent", resolveStreamUserAgent(current))
+
+		var doErr error
+		resp, doErr = upstreamHTTPClient.Do(outReq)
+		if doErr != nil {
+			GlobalStreamCache.Delete(videoID)
+			if attempt == 0 && r.Context().Err() == nil {
+				if fresh, rErr := resolveAudioStreamFn(r.Context(), videoID); rErr == nil {
+					current = fresh
+					continue
+				}
+			}
+			log.Printf("music ytstream %s upstream network error: %v", videoID, doErr)
+			w.Header().Set("X-Stream-Error", "upstream-network")
+			http.Error(w, "Upstream stream unavailable", http.StatusBadGateway)
+			return
+		}
+
+		if isUpstreamRetryableStatus(resp.StatusCode) {
+			statusCode := resp.StatusCode
+			retryAfter := resp.Header.Get("Retry-After")
+			resp.Body.Close()
+			resp = nil
+			GlobalStreamCache.Delete(videoID)
+
+			if attempt == 0 && r.Context().Err() == nil {
+				log.Printf("music ytstream %s upstream HTTP %d; evicting cache and re-resolving once", videoID, statusCode)
+				if statusCode == http.StatusTooManyRequests && !waitRetryAfter(r.Context(), retryAfter) {
+					return
+				}
+				fresh, rErr := resolveAudioStreamReliableFn(r.Context(), videoID)
+				if rErr == nil {
+					current = fresh
+					continue
+				}
+				log.Printf("music ytstream %s re-resolve after HTTP %d failed: %v", videoID, statusCode, rErr)
+			}
+
+			GlobalStreamCache.Delete(videoID)
+			w.Header().Set("X-Stream-Error", fmt.Sprintf("upstream-%d", statusCode))
+			http.Error(w, fmt.Sprintf("Upstream stream rejected with HTTP %d", statusCode), http.StatusBadGateway)
+			return
+		}
+
+		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			if cr := resp.Header.Get("Content-Range"); cr != "" {
+				w.Header().Set("Content-Range", cr)
+			}
+			resp.Body.Close()
+			http.Error(w, "Range Not Satisfiable", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			statusCode := resp.StatusCode
+			resp.Body.Close()
+			w.Header().Set("X-Stream-Error", fmt.Sprintf("upstream-%d", statusCode))
+			http.Error(w, fmt.Sprintf("Upstream stream rejected with HTTP %d", statusCode), http.StatusBadGateway)
+			return
+		}
+
+		// Validate that upstream actually honored our bounded range when reqStart > 0.
+		rangeIgnored := false
+		if resp.StatusCode == http.StatusPartialContent {
+			if crStart, _, crTotal, crOK := parseContentRangeHeader(resp.Header.Get("Content-Range")); crOK {
+				if reqStart > 0 && crStart != chunkStart {
+					rangeIgnored = true
+				} else if crTotal > 0 && totalSize == 0 {
+					totalSize = crTotal
+					if reqEnd < 0 || reqEnd >= totalSize {
+						effectiveEnd = totalSize - 1
+					} else {
+						effectiveEnd = reqEnd
+					}
+				}
+			}
+		} else if reqStart > 0 && resp.ContentLength > expectedChunkLen {
+			rangeIgnored = true
+		}
+
+		// Peek first chunk bytes for magic sniffing (when reqStart == 0) or byte-0 detection (when reqStart > 0).
+		firstChunk = nil
+		firstReadErr = nil
+		if !rangeIgnored {
+			peekCap := int64(len(buf))
+			if expectedChunkLen < peekCap {
+				peekCap = expectedChunkLen
+			}
+			var n int
+			n, firstReadErr = resp.Body.Read(buf[:peekCap])
+			if n > 0 {
+				firstChunk = append([]byte(nil), buf[:n]...)
+			}
+			if reqStart > 0 && resp.StatusCode == http.StatusOK && hasContainerStartMagic(firstChunk) {
+				rangeIgnored = true
+			}
+		}
+
+		if rangeIgnored {
+			resp.Body.Close()
+			resp = nil
+			GlobalStreamCache.Delete(videoID)
+			if attempt == 0 && r.Context().Err() == nil {
+				log.Printf("music ytstream %s upstream ignored range start=%d (HTTP %d); re-resolving once", videoID, reqStart, http.StatusOK)
+				if fresh, rErr := resolveAudioStreamReliableFn(r.Context(), videoID); rErr == nil {
+					current = fresh
+					continue
+				}
+			}
+			w.Header().Set("X-Stream-Error", "upstream-range-ignored")
+			http.Error(w, "Upstream ignored Range request", http.StatusBadGateway)
+			return
+		}
+
+		break
+	}
+
+	if resp == nil {
+		w.Header().Set("X-Stream-Error", "upstream-empty")
+		http.Error(w, "Upstream stream unavailable", http.StatusBadGateway)
+		return
+	}
+
+	copyUpstreamAudioHeaders(w.Header(), resp.Header)
+	w.Header().Del("Content-Length")
+	w.Header().Del("Content-Range")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Stream-Error")
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+
+	var sniffBytes []byte
+	if reqStart == 0 {
+		sniffBytes = firstChunk
+	}
+	contentType := resolveAudioContentType(sniffBytes, current, resp.Header.Get("Content-Type"))
+	w.Header().Set("Content-Type", contentType)
+
+	// Determine client response framing (status, Content-Range, Content-Length, targetEnd).
+	var (
+		respStatus int
+		targetEnd  int64 = -1
+	)
+	if totalSize > 0 {
+		targetEnd = effectiveEnd
+		totalRespBytes := targetEnd - reqStart + 1
+		w.Header().Set("Content-Length", strconv.FormatInt(totalRespBytes, 10))
+		if clientRange.hasRange {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", reqStart, targetEnd, totalSize))
+			respStatus = http.StatusPartialContent
+		} else {
+			respStatus = http.StatusOK
+		}
+	} else if resp.ContentLength > 0 && resp.ContentLength < expectedChunkLen {
+		// Upstream returned fewer bytes than requested: EOF reached in chunk 0.
+		totalSize = chunkStart + resp.ContentLength
+		targetEnd = totalSize - 1
+		w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+		if clientRange.hasRange {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", reqStart, targetEnd, totalSize))
+			respStatus = http.StatusPartialContent
+		} else {
+			respStatus = http.StatusOK
+		}
+	} else if !clientRange.hasRange {
+		targetEnd = -1
+		respStatus = http.StatusOK
+	} else if reqEnd >= 0 {
+		targetEnd = reqEnd
+		w.Header().Set("Content-Length", strconv.FormatInt(targetEnd-reqStart+1, 10))
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/*", reqStart, targetEnd))
+		respStatus = http.StatusPartialContent
+	} else {
+		// Open-ended client range with unknown total length: return bounded first chunk as 206.
+		if resp.ContentLength > 0 {
+			targetEnd = chunkStart + resp.ContentLength - 1
+			w.Header().Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+		} else {
+			targetEnd = chunkEnd
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/*", reqStart, targetEnd))
+		respStatus = http.StatusPartialContent
+	}
+
+	updateLiveSessionMeta(videoID, totalSize, contentType, current.Itag)
+
+	var tee *streamTee
+	streamComplete := false
+	shouldTee := reqStart == 0 && ((totalSize > 0 && targetEnd == totalSize-1) || (totalSize == 0 && !clientRange.hasRange))
+	if shouldTee {
+		tee = startStreamTee(videoID)
+	}
+	var totalWritten int64
+	defer func() {
+		if streamComplete {
+			expected := totalSize
+			if expected <= 0 {
+				expected = totalWritten
+			}
+			tee.commit(expected)
+			return
+		}
+		tee.abort()
+	}()
+
+	w.WriteHeader(respStatus)
+	flusher, hasFlusher := w.(http.Flusher)
+	flushedFirst := false
+
+	// Drain chunk 0 (starting with already-peeked firstChunk).
+	var chunk0Written int64
+	if len(firstChunk) > 0 {
+		if _, wErr := w.Write(firstChunk); wErr != nil {
+			resp.Body.Close()
+			return
+		}
+		tee.write(firstChunk)
+		chunk0Written += int64(len(firstChunk))
+		totalWritten += int64(len(firstChunk))
+		if hasFlusher {
+			flusher.Flush()
+			flushedFirst = true
+		}
+	}
+	if firstReadErr != nil && firstReadErr != io.EOF {
+		resp.Body.Close()
+		return
+	}
+	if firstReadErr == nil && chunk0Written < expectedChunkLen {
+		rem := expectedChunkLen - chunk0Written
+		lr := io.LimitReader(resp.Body, rem)
+		for {
+			n, rErr := lr.Read(buf)
+			if n > 0 {
+				if _, wErr := w.Write(buf[:n]); wErr != nil {
+					resp.Body.Close()
+					return
+				}
+				tee.write(buf[:n])
+				chunk0Written += int64(n)
+				totalWritten += int64(n)
+				if !flushedFirst && hasFlusher {
+					flusher.Flush()
+					flushedFirst = true
+				}
+			}
+			if rErr != nil {
+				if rErr != io.EOF {
+					resp.Body.Close()
+					return
+				}
+				break
+			}
+		}
+	}
+	resp.Body.Close()
+
+	// If chunk 0 returned short when streaming unknown-length 200 OK, we reached EOF.
+	if targetEnd < 0 && chunk0Written < expectedChunkLen {
+		streamComplete = true
+		return
+	}
+	if targetEnd >= 0 && reqStart+totalWritten > targetEnd {
+		streamComplete = true
+		return
+	}
+
+	// Stream remaining bounded chunks sequentially.
+	for {
+		if r.Context().Err() != nil {
+			return
+		}
+		nextStart := reqStart + totalWritten
+		if targetEnd >= 0 && nextStart > targetEnd {
+			streamComplete = true
+			return
+		}
+		nextEnd := nextStart + chunkSize - 1
+		if targetEnd >= 0 && nextEnd > targetEnd {
+			nextEnd = targetEnd
+		}
+		nextExpected := nextEnd - nextStart + 1
+
+		var chunkResp *http.Response
+		for cAttempt := 0; cAttempt < 2; cAttempt++ {
+			nextURL, err := withRangeQueryParam(current.URL, nextStart, nextEnd)
+			if err != nil {
+				return
+			}
+			cReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, nextURL, nil)
+			if err != nil {
+				return
+			}
+			cReq.Header.Set("User-Agent", resolveStreamUserAgent(current))
+
+			var cErr error
+			chunkResp, cErr = upstreamHTTPClient.Do(cReq)
+			if cErr != nil {
+				if cAttempt == 0 && r.Context().Err() == nil {
+					continue
+				}
+				return
+			}
+			if isUpstreamRetryableStatus(chunkResp.StatusCode) {
+				sc := chunkResp.StatusCode
+				ra := chunkResp.Header.Get("Retry-After")
+				chunkResp.Body.Close()
+				chunkResp = nil
+				GlobalStreamCache.Delete(videoID)
+				if cAttempt == 0 && r.Context().Err() == nil {
+					if sc == http.StatusTooManyRequests && !waitRetryAfter(r.Context(), ra) {
+						return
+					}
+					fresh, rErr := resolveAudioStreamReliableFn(r.Context(), videoID)
+					if rErr == nil && isGoogleVideoURLFn(fresh.URL) {
+						freshTotal := parseGoogleVideoContentLength(fresh.URL)
+						if (totalSize == 0 || freshTotal == 0 || freshTotal == totalSize) &&
+							(current.Itag == 0 || fresh.Itag == 0 || fresh.Itag == current.Itag) {
+							current = fresh
+							continue
+						}
+					}
+				}
+				return
+			}
+			break
+		}
+		if chunkResp == nil {
+			return
+		}
+
+		if chunkResp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			chunkResp.Body.Close()
+			if targetEnd < 0 {
+				streamComplete = true
+			}
+			return
+		}
+		if chunkResp.StatusCode != http.StatusOK && chunkResp.StatusCode != http.StatusPartialContent {
+			chunkResp.Body.Close()
+			return
+		}
+		if chunkResp.StatusCode == http.StatusOK && chunkResp.ContentLength > nextExpected {
+			chunkResp.Body.Close()
+			return
+		}
+
+		var chunkWritten int64
+		lr := io.LimitReader(chunkResp.Body, nextExpected)
+		for {
+			n, rErr := lr.Read(buf)
+			if n > 0 {
+				if _, wErr := w.Write(buf[:n]); wErr != nil {
+					chunkResp.Body.Close()
+					return
+				}
+				tee.write(buf[:n])
+				chunkWritten += int64(n)
+				totalWritten += int64(n)
+			}
+			if rErr != nil {
+				if rErr != io.EOF {
+					chunkResp.Body.Close()
+					return
+				}
+				break
+			}
+		}
+		chunkResp.Body.Close()
+
+		if chunkWritten == 0 {
+			if targetEnd < 0 {
+				streamComplete = true
+			}
+			return
+		}
+		if targetEnd < 0 && chunkWritten < nextExpected {
+			streamComplete = true
+			return
+		}
+		if targetEnd >= 0 && reqStart+totalWritten > targetEnd {
+			streamComplete = true
+			return
+		}
+	}
+}
+
+func proxyLiveAudioDirect(w http.ResponseWriter, r *http.Request, videoID string, stream StreamCacheItem, clientRange parsedByteRange) {
 	current := stream
 	var resp *http.Response
+	needsNonZeroRange := clientRange.hasRange && ((clientRange.valid && (clientRange.start > 0 || clientRange.suffix > 0)) || !clientRange.valid)
 
 	for attempt := 0; attempt < 2; attempt++ {
 		outReq, err := http.NewRequestWithContext(r.Context(), r.Method, current.URL, nil)
@@ -488,11 +1304,7 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 			return
 		}
 
-		ua := current.UserAgent
-		if ua == "" {
-			ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-		}
-		outReq.Header.Set("User-Agent", ua)
+		outReq.Header.Set("User-Agent", resolveStreamUserAgent(current))
 		if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
 			outReq.Header.Set("Range", rangeHeader)
 		}
@@ -517,22 +1329,15 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 			statusCode := resp.StatusCode
 			retryAfter := resp.Header.Get("Retry-After")
 			resp.Body.Close()
+			resp = nil
 
 			// Always evict stale/rejected cache entry immediately.
 			GlobalStreamCache.Delete(videoID)
 
 			if attempt == 0 && r.Context().Err() == nil {
 				log.Printf("music ytstream %s upstream HTTP %d; evicting cache and re-resolving once", videoID, statusCode)
-				if statusCode == http.StatusTooManyRequests {
-					waitDur := 500 * time.Millisecond
-					if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && secs > 0 {
-						waitDur = time.Duration(min(secs, 2)) * time.Second
-					}
-					select {
-					case <-time.After(waitDur):
-					case <-r.Context().Done():
-						return
-					}
+				if statusCode == http.StatusTooManyRequests && !waitRetryAfter(r.Context(), retryAfter) {
+					return
 				}
 				fresh, rErr := resolveAudioStreamReliableFn(r.Context(), videoID)
 				if rErr == nil {
@@ -546,6 +1351,36 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 			w.Header().Set("X-Stream-Error", fmt.Sprintf("upstream-%d", statusCode))
 			http.Error(w, fmt.Sprintf("Upstream stream rejected with HTTP %d", statusCode), http.StatusBadGateway)
 			return
+		}
+
+		// Never forward a 200 OK (byte-0) payload or mismatched Content-Range in
+		// response to a client Range request with start > 0 (restarts playback from 0:00).
+		if needsNonZeroRange {
+			rangeRejected := resp.StatusCode == http.StatusOK
+			if !rangeRejected && resp.StatusCode == http.StatusPartialContent && clientRange.valid && clientRange.suffix == 0 && clientRange.start > 0 {
+				if crStart, _, _, crOK := parseContentRangeHeader(resp.Header.Get("Content-Range")); crOK && crStart != clientRange.start {
+					rangeRejected = true
+				}
+			}
+			if rangeRejected {
+				resp.Body.Close()
+				resp = nil
+				GlobalStreamCache.Delete(videoID)
+				if attempt == 0 && r.Context().Err() == nil {
+					log.Printf("music ytstream %s upstream returned byte-0/mismatched range for %q; re-resolving once", videoID, r.Header.Get("Range"))
+					if fresh, rErr := resolveAudioStreamReliableFn(r.Context(), videoID); rErr == nil {
+						if r.Method == http.MethodGet && clientRange.valid && clientRange.suffix == 0 && isGoogleVideoURLFn(fresh.URL) {
+							proxyGoogleVideoChunked(w, r, videoID, fresh, clientRange)
+							return
+						}
+						current = fresh
+						continue
+					}
+				}
+				w.Header().Set("X-Stream-Error", "upstream-range-ignored")
+				http.Error(w, "Upstream ignored Range request", http.StatusBadGateway)
+				return
+			}
 		}
 
 		break
@@ -575,16 +1410,27 @@ func proxyLiveAudio(w http.ResponseWriter, r *http.Request, videoID string, stre
 	// Expose byte-range streaming headers (origin allowlist is enforced by withCORS middleware)
 	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Stream-Error")
 	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 
 	contentType := resolveAudioContentType(firstChunk, current, resp.Header.Get("Content-Type"))
 	w.Header().Set("Content-Type", contentType)
+
+	var totalSize int64
+	if resp.StatusCode == http.StatusOK && resp.ContentLength > 0 {
+		totalSize = resp.ContentLength
+	} else if resp.StatusCode == http.StatusPartialContent {
+		if _, _, crTotal, ok := parseContentRangeHeader(resp.Header.Get("Content-Range")); ok && crTotal > 0 {
+			totalSize = crTotal
+		}
+	}
+	updateLiveSessionMeta(videoID, totalSize, contentType, current.Itag)
 
 	// Keep one copy on disk from these same bytes. The track is fetched from
 	// YouTube once; later plays come from the copy.
 	var tee *streamTee
 	streamComplete := false
-	if r.Method != http.MethodHead && isStartOfStreamRequest(r) &&
-		startsAtByteZero(resp.StatusCode, resp.Header.Get("Content-Range")) {
+	if r.Method != http.MethodHead &&
+		isWholeTrackFromZeroResponse(r, resp.StatusCode, resp.Header.Get("Content-Range")) {
 		tee = startStreamTee(videoID)
 	}
 	defer func() {
@@ -686,5 +1532,6 @@ func serveCachedFile(w http.ResponseWriter, r *http.Request, filePath string, st
 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	http.ServeContent(w, r, filepath.Base(filePath), stat.ModTime(), file)
 }

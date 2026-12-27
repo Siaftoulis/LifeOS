@@ -13,6 +13,7 @@ class MusicAmbientBackdrop extends StatelessWidget {
     required this.trackId,
     this.filePath,
     this.sigma = 46,
+    this.intensity = 1.0,
     this.child,
   });
 
@@ -20,6 +21,7 @@ class MusicAmbientBackdrop extends StatelessWidget {
   final String trackId;
   final String? filePath;
   final double sigma;
+  final double intensity;
   final Widget? child;
 
   @override
@@ -27,13 +29,20 @@ class MusicAmbientBackdrop extends StatelessWidget {
     final skin = context.skin;
     final hasArt = thumbnailUrl.trim().isNotEmpty || trackId.startsWith('phone_');
     final baseColor = skin.bg0;
+    // Fold artwork opacity + optional intensity directly into the scrim alpha
+    // so we avoid an expensive full-viewport Opacity saveLayer on every frame.
+    final artAlpha = (skin.isOled ? 0.24 : 0.26) * intensity.clamp(0.0, 1.0);
+    final topScrimAlpha =
+        (1.0 - artAlpha * (1.0 - (skin.isOled ? 0.55 : 0.52))).clamp(0.0, 1.0);
+    final midScrimAlpha =
+        (1.0 - artAlpha * (1.0 - (skin.isOled ? 0.84 : 0.82))).clamp(0.0, 1.0);
 
     return ColoredBox(
       color: baseColor,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (hasArt)
+          if (hasArt && artAlpha > 0.005)
             Positioned.fill(
               child: RepaintBoundary(
                 child: AnimatedSwitcher(
@@ -51,21 +60,18 @@ class MusicAmbientBackdrop extends StatelessWidget {
                   switchOutCurve: Curves.easeIn,
                   child: SizedBox.expand(
                     key: ValueKey('amb_${trackId}_$thumbnailUrl'),
-                    child: Opacity(
-                      opacity: skin.isOled ? 0.24 : 0.26,
-                      child: FittedBox(
+                    child: FittedBox(
+                      fit: BoxFit.cover,
+                      clipBehavior: Clip.hardEdge,
+                      child: MusicCoverArt(
+                        url: thumbnailUrl,
+                        trackId: trackId,
+                        filePath: filePath,
+                        size: 24,
+                        decodeSize: 24,
+                        borderRadius: 0,
+                        showShadow: false,
                         fit: BoxFit.cover,
-                        clipBehavior: Clip.hardEdge,
-                        child: MusicCoverArt(
-                          url: thumbnailUrl,
-                          trackId: trackId,
-                          filePath: filePath,
-                          size: 24,
-                          decodeSize: 24,
-                          borderRadius: 0,
-                          showShadow: false,
-                          fit: BoxFit.cover,
-                        ),
                       ),
                     ),
                   ),
@@ -74,17 +80,19 @@ class MusicAmbientBackdrop extends StatelessWidget {
             ),
           // Smooth theme-matched scrim so LifeOS skin colors stay crisp and dominant.
           Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    baseColor.withValues(alpha: skin.isOled ? 0.55 : 0.52),
-                    baseColor.withValues(alpha: skin.isOled ? 0.84 : 0.82),
-                    baseColor,
-                  ],
-                  stops: const [0.0, 0.58, 1.0],
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      baseColor.withValues(alpha: topScrimAlpha),
+                      baseColor.withValues(alpha: midScrimAlpha),
+                      baseColor,
+                    ],
+                    stops: const [0.0, 0.58, 1.0],
+                  ),
                 ),
               ),
             ),

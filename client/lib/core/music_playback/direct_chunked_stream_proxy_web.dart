@@ -5,5 +5,16 @@ class DirectChunkedStreamProxy {
   DirectChunkedStreamProxy._();
   static final DirectChunkedStreamProxy instance = DirectChunkedStreamProxy._();
 
-  Future<String?> register(DirectAudioStream stream) async => null;
+  Future<String?> register(
+    DirectAudioStream stream, {
+    String? videoId,
+    Future<DirectAudioStream?> Function()? onRefresh,
+  }) async =>
+      null;
+
+  Future<String?> registerDashMpd(
+    DirectAudioStream stream, {
+    String? videoId,
+  }) async =>
+      null;
 }

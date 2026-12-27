@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -39,7 +40,23 @@ class MusicCoverArt extends StatelessWidget {
     this.decodeSize,
   });
 
-  static final Map<String, Uint8List?> _extractedCoverCache = {};
+  static const int _maxExtractedCoverEntries = 120;
+  static final LinkedHashMap<String, Uint8List?> _extractedCoverCache =
+      LinkedHashMap<String, Uint8List?>();
+
+  static void _cacheExtractedCover(String key, Uint8List? bytes) {
+    _extractedCoverCache.remove(key);
+    while (_extractedCoverCache.length >= _maxExtractedCoverEntries) {
+      _extractedCoverCache.remove(_extractedCoverCache.keys.first);
+    }
+    _extractedCoverCache[key] = bytes;
+  }
+
+  static Uint8List? _touchExtractedCover(String key) {
+    final val = _extractedCoverCache.remove(key);
+    _extractedCoverCache[key] = val;
+    return val;
+  }
 
   static bool _isAudioExtension(String path) {
     final lower = path.toLowerCase();
@@ -196,7 +213,7 @@ class MusicCoverArt extends StatelessWidget {
         // 4a. If candidatePath is an audio file, extract embedded cover art
         if (_isAudioExtension(candidatePath)) {
           if (_extractedCoverCache.containsKey(candidatePath)) {
-            final cachedBytes = _extractedCoverCache[candidatePath];
+            final cachedBytes = _touchExtractedCover(candidatePath);
             if (cachedBytes != null && cachedBytes.isNotEmpty) {
               return Image.memory(
                 cachedBytes,
@@ -237,22 +254,22 @@ class MusicCoverArt extends StatelessWidget {
           );
         }
 
-        // 4b. If candidatePath is an image file on disk
+        // 4b. If candidatePath is an image file on disk (decoded asynchronously;
+        // missing/unreadable files fall through cleanly to errorBuilder without
+        // blocking the UI thread on existsSync()).
         try {
           final file = File(candidatePath);
-          if (file.existsSync()) {
-            return Image.file(
-              file,
-              key: ValueKey('file_${trackId}_$candidatePath'),
-              width: size,
-              height: size,
-              cacheWidth: decodePx,
-              fit: fit,
-              filterQuality: FilterQuality.medium,
-              gaplessPlayback: false,
-              errorBuilder: (_, __, ___) => _buildFallback(skin),
-            );
-          }
+          return Image.file(
+            file,
+            key: ValueKey('file_${trackId}_$candidatePath'),
+            width: size,
+            height: size,
+            cacheWidth: decodePx,
+            fit: fit,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: false,
+            errorBuilder: (_, __, ___) => _buildFallback(skin),
+          );
         } catch (_) {}
       }
     }
@@ -264,15 +281,15 @@ class MusicCoverArt extends StatelessWidget {
     try {
       final file = File(audioPath);
       if (!await file.exists()) {
-        _extractedCoverCache[audioPath] = null;
+        _cacheExtractedCover(audioPath, null);
         return null;
       }
       final meta = await LocalAudioMetadataService.instance.readMetadata(file);
       final bytes = meta.coverBytes;
-      _extractedCoverCache[audioPath] = bytes;
+      _cacheExtractedCover(audioPath, bytes);
       return bytes;
     } catch (_) {
-      _extractedCoverCache[audioPath] = null;
+      _cacheExtractedCover(audioPath, null);
       return null;
     }
   }

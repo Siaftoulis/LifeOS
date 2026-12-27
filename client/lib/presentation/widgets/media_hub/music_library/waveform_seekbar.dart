@@ -222,6 +222,7 @@ class _WaveformSeekbarState extends State<WaveformSeekbar> {
   }
 
   void _handleSeek(double dx, double width) {
+    if (widget.duration <= Duration.zero || width <= 0) return;
     final fraction = (dx / width).clamp(0.0, 1.0);
     final targetMs = (fraction * widget.duration.inMilliseconds).round();
     widget.onSeek(Duration(milliseconds: targetMs));
@@ -250,22 +251,27 @@ class _WaveformSeekbarState extends State<WaveformSeekbar> {
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onHorizontalDragStart: (details) {
+                if (widget.duration <= Duration.zero || constraints.maxWidth <= 0) return;
                 setState(() {
                   _isDragging = true;
                   _dragFraction = (details.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0);
                 });
               },
               onHorizontalDragUpdate: (details) {
+                if (!_isDragging || constraints.maxWidth <= 0) return;
                 setState(() {
                   _dragFraction = (details.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0);
                 });
               },
               onHorizontalDragEnd: (details) {
-                final targetMs = (_dragFraction * widget.duration.inMilliseconds).round();
-                widget.onSeek(Duration(milliseconds: targetMs));
+                if (!_isDragging) return;
+                if (widget.duration > Duration.zero) {
+                  final targetMs = (_dragFraction * widget.duration.inMilliseconds).round();
+                  widget.onSeek(Duration(milliseconds: targetMs));
+                }
                 setState(() => _isDragging = false);
               },
-              onTapDown: (details) {
+              onTapUp: (details) {
                 _handleSeek(details.localPosition.dx, constraints.maxWidth);
               },
               child: SizedBox(

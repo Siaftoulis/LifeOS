@@ -39,14 +39,13 @@ class MusicMiniPlayer extends StatelessWidget {
         final player = playbackController.player;
         final activeItem = playbackController.currentItem;
         final effectiveTrackId =
-            activeItem?.id.isNotEmpty == true ? activeItem!.id : currentTrackId;
+            activeItem != null ? activeItem.id : currentTrackId;
         final effectiveTitle =
-            activeItem?.title.isNotEmpty == true ? activeItem!.title : currentTitle;
+            activeItem != null ? activeItem.title : currentTitle;
         final effectiveArtist =
-            activeItem?.artist.isNotEmpty == true ? activeItem!.artist : currentArtist;
-        final effectiveThumbnail = activeItem?.thumbnail.isNotEmpty == true
-            ? activeItem!.thumbnail
-            : currentThumbnail;
+            activeItem != null ? activeItem.artist : currentArtist;
+        final effectiveThumbnail =
+            activeItem != null ? activeItem.thumbnail : currentThumbnail;
         final slideDir = playbackController.lastSkipDirection >= 0 ? 1.0 : -1.0;
 
         if (player == null || effectiveTrackId.isEmpty || activeItem == null) {
@@ -105,17 +104,14 @@ class MusicMiniPlayer extends StatelessWidget {
                             children: [
                               AnimatedSwitcher(
                                 duration: const Duration(milliseconds: 220),
-                                child: Hero(
-                                  key: ValueKey('mini_art_$effectiveTrackId'),
-                                  tag: 'now_playing_artwork_$effectiveTrackId',
-                                  child: MusicCoverArt(
-                                    url: effectiveThumbnail,
-                                    trackId: effectiveTrackId,
-                                    filePath: activeItem.filePath,
-                                    size: 44,
-                                    borderRadius: 4,
-                                    showShadow: false,
-                                  ),
+                                child: MusicCoverArt(
+                                  key: ValueKey('mini_art_${effectiveTrackId}_$effectiveThumbnail'),
+                                  url: effectiveThumbnail,
+                                  trackId: effectiveTrackId,
+                                  filePath: activeItem.filePath,
+                                  size: 44,
+                                  borderRadius: 4,
+                                  showShadow: false,
                                 ),
                               ),
                               const SizedBox(width: 12),
