@@ -110,8 +110,7 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
           artistsMap.putIfAbsent(art, () => []).add(t);
         }
 
-        final isDark = skin.isDark;
-        final barBg = isDark ? const Color(0xFF212121) : skin.bg1;
+        final barBg = skin.bg1;
 
         return Column(
           children: [
@@ -189,7 +188,7 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
             if (widget.isSearching)
               LinearProgressIndicator(
                 minHeight: 2,
-                color: isDark ? Colors.white : skin.accent,
+                color: skin.accent,
                 backgroundColor: Colors.transparent,
               ),
 
@@ -229,16 +228,16 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                     return ChoiceChip(
                       label: Text(cat),
                       selected: isSelected,
-                      selectedColor: Colors.white.withValues(alpha: 0.18),
+                      selectedColor: skin.accent,
                       backgroundColor: skin.bg1,
                       side: BorderSide(
-                        color: isSelected ? Colors.white30 : Colors.transparent,
+                        color: isSelected ? Colors.transparent : skin.bg2,
                       ),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(16),
                       ),
                       labelStyle: TextStyle(
-                        color: isSelected ? skin.fg : skin.textMuted,
+                        color: isSelected ? skin.accentContrast : skin.textMuted,
                         fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
                         fontSize: 12.5,
                       ),
@@ -298,7 +297,7 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
                 ),
               ),
 
-              const Divider(height: 1, color: Colors.white10),
+              Divider(height: 1, color: skin.bg2),
 
               // Grouped Results List
               Expanded(
@@ -958,7 +957,7 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
           Expanded(
             child: Container(
               height: 0.8,
-              color: Colors.white12,
+              color: skin.bg2,
             ),
           ),
         ],
@@ -982,7 +981,7 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
           decoration: BoxDecoration(
             color: skin.bg1,
             shape: BoxShape.circle,
-            border: Border.all(color: Colors.white10),
+            border: Border.all(color: skin.bg2),
           ),
           child: Icon(icon, color: skin.fg, size: 20),
         ),
@@ -1007,7 +1006,7 @@ class _PowerampSearchViewState extends State<PowerampSearchView> {
             color: isActive ? skin.accent.withValues(alpha: 0.2) : skin.bg1,
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: isActive ? skin.accent : Colors.white12,
+              color: isActive ? skin.accent : skin.bg2,
             ),
           ),
           child: Text(

@@ -566,19 +566,14 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
   }
 
   Widget _buildMoodFilterBar(AppSkin skin) {
-    final isDark = skin.isDark;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: _moods.map((m) {
           final isSelected = _activeMood == m.$1;
-          final bg = isSelected
-              ? (isDark ? Colors.white : skin.fg)
-              : (isDark ? Colors.white.withValues(alpha: 0.10) : skin.bg1);
-          final fg = isSelected
-              ? (isDark ? Colors.black : skin.bg0)
-              : (isDark ? Colors.white : skin.fg);
+          final bg = isSelected ? skin.accent : skin.bg1;
+          final fg = isSelected ? skin.accentContrast : skin.fg;
           return Padding(
             padding: const EdgeInsets.only(right: 8),
             child: InkWell(
@@ -594,11 +589,7 @@ class _FeedHomeSliverState extends State<FeedHomeSliver> {
                   color: bg,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: isSelected
-                        ? Colors.transparent
-                        : (isDark
-                            ? Colors.white.withValues(alpha: 0.12)
-                            : skin.bg2),
+                    color: isSelected ? Colors.transparent : skin.bg2,
                     width: 0.8,
                   ),
                 ),

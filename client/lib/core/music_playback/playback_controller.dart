@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart' show AudioPlayer, ProcessingState;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../api_client.dart';
-import '../../auth_service.dart';
 import '../domain_repositories.dart';
 import 'automix_planner.dart';
 import 'direct_youtube_stream_resolver.dart';
@@ -144,6 +143,11 @@ class PlaybackController extends ChangeNotifier {
         if (lastPosMs > 3000) {
           _pendingResumeTrackId = lastId;
           _pendingResumePositionMs = lastPosMs;
+        }
+        if (DirectYouTubeStreamResolver.isYouTubeVideoId(lastId) &&
+            (DirectYouTubeStreamResolver.isPlaceholderTitle(lastTitle, lastId) ||
+                DirectYouTubeStreamResolver.isPlaceholderArtist(restoredItem.artist))) {
+          unawaited(_healPlaceholderMetadata(restoredItem, 0, _playToken));
         }
       }
 
@@ -523,7 +527,7 @@ class PlaybackController extends ChangeNotifier {
         final res = await ApiClient.instance
             .getDaemonSlow(
                 '/api/v1/music/resolve?warm=1$prefetchParam&id=${Uri.encodeComponent(item.id)}')
-            .timeout(const Duration(seconds: 28));
+            .timeout(const Duration(seconds: 14));
         _warmedTrackIds.add(item.id);
         if (res is Map) {
           if (res['disk_cached'] == true) {
@@ -627,11 +631,6 @@ class PlaybackController extends ChangeNotifier {
       await playbackEngine.preloadStandby(fallbackUrl);
       return;
     }
-    final serverHit = await _checkServerDiskCache(nextItem.id);
-    if (serverHit != null) {
-      await playbackEngine.preloadStandby(serverHit.url);
-      return;
-    }
     if (DirectYouTubeStreamResolver.isYouTubeVideoId(nextItem.id)) {
       final direct = await DirectYouTubeStreamResolver.instance
           .resolve(nextItem.id, dataSaver: _dataSaver);
@@ -639,6 +638,11 @@ class PlaybackController extends ChangeNotifier {
         await playbackEngine.preloadStandby(direct.url, headers: direct.headers);
         return;
       }
+    }
+    final serverHit = await _checkServerDiskCache(nextItem.id);
+    if (serverHit != null) {
+      await playbackEngine.preloadStandby(serverHit.url);
+      return;
     }
     await playbackEngine.preloadStandby(fallbackUrl);
   }
@@ -947,20 +951,20 @@ class PlaybackController extends ChangeNotifier {
     final isLocalOrOffline = _isDeviceLocalItem(item);
     final isDaemonLocal = _isDaemonLibraryLocal(item.id);
     if (!kIsWeb && !isLocalOrOffline && !isDaemonLocal) {
-      // 1. Check in <600ms if the server already has this track on disk (vault or cache).
-      final serverHit = await _checkServerDiskCache(item.id);
-      if (token != _playToken) return;
-      if (serverHit != null) {
-        targetUrl = serverHit.url;
-        _activeStreamType = serverHit.streamType;
-        _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
-        notifyListeners();
-      } else if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
-        // 2. Song is new to the server: stream directly from YouTube on this device
-        //    using the device's own IP (~0.4-1.2s), and cache to server once playing.
+      if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
+        // 1. ReVanced/YouTube Music-style direct resolution on the device's own IP first:
+        //    zero dependence on Tailscale / home server latency or slow yt-dlp when on the road.
         final direct = await DirectYouTubeStreamResolver.instance
             .resolve(item.id, dataSaver: _dataSaver);
         if (token != _playToken) return;
+        // Immediately heal legacy "Track <id>" / "Unknown Artist" placeholders from
+        // InnerTube videoDetails or cached repository metadata.
+        _applyMetadataHeal(
+          i,
+          token,
+          direct: direct,
+          meta: DirectYouTubeStreamResolver.instance.getCachedMetadata(item.id),
+        );
         if (direct != null) {
           targetUrl = direct.url;
           targetHeaders = direct.headers;
@@ -972,7 +976,35 @@ class PlaybackController extends ChangeNotifier {
           }
           notifyListeners();
         } else {
-          // 3. Direct extraction unavailable (e.g. bot check / cipher): fall back to signed server proxy.
+          // 2. Direct stream unavailable (e.g. datacenter IP / bot check / live stream):
+          //    check fast server disk cache (~600ms) before bounded yt-dlp fallback.
+          final serverHit = await _checkServerDiskCache(item.id);
+          if (token != _playToken) return;
+          if (serverHit != null) {
+            targetUrl = serverHit.url;
+            _activeStreamType = serverHit.streamType;
+            _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
+            notifyListeners();
+          } else {
+            final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
+            if (token != _playToken) return;
+            if (warmed != null) {
+              targetUrl = warmed.url;
+              if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
+              if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
+              notifyListeners();
+            }
+          }
+        }
+      } else {
+        final serverHit = await _checkServerDiskCache(item.id);
+        if (token != _playToken) return;
+        if (serverHit != null) {
+          targetUrl = serverHit.url;
+          _activeStreamType = serverHit.streamType;
+          _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
+          notifyListeners();
+        } else {
           final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
           if (token != _playToken) return;
           if (warmed != null) {
@@ -982,25 +1014,24 @@ class PlaybackController extends ChangeNotifier {
             notifyListeners();
           }
         }
-      } else {
-        final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
-        if (token != _playToken) return;
-        if (warmed != null) {
-          targetUrl = warmed.url;
-          if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
-          if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
-          notifyListeners();
-        }
+      }
+      // If placeholder title/artist remain after stream selection, heal in background.
+      final latestItem = (i >= 0 && i < _state.queue.length) ? _state.queue[i] : item;
+      if (DirectYouTubeStreamResolver.isPlaceholderTitle(latestItem.title, latestItem.id) ||
+          DirectYouTubeStreamResolver.isPlaceholderArtist(latestItem.artist)) {
+        unawaited(_healPlaceholderMetadata(latestItem, i, token));
       }
     }
 
     Object? lastError;
-    final maxAttempts = _isRemoteStreamUrl(targetUrl) ? (usingDirectStream ? 3 : 2) : 1;
+    // Direct gets 1 fallback attempt (fast server cache check or single bounded 14s proxy).
+    // Non-direct remote streams get 1 bounded attempt so dead servers never stall 1-2 minutes.
+    final maxAttempts = _isRemoteStreamUrl(targetUrl) ? (usingDirectStream ? 2 : 1) : 1;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
       // Arm watchdog strictly around the active setUrl load so fallback warm-up
       // never gets killed prematurely while the player is intentionally idle.
       final attemptTimeout =
-          usingDirectStream ? loadTimeout : const Duration(seconds: 28);
+          usingDirectStream ? loadTimeout : const Duration(seconds: 14);
       _startWatchdog(token, i, item, isAutoSkip: isAutoSkip);
       try {
         await playbackEngine
@@ -1038,13 +1069,8 @@ class PlaybackController extends ChangeNotifier {
         debugPrint('Music playback setUrl attempt ${attempt + 1}/$maxAttempts failed: $e');
         if (token != _playToken || !_userWantsPlay) return;
         if (attempt + 1 < maxAttempts) {
-          final errStr = e.toString().toLowerCase();
-          if (!usingDirectStream &&
-              (errStr.contains('401') || errStr.contains('unauthorized'))) {
-            await AuthService.instance.renewToken();
-            if (token != _playToken || !_userWantsPlay) return;
-          } else if (usingDirectStream) {
-            // Direct stream failed (e.g. 403/network): evict and fall back cleanly to signed server proxy.
+          if (usingDirectStream) {
+            // Direct stream failed (e.g. 403/network): evict and fall back cleanly to server cache/proxy.
             DirectYouTubeStreamResolver.instance.evict(item.id);
             _directPendingServerCacheIds.remove(item.id);
             usingDirectStream = false;
@@ -1052,25 +1078,22 @@ class PlaybackController extends ChangeNotifier {
             targetUrl = playUrl;
             _activeStreamType = 'OPUS';
             notifyListeners();
-            final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
+            final serverHit = await _checkServerDiskCache(item.id);
             if (token != _playToken || !_userWantsPlay) return;
-            if (warmed != null) {
-              targetUrl = warmed.url;
-              if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
-              if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
+            if (serverHit != null) {
+              targetUrl = serverHit.url;
+              _activeStreamType = serverHit.streamType;
+              _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
               notifyListeners();
-            }
-          } else {
-            // Fresh proxy retry: re-resolve once so cold yt-dlp / evicted upstream 403 recovers transparently.
-            await Future.delayed(const Duration(milliseconds: 700));
-            if (token != _playToken || !_userWantsPlay) return;
-            final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
-            if (token != _playToken || !_userWantsPlay) return;
-            if (warmed != null) {
-              targetUrl = warmed.url;
-              if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
-              if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
-              notifyListeners();
+            } else {
+              final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
+              if (token != _playToken || !_userWantsPlay) return;
+              if (warmed != null) {
+                targetUrl = warmed.url;
+                if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
+                if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
+                notifyListeners();
+              }
             }
           }
         }
@@ -1085,6 +1108,108 @@ class PlaybackController extends ChangeNotifier {
         lastError,
         isAutoSkip: isAutoSkip,
       );
+    }
+  }
+
+  /// Replaces placeholder `Track <id>` / `Unknown Artist` metadata in the queue,
+  /// repository cache, and persisted resume preferences when real details arrive.
+  void _applyMetadataHeal(
+    int i,
+    int token, {
+    DirectAudioStream? direct,
+    DirectVideoMetadata? meta,
+  }) {
+    if (token != _playToken || i < 0 || i >= _state.queue.length) return;
+    final current = _state.queue[i];
+    final known = MusicRepository.instance.getTrackMetadata(current.id);
+
+    final candidateTitle = (direct?.title.trim().isNotEmpty == true)
+        ? direct!.title.trim()
+        : (meta?.title.trim().isNotEmpty == true)
+            ? meta!.title.trim()
+            : (known != null && !DirectYouTubeStreamResolver.isPlaceholderTitle(known.title, known.id)
+                ? known.title.trim()
+                : '');
+    final candidateArtist = (direct?.artist.trim().isNotEmpty == true)
+        ? direct!.artist.trim()
+        : (meta?.artist.trim().isNotEmpty == true)
+            ? meta!.artist.trim()
+            : (known != null && !DirectYouTubeStreamResolver.isPlaceholderArtist(known.artist)
+                ? known.artist.trim()
+                : '');
+    final candidateThumb = (direct?.thumbnailUrl.trim().isNotEmpty == true)
+        ? direct!.thumbnailUrl.trim()
+        : (meta?.thumbnailUrl.trim().isNotEmpty == true)
+            ? meta!.thumbnailUrl.trim()
+            : (known?.thumbnail.trim().isNotEmpty == true ? known!.thumbnail.trim() : '');
+    final candidateDuration = (direct?.durationSec ?? 0) > 0
+        ? direct!.durationSec
+        : ((meta?.durationSec ?? 0) > 0 ? meta!.durationSec : (known?.duration.round() ?? 0));
+
+    final nextTitle = (DirectYouTubeStreamResolver.isPlaceholderTitle(current.title, current.id) &&
+            candidateTitle.isNotEmpty)
+        ? candidateTitle
+        : current.title;
+    final nextArtist = (DirectYouTubeStreamResolver.isPlaceholderArtist(current.artist) &&
+            candidateArtist.isNotEmpty)
+        ? candidateArtist
+        : current.artist;
+    final nextThumb = (_isLowResCoverUrl(current.thumbnail) && candidateThumb.isNotEmpty)
+        ? candidateThumb
+        : current.thumbnail;
+
+    if (nextTitle == current.title &&
+        nextArtist == current.artist &&
+        nextThumb == current.thumbnail) {
+      return;
+    }
+
+    final healed = current.copyWith(
+      title: nextTitle,
+      artist: nextArtist,
+      thumbnail: nextThumb,
+    );
+    final newQ = List<PlaybackItem>.from(_state.queue);
+    newQ[i] = healed;
+    _state = _state.copyWith(queue: newQ);
+
+    MusicRepository.instance.rememberTrack(
+      MusicTrack(
+        id: healed.id,
+        title: healed.title,
+        artist: healed.artist,
+        album: healed.album,
+        thumbnail: healed.thumbnail,
+        thumbnailUrl: healed.thumbnail,
+        duration: candidateDuration.toDouble(),
+      ),
+    );
+
+    if (i == _state.currentIndex) {
+      SharedPreferences.getInstance().then((p) {
+        p.setString('music_last_track_title', healed.title);
+        p.setString('music_last_track_artist', healed.artist);
+        p.setString('music_last_track_thumbnail', healed.thumbnail);
+      }).catchError((_) => null);
+    }
+    notifyListeners();
+  }
+
+  Future<void> _healPlaceholderMetadata(PlaybackItem item, int i, int token) async {
+    if (kIsWeb || !DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) return;
+    _applyMetadataHeal(
+      i,
+      token,
+      meta: DirectYouTubeStreamResolver.instance.getCachedMetadata(item.id),
+    );
+    final current = (i >= 0 && i < _state.queue.length) ? _state.queue[i] : item;
+    if (!DirectYouTubeStreamResolver.isPlaceholderTitle(current.title, current.id) &&
+        !DirectYouTubeStreamResolver.isPlaceholderArtist(current.artist)) {
+      return;
+    }
+    final meta = await DirectYouTubeStreamResolver.instance.fetchMetadata(item.id);
+    if (meta != null && token == _playToken) {
+      _applyMetadataHeal(i, token, meta: meta);
     }
   }
 

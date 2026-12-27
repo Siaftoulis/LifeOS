@@ -2099,7 +2099,6 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
 
   Widget _buildModeChip(String label, IconData icon, NowPlayingCardMode mode, AppSkin skin) {
     final active = _cardMode == mode;
-    final isDark = skin.isDark;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -2109,17 +2108,13 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
           duration: const Duration(milliseconds: 180),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           decoration: BoxDecoration(
-            color: active
-                ? (isDark ? Colors.white.withValues(alpha: 0.24) : skin.accent.withValues(alpha: 0.18))
-                : Colors.transparent,
+            color: active ? skin.accent.withValues(alpha: 0.22) : Colors.transparent,
             borderRadius: BorderRadius.circular(18),
           ),
           child: Text(
             label,
             style: TextStyle(
-              color: active
-                  ? (isDark ? Colors.white : skin.fg)
-                  : (isDark ? Colors.white60 : skin.textMuted),
+              color: active ? skin.accent : skin.textMuted,
               fontSize: 12.5,
               fontWeight: active ? FontWeight.w600 : FontWeight.w500,
             ),
@@ -2130,9 +2125,8 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   Widget _buildTrackInfo({required AppSkin skin}) {
-    final isDark = skin.isDark;
-    final chipBg = isDark ? Colors.white.withValues(alpha: 0.10) : skin.bg1;
-    final chipFg = isDark ? Colors.white : skin.fg;
+    final chipBg = skin.bg1;
+    final chipFg = skin.fg;
     final pc = PlaybackController.instance;
     final isOffline = _isCurrentOfflineLocal;
 
@@ -2188,7 +2182,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: isDark ? Colors.white70 : skin.textMuted,
+                    color: skin.textMuted,
                     fontSize: 15,
                     fontWeight: FontWeight.w400,
                   ),
@@ -2238,12 +2232,8 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
               _ytmActionChip(
                 icon: Icons.sensors_rounded,
                 label: pc.infiniteRadio ? 'Radio (${pc.lookaheadWindow}x)' : 'Radio',
-                bg: pc.infiniteRadio
-                    ? (isDark ? Colors.white : skin.accent)
-                    : chipBg,
-                fg: pc.infiniteRadio
-                    ? (isDark ? Colors.black : skin.accentContrast)
-                    : chipFg,
+                bg: pc.infiniteRadio ? skin.accent : chipBg,
+                fg: pc.infiniteRadio ? skin.accentContrast : chipFg,
                 onTap: () {
                   pc.toggleInfiniteRadio();
                   setState(() {});
@@ -2454,7 +2444,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
               audioUrl: _activeStreamUrl,
               height: 42,
               activeColor: skin.accent,
-              inactiveColor: Colors.white.withValues(alpha: 0.15),
+              inactiveColor: skin.bg2,
               onSeek: (target) => widget.player.seek(target),
             );
           },
@@ -2467,9 +2457,8 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     final controller = PlaybackController.instance;
     final playing = controller.isPlaying;
     final loading = controller.isLoading;
-    final isDark = skin.isDark;
-    final circleColor = isDark ? Colors.white : skin.accent;
-    final iconColor = isDark ? Colors.black : skin.accentContrast;
+    final circleColor = skin.accent;
+    final iconColor = skin.accentContrast;
 
     return Container(
       width: size,
@@ -2512,10 +2501,9 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   }
 
   Widget _buildMobileTransport(AppSkin skin) {
-    final isDark = skin.isDark;
-    final primaryFg = isDark ? Colors.white : skin.fg;
-    final mutedFg = isDark ? Colors.white70 : skin.textMuted;
-    final activeFg = isDark ? Colors.white : skin.accent;
+    final primaryFg = skin.fg;
+    final mutedFg = skin.textMuted;
+    final activeFg = skin.accent;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
@@ -2644,10 +2632,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     required bool active,
     VoidCallback? onTap,
   }) {
-    final isDark = skin.isDark;
-    final fg = active
-        ? (isDark ? Colors.white : skin.accent)
-        : (isDark ? Colors.white70 : skin.textMuted);
+    final fg = active ? skin.accent : skin.textMuted;
     return Material(
       color: Colors.transparent,
       child: InkWell(

@@ -1,3 +1,25 @@
+## LifeOS v2.2.9-f (Build #111)
+
+### Direct-First YouTube Music Streaming & Automatic Metadata Healing
+* **Direct Device-IP Streaming First (No More 1-2 Minute Road Stalls)**: Reordered `PlaybackController._playAt` and `_preloadStandbyHybrid` so YouTube video IDs resolve directly on the device via InnerTube (`DirectYouTubeStreamResolver`) before querying the home server disk cache or `yt-dlp`. Bounded fallback server warm-up and proxy load timeouts from `28s` (with double retries) down to a single `14s` fallback attempt so away-from-LAN playback never hangs for 1-2 minutes.
+* **Updated InnerTube Client Wave & UTF-8 Decoding**: Dropped broken/bot-blocked `VISIONOS` from the primary wave, promoted `IOS` (`20.10.4`) and `ANDROID` (`20.10.38`) to primary with `ANDROID_VR` (`1.61.48`) and `IOS` (`21.03.3`) as fallback, increased range probe to `bytes=0-1023`, and decoded `/player` responses as explicit UTF-8 bytes so Greek and non-ASCII track titles never break when `charset=utf-8` is omitted.
+* **Eliminated `Track <id>` / `Unknown Artist` Placeholders**: Extracted and cached `videoDetails` (`title`, `author` with `" - Topic"` stripped, `lengthSeconds`, highest-resolution thumbnail) inside `DirectYouTubeStreamResolver` even when audio stream probing falls back. Added `_applyMetadataHeal` / `_healPlaceholderMetadata` in `PlaybackController` (plus startup healing for restored preferences) and guarded `MusicRepository.rememberTrack` so placeholder labels never overwrite real cached titles or artists.
+
+### Dynamic LifeOS Theme Matching & Top-Left Profile Header
+* **Removed Red YouTube Music Logo; Moved Profile Top-Left**: Updated `_buildYtmTopBar` in `music_dashboard_widget.dart` to remove the red YouTube Music play-circle badge and place the circular Profile/Account button (with live green/orange connection dot) on the top-left, keeping page titles next to it and `Search` + `More` on the top-right.
+* **Dynamic `AppSkin` Theming Across Music Module**: Replaced hardcoded dark canvas/surface colors (`0xFF030303`, `0xFF0F0F0F`, `0xFF212121`, `0xFFAAAAAA`, static `Colors.white`/`Colors.black`) with active `AppSkin` tokens (`skin.bg0`, `skin.bg1`, `skin.bg2`, `skin.fg`, `skin.textMuted`, `skin.accent`, `skin.accentContrast`) across `MusicDashboardWidget`, `PowerampBottomNavBar`, `MusicMiniPlayer`, `FeedHomeSliver`, `PowerampSearchView`, `PowerampNowPlayingSheet`, and `OfflineTracksSliver`.
+
+### Smart Folder & Metadata Categorization for Offline & Device Music
+* **New Pure-Dart `LocalLibraryOrganizer`**: Added `client/lib/core/music_playback/local_library_organizer.dart` to normalize filenames/tags (`<unknown>`, ` - Topic`, `Artist - Title`, YouTube ID suffixes), extract meaningful relative folder hierarchies (Android `/storage/emulated/0/...`, SD cards, Windows paths, and `app_flutter/music_offline` mapped to `Offline Downloads`), and classify genres by priority: explicit OS/ID3 genre tag -> folder name -> title/artist/album cues & Greek Unicode script detection.
+* **Folders / Artists / Albums / Genres Views**: Upgraded both `OfflineTracksSliver` and `PhoneSongsSliver` with segmented view pills (`All`, `Folders`, `Artists`, `Albums`, `Genres`), drill-down headers with `Back` + `Play All`, and folder/artist subtitles. Merged normalized offline downloads and device `SongModel` tracks (honoring `SongModel.genre`) into the Library `Artists` and `Genres` tabs, and delegated `MusicDashboardWidget.classifyTrackGenre` to `LocalLibraryOrganizer`.
+
+### Tests & CI Fix
+* **Fixed `v2.2.9-e` CI Unit Test Failure**: Updated `client/test/poweramp_dsp_and_metadata_test.dart` to assert the real `aecho=` and `lowpass=` reverb chain instead of the removed `freeverb=` filter.
+* Updated `client/test/direct_youtube_resolver_test.dart` for `IOS`/`ANDROID` primary wave, `bytes=0-1023` probing, UTF-8 Greek `videoDetails` retention, and placeholder detection helpers.
+* Added `client/test/local_library_organizer_test.dart` covering folder parsing, tag/filename normalization, genre priority, and multi-axis grouping.
+
+---
+
 ## LifeOS v2.2.9-e (Build #110)
 
 ### Native Android Hardware DSP Engine (3D Virtualizer, 10-Band EQ, Limiter, BassBoost)

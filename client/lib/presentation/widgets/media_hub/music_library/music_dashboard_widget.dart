@@ -6,6 +6,7 @@ import 'package:on_audio_query/on_audio_query.dart';
 import '../../../../api_client.dart';
 import '../../../../core/audio_dsp_service.dart';
 import '../../../../core/domain_repositories.dart';
+import '../../../../core/music_playback/local_library_organizer.dart';
 import '../../../../core/music_playback/playback_controller.dart';
 import '../../../../core/music_playback/playback_models.dart';
 import '../../../../core/telemetry/telemetry_reporter.dart';
@@ -63,85 +64,17 @@ class MusicDashboardWidget extends StatefulWidget {
 
   /// Static helper for testing and track-level memoized genre classification.
   static String classifyTrackGenre(MusicTrack t) {
-    final cacheKey = '${t.id}:${t.title}:${t.artist}:${t.album}';
+    final cacheKey = '${t.id}:${t.title}:${t.artist}:${t.album}:${t.filePath}';
     final cached = _trackGenreCache[cacheKey];
     if (cached != null) return cached;
 
-    final combined = '${t.title} ${t.artist} ${t.album}'.toLowerCase();
-    final greekRegex = RegExp(r'[\u0370-\u03FF]');
-
-    String genre;
-    if (greekRegex.hasMatch(t.title) ||
-        greekRegex.hasMatch(t.artist) ||
-        combined.contains('parios') ||
-        combined.contains('mitropanos') ||
-        combined.contains('sfakianakis') ||
-        combined.contains('remos') ||
-        combined.contains('argiros') ||
-        combined.contains('vertis') ||
-        combined.contains('pantelidis') ||
-        combined.contains('papakonstantinou') ||
-        combined.contains('laiko') ||
-        combined.contains('zeimbekiko')) {
-      genre = '🏛️ Greek / Ελληνικά';
-    } else if (combined.contains('rock') ||
-        combined.contains('metal') ||
-        combined.contains('queen') ||
-        combined.contains('metallica') ||
-        combined.contains('nirvana') ||
-        combined.contains('scorpions') ||
-        combined.contains('pink floyd') ||
-        combined.contains('guitar') ||
-        combined.contains('punk') ||
-        combined.contains('linkin park')) {
-      genre = '🎸 Rock & Metal';
-    } else if (combined.contains('rap') ||
-        combined.contains('hip hop') ||
-        combined.contains('hip-hop') ||
-        combined.contains('trap') ||
-        combined.contains('eminem') ||
-        combined.contains('drake') ||
-        combined.contains('kanye') ||
-        combined.contains('tupac') ||
-        combined.contains('snoop') ||
-        combined.contains('kendrick') ||
-        combined.contains('light') ||
-        combined.contains('snik') ||
-        combined.contains('toquel') ||
-        combined.contains('trannos')) {
-      genre = '🎤 Hip-Hop & Rap';
-    } else if (combined.contains('edm') ||
-        combined.contains('house') ||
-        combined.contains('dance') ||
-        combined.contains('techno') ||
-        combined.contains('club') ||
-        combined.contains('remix') ||
-        combined.contains('tiesto') ||
-        combined.contains('guetta') ||
-        combined.contains('avicii') ||
-        combined.contains('calvin') ||
-        combined.contains('garrix')) {
-      genre = '⚡ Electronic & Club';
-    } else if (combined.contains('acoustic') ||
-        combined.contains('ballad') ||
-        combined.contains('unplugged') ||
-        combined.contains('piano') ||
-        combined.contains('slow') ||
-        combined.contains('love') ||
-        combined.contains('romantic')) {
-      genre = '🌙 Acoustic & Ballads';
-    } else if (combined.contains('chill') ||
-        combined.contains('lofi') ||
-        combined.contains('lo-fi') ||
-        combined.contains('ambient') ||
-        combined.contains('jazz') ||
-        combined.contains('relax') ||
-        combined.contains('focus') ||
-        combined.contains('blues')) {
-      genre = '☕ Chill & Relax';
-    } else {
-      genre = '✨ Pop & Chart Hits';
-    }
+    final genre = LocalLibraryOrganizer.classifyGenre(
+      title: t.title,
+      artist: t.artist,
+      album: t.album,
+      filePath: t.filePath,
+      defaultToPop: true,
+    );
 
     _trackGenreCache[cacheKey] = genre;
     return genre;
@@ -1039,44 +972,73 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
   }) {
     final accountActive = _account.connected && _account.authValid;
     final accountExpired = _account.connected && !_account.authValid;
-    final isDark = skin.isDark;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
       child: Row(
         children: [
-          // YouTube Music iconic red circle + white inner ring + play triangle
-          Container(
-            width: 26,
-            height: 26,
-            decoration: const BoxDecoration(
-              color: Color(0xFFFF0000),
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Container(
-              width: 17,
-              height: 17,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 1.5),
+          // Top-left Profile button with live connection status dot
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              IconButton(
+                tooltip: accountActive
+                    ? 'Profile · ${_account.accountLabel}'
+                    : 'Connect Account',
+                icon: Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: accountActive
+                        ? skin.accent.withValues(alpha: 0.22)
+                        : skin.bg1,
+                    border: Border.all(
+                      color: accountActive
+                          ? skin.accent.withValues(alpha: 0.65)
+                          : (accountExpired
+                              ? skin.orange.withValues(alpha: 0.65)
+                              : skin.bg2),
+                      width: 1.2,
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    accountActive
+                        ? Icons.person_rounded
+                        : Icons.person_outline_rounded,
+                    color: accountActive
+                        ? skin.accent
+                        : (accountExpired ? skin.orange : skin.fg),
+                    size: 19,
+                  ),
+                ),
+                onPressed: _openGoogleAccount,
               ),
-              alignment: Alignment.center,
-              child: const Icon(
-                Icons.play_arrow_rounded,
-                color: Colors.white,
-                size: 11,
-              ),
-            ),
+              if (accountActive || accountExpired)
+                Positioned(
+                  right: 7,
+                  bottom: 7,
+                  child: Container(
+                    width: 9,
+                    height: 9,
+                    decoration: BoxDecoration(
+                      color: accountActive ? skin.green : skin.orange,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: skin.bg0, width: 1.6),
+                    ),
+                  ),
+                ),
+            ],
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 2),
           Text(
             isHome ? 'Music' : title,
             style: TextStyle(
-              color: isDark ? Colors.white : skin.fg,
+              color: skin.fg,
               fontSize: isHome ? 21 : 20,
               fontWeight: FontWeight.w800,
-              letterSpacing: -0.6,
+              letterSpacing: -0.5,
             ),
           ),
           const Spacer(),
@@ -1084,7 +1046,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             tooltip: 'Search',
             icon: Icon(
               Icons.search_rounded,
-              color: isDark ? Colors.white : skin.fg,
+              color: skin.fg,
               size: 24,
             ),
             onPressed: () {
@@ -1093,45 +1055,11 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
               });
             },
           ),
-          Stack(
-            clipBehavior: Clip.none,
-            children: [
-              IconButton(
-                tooltip: accountActive
-                    ? 'Google Account (${_account.accountLabel})'
-                    : 'Connect Google Account',
-                icon: Icon(
-                  accountActive
-                      ? Icons.account_circle_rounded
-                      : Icons.account_circle_outlined,
-                  color: accountActive
-                      ? (isDark ? Colors.white : skin.fg)
-                      : (accountExpired ? skin.orange : skin.textMuted),
-                  size: 24,
-                ),
-                onPressed: _openGoogleAccount,
-              ),
-              if (accountActive || accountExpired)
-                Positioned(
-                  right: 9,
-                  top: 9,
-                  child: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: accountActive ? skin.green : skin.orange,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: skin.bg0, width: 1.5),
-                    ),
-                  ),
-                ),
-            ],
-          ),
           IconButton(
             tooltip: 'More',
             icon: Icon(
               Icons.more_vert_rounded,
-              color: isDark ? Colors.white : skin.fg,
+              color: skin.fg,
               size: 22,
             ),
             onPressed: () => PowerampMenuSheet.show(context),
@@ -1186,7 +1114,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             .where((t) => t.album.isNotEmpty || t.duration > 0)
             .toList();
         return RefreshIndicator(
-          color: skin.isDark ? Colors.white : skin.accent,
+          color: skin.accent,
           backgroundColor: skin.bg1,
           onRefresh: () async {
             await MusicRepository.instance.refresh();
@@ -1310,9 +1238,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                       child: Padding(
                         padding: EdgeInsets.only(left: i > 0 ? 10 : 0),
                         child: Material(
-                          color: isDark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : skin.bg1,
+                          color: skin.bg1,
                           borderRadius: BorderRadius.circular(10),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(10),
@@ -1482,7 +1408,6 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
     int mixCount,
     AppSkin skin,
   ) {
-    final isDark = skin.isDark;
     final chips = <(String label, int tab)>[
       ('Playlists', 3),
       ('Songs', 1),
@@ -1501,12 +1426,8 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       child: Row(
         children: chips.map((c) {
           final isSelected = _libraryTab == c.$2;
-          final bg = isSelected
-              ? (isDark ? Colors.white : skin.fg)
-              : (isDark ? Colors.white.withValues(alpha: 0.10) : skin.bg1);
-          final fg = isSelected
-              ? (isDark ? Colors.black : skin.bg0)
-              : (isDark ? Colors.white : skin.fg);
+          final bg = isSelected ? skin.accent : skin.bg1;
+          final fg = isSelected ? skin.accentContrast : skin.fg;
           return Padding(
             padding: const EdgeInsets.only(right: 8),
             child: InkWell(
@@ -1535,11 +1456,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                   color: bg,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: isSelected
-                        ? Colors.transparent
-                        : (isDark
-                            ? Colors.white.withValues(alpha: 0.12)
-                            : skin.bg2),
+                    color: isSelected ? Colors.transparent : skin.bg2,
                     width: 0.8,
                   ),
                 ),
@@ -1740,7 +1657,82 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             .toList();
         final list = downloaded.isNotEmpty ? downloaded : tracks;
 
-        final artistGroups = _groupTracksByArtist(list);
+        final offlineRaw = MusicRepository.instance.offlineTracks.value;
+        final seenIds = <String>{for (final t in list) t.id};
+        final combinedForGrouping = <MusicTrack>[...list];
+        final genreOverrides = <String, String>{};
+
+        for (final o in offlineRaw) {
+          if (seenIds.contains(o.id)) continue;
+          seenIds.add(o.id);
+          final title = LocalLibraryOrganizer.normalizeTitle(
+            rawTitle: o.title,
+            filePath: o.filePath,
+          );
+          final artist = LocalLibraryOrganizer.normalizeArtist(
+            rawArtist: o.artist,
+            rawTitle: o.title,
+            filePath: o.filePath,
+          );
+          final album = LocalLibraryOrganizer.normalizeAlbum(o.album);
+          final t = MusicTrack(
+            id: o.id,
+            title: title,
+            artist: artist,
+            album: album == LocalLibraryOrganizer.unknownAlbumLabel ? '' : album,
+            thumbnail: o.thumbnail ?? '',
+            thumbnailUrl: o.thumbnail ?? '',
+            filePath: o.filePath,
+            duration: o.duration.toDouble(),
+          );
+          combinedForGrouping.add(t);
+          genreOverrides[o.id] = LocalLibraryOrganizer.classifyGenre(
+            title: title,
+            artist: artist,
+            album: t.album,
+            filePath: o.filePath,
+            defaultToPop: true,
+          );
+        }
+
+        for (final s in _phoneSongs) {
+          final id = 'phone_${s.id}';
+          if (seenIds.contains(id)) continue;
+          seenIds.add(id);
+          final path = s.data.isNotEmpty ? s.data : (s.uri ?? '');
+          final title = LocalLibraryOrganizer.normalizeTitle(
+            rawTitle: s.title,
+            filePath: path,
+          );
+          final artist = LocalLibraryOrganizer.normalizeArtist(
+            rawArtist: s.artist,
+            rawTitle: s.title,
+            filePath: path,
+          );
+          final album = LocalLibraryOrganizer.normalizeAlbum(s.album);
+          final thumb = s.data.isNotEmpty ? s.data : id;
+          final t = MusicTrack(
+            id: id,
+            title: title,
+            artist: artist,
+            album: album == LocalLibraryOrganizer.unknownAlbumLabel ? '' : album,
+            thumbnail: thumb,
+            thumbnailUrl: thumb,
+            filePath: path,
+            duration: (s.duration ?? 0) / 1000.0,
+          );
+          combinedForGrouping.add(t);
+          genreOverrides[id] = LocalLibraryOrganizer.classifyGenre(
+            title: title,
+            artist: artist,
+            album: t.album,
+            explicitGenre: s.genre,
+            filePath: path,
+            defaultToPop: true,
+          );
+        }
+
+        final artistGroups = _groupTracksByArtist(combinedForGrouping);
         final localArtistNames = artistGroups.keys.map((n) => n.toLowerCase()).toSet();
         final totalArtistCount = artistGroups.length +
             subscribedArtists
@@ -1748,11 +1740,18 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
                     a.name.trim().isNotEmpty &&
                     !localArtistNames.contains(a.name.trim().toLowerCase()))
                 .length;
-        final genreGroups = _groupTracksByGenre(list);
+        final baseGenres = _groupTracksByGenre(list);
+        final genreGroups = <String, List<MusicTrack>>{
+          for (final e in baseGenres.entries) e.key: List<MusicTrack>.from(e.value),
+        };
+        for (final t in combinedForGrouping.skip(list.length)) {
+          final g = genreOverrides[t.id] ?? MusicDashboardWidget.classifyTrackGenre(t);
+          genreGroups.putIfAbsent(g, () => []).add(t);
+        }
         final smartMixes = _generateSmartMixes(list, skin);
 
         return RefreshIndicator(
-          color: skin.isDark ? Colors.white : skin.accent,
+          color: skin.accent,
           backgroundColor: skin.bg1,
           onRefresh: () => MusicRepository.instance.refresh(),
           child: CustomScrollView(
@@ -1917,7 +1916,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
 
   Widget _buildSearchOverlay(AppSkin skin) {
     return ColoredBox(
-      color: skin.isDark ? const Color(0xFF030303) : skin.bg0,
+      color: skin.bg0,
       child: SafeArea(
         top: false,
         bottom: false,
@@ -2010,7 +2009,7 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
       listenable: AppSkinManager.currentSkinNotifier,
       builder: (context, _) {
         final skin = AppSkinManager.currentSkin;
-        final bgCanvas = skin.isDark ? const Color(0xFF030303) : skin.bg0;
+        final bgCanvas = skin.bg0;
         return PopScope(
           canPop: !_showSearchOverlay && _detailStack.isEmpty,
           onPopInvokedWithResult: (didPop, _) {

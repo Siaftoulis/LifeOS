@@ -3,6 +3,22 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+/// Track metadata extracted straight from InnerTube `/player` `videoDetails`
+/// at zero extra network cost.
+class DirectVideoMetadata {
+  const DirectVideoMetadata({
+    required this.title,
+    required this.artist,
+    this.durationSec = 0,
+    this.thumbnailUrl = '',
+  });
+
+  final String title;
+  final String artist;
+  final int durationSec;
+  final String thumbnailUrl;
+}
+
 /// Direct audio stream extracted on the user's device using the device's own IP.
 class DirectAudioStream {
   const DirectAudioStream({
@@ -13,6 +29,10 @@ class DirectAudioStream {
     required this.itag,
     required this.expiresAt,
     required this.clientName,
+    this.title = '',
+    this.artist = '',
+    this.durationSec = 0,
+    this.thumbnailUrl = '',
   });
 
   final String url;
@@ -22,6 +42,10 @@ class DirectAudioStream {
   final int itag;
   final DateTime expiresAt;
   final String clientName;
+  final String title;
+  final String artist;
+  final int durationSec;
+  final String thumbnailUrl;
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
 
@@ -49,8 +73,8 @@ class _InnerTubeClientSpec {
 class DirectYouTubeStreamResolver {
   DirectYouTubeStreamResolver({
     http.Client? client,
-    this.perClientTimeout = const Duration(seconds: 3),
-    this.probeTimeout = const Duration(milliseconds: 2500),
+    this.perClientTimeout = const Duration(milliseconds: 2500),
+    this.probeTimeout = const Duration(milliseconds: 1800),
   }) : _client = client ?? http.Client();
 
   static final DirectYouTubeStreamResolver instance = DirectYouTubeStreamResolver();
@@ -60,38 +84,16 @@ class DirectYouTubeStreamResolver {
   final Duration probeTimeout;
 
   final Map<String, DirectAudioStream> _cache = {};
+  final Map<String, DirectVideoMetadata> _metadataCache = {};
   final Map<String, Future<DirectAudioStream?>> _inFlight = {};
 
   static const _playerEndpoint =
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
 
+  // Primary wave prioritizes IOS + ANDROID which return full videoDetails and
+  // direct non-ciphered audio formats without triggering VISIONOS/ANDROID_VR
+  // bot checks on music videos.
   static const List<_InnerTubeClientSpec> _primaryWave = [
-    _InnerTubeClientSpec(
-      name: 'VISIONOS',
-      version: '0.1',
-      userAgent:
-          'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
-      extraClientFields: {
-        'deviceMake': 'Apple',
-        'deviceModel': 'RealityDevice14,1',
-        'osName': 'visionOS',
-        'osVersion': '2.3.0',
-      },
-    ),
-    _InnerTubeClientSpec(
-      name: 'ANDROID_VR',
-      version: '1.61.48',
-      userAgent:
-          'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-      extraClientFields: {
-        'androidSdkVersion': 32,
-        'deviceMake': 'Oculus',
-        'deviceModel': 'Quest 3',
-      },
-    ),
-  ];
-
-  static const List<_InnerTubeClientSpec> _fallbackWave = [
     _InnerTubeClientSpec(
       name: 'IOS',
       version: '20.10.4',
@@ -115,6 +117,34 @@ class DirectYouTubeStreamResolver {
     ),
   ];
 
+  // Fallback wave tries ANDROID_VR and a newer IOS client version when the
+  // primary wave cannot produce a playable stream candidate.
+  static const List<_InnerTubeClientSpec> _fallbackWave = [
+    _InnerTubeClientSpec(
+      name: 'ANDROID_VR',
+      version: '1.61.48',
+      userAgent:
+          'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      extraClientFields: {
+        'androidSdkVersion': 32,
+        'deviceMake': 'Oculus',
+        'deviceModel': 'Quest 3',
+      },
+    ),
+    _InnerTubeClientSpec(
+      name: 'IOS',
+      version: '21.03.3',
+      userAgent:
+          'com.google.ios.youtube/21.03.3 (iPhone17,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      extraClientFields: {
+        'deviceMake': 'Apple',
+        'deviceModel': 'iPhone17,2',
+        'osName': 'iPhone',
+        'osVersion': '18.3.2.22D82',
+      },
+    ),
+  ];
+
   static String _cacheKey(String videoId, bool dataSaver) =>
       '${dataSaver ? "low" : "hi"}:$videoId';
 
@@ -123,6 +153,26 @@ class DirectYouTubeStreamResolver {
     if (trimmed.length != 11) return false;
     if (trimmed.startsWith('local_') || trimmed.startsWith('phone_')) return false;
     return RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(trimmed);
+  }
+
+  /// True when [title] is missing or is a legacy `Track <videoId>` placeholder.
+  static bool isPlaceholderTitle(String title, String videoId) {
+    final t = title.trim();
+    if (t.isEmpty) return true;
+    final id = videoId.trim();
+    if (id.isNotEmpty && t == id) return true;
+    if (id.isNotEmpty && t.toLowerCase() == 'track ${id.toLowerCase()}') return true;
+    return RegExp(r'^Track [A-Za-z0-9_-]{11}$').hasMatch(t);
+  }
+
+  /// True when [artist] is empty or a generic unknown placeholder.
+  static bool isPlaceholderArtist(String artist) {
+    final a = artist.trim().toLowerCase();
+    return a.isEmpty ||
+        a == 'unknown' ||
+        a == 'unknown artist' ||
+        a == '<unknown>' ||
+        a == 'youtube music';
   }
 
   /// Returns a cached valid direct stream URL for [videoId], if present.
@@ -142,6 +192,11 @@ class DirectYouTubeStreamResolver {
     return null;
   }
 
+  /// Returns metadata parsed during any prior InnerTube `/player` query for [videoId],
+  /// even if stream probing fell back to the server.
+  DirectVideoMetadata? getCachedMetadata(String videoId) =>
+      _metadataCache[videoId.trim()];
+
   void evict(String videoId) {
     _cache.remove(_cacheKey(videoId, false));
     _cache.remove(_cacheKey(videoId, true));
@@ -150,6 +205,36 @@ class DirectYouTubeStreamResolver {
   @visibleForTesting
   void clearCache() {
     _cache.clear();
+    _metadataCache.clear();
+  }
+
+  void _rememberMetadata(String videoId, DirectVideoMetadata? meta) {
+    if (meta == null || meta.title.trim().isEmpty) return;
+    if (_metadataCache.length >= 200) {
+      _metadataCache.remove(_metadataCache.keys.first);
+    }
+    _metadataCache[videoId.trim()] = meta;
+  }
+
+  /// Resolves only `videoDetails` metadata directly via InnerTube (no stream probe).
+  Future<DirectVideoMetadata?> fetchMetadata(String videoId) async {
+    if (kIsWeb || !isYouTubeVideoId(videoId)) return null;
+    final cached = getCachedMetadata(videoId);
+    if (cached != null) return cached;
+    for (final spec in _primaryWave) {
+      try {
+        final payload = await _fetchPlayerPayload(videoId, spec);
+        if (payload == null) continue;
+        final meta = parseVideoDetails(payload);
+        if (meta != null && meta.title.isNotEmpty) {
+          _rememberMetadata(videoId, meta);
+          return meta;
+        }
+      } catch (e) {
+        debugPrint('DirectYouTubeStreamResolver metadata ${spec.name} note: $e');
+      }
+    }
+    return null;
   }
 
   /// Resolves a verified direct audio stream URL on the device, or returns `null`
@@ -228,11 +313,10 @@ class DirectYouTubeStreamResolver {
     return null;
   }
 
-  Future<DirectAudioStream?> _queryClient(
+  Future<Map<String, dynamic>?> _fetchPlayerPayload(
     String videoId,
-    _InnerTubeClientSpec spec, {
-    required bool dataSaver,
-  }) async {
+    _InnerTubeClientSpec spec,
+  ) async {
     final body = jsonEncode({
       'videoId': videoId,
       'contentCheckOk': true,
@@ -260,13 +344,67 @@ class DirectYouTubeStreamResolver {
         .timeout(perClientTimeout);
 
     if (resp.statusCode != 200) return null;
-    final decoded = jsonDecode(resp.body);
+    final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
     if (decoded is! Map<String, dynamic>) return null;
+    return decoded;
+  }
+
+  Future<DirectAudioStream?> _queryClient(
+    String videoId,
+    _InnerTubeClientSpec spec, {
+    required bool dataSaver,
+  }) async {
+    final decoded = await _fetchPlayerPayload(videoId, spec);
+    if (decoded == null) return null;
+    // Always retain videoDetails metadata so placeholder tracks self-heal even
+    // if googlevideo.com stream probing fails and falls back to the server.
+    _rememberMetadata(videoId, parseVideoDetails(decoded));
     return parsePlayerAudioFormat(
       decoded,
       spec.name,
       spec.userAgent,
       dataSaver: dataSaver,
+    );
+  }
+
+  /// Extracts clean title, artist, duration, and highest-res thumbnail from an
+  /// InnerTube `/player` payload's `videoDetails` object.
+  @visibleForTesting
+  static DirectVideoMetadata? parseVideoDetails(Map<String, dynamic> payload) {
+    final details = payload['videoDetails'];
+    if (details is! Map) return null;
+
+    final rawTitle = details['title']?.toString().trim() ?? '';
+    if (rawTitle.isEmpty) return null;
+
+    var artist = details['author']?.toString().trim() ?? '';
+    if (artist.endsWith(' - Topic')) {
+      artist = artist.substring(0, artist.length - ' - Topic'.length).trim();
+    }
+
+    final durationSec = int.tryParse(details['lengthSeconds']?.toString() ?? '') ?? 0;
+
+    String bestThumb = '';
+    int bestWidth = -1;
+    final thumbObj = details['thumbnail'];
+    if (thumbObj is Map && thumbObj['thumbnails'] is List) {
+      for (final raw in thumbObj['thumbnails'] as List) {
+        if (raw is! Map) continue;
+        final url = raw['url']?.toString().trim() ?? '';
+        if (url.isEmpty) continue;
+        final width = (raw['width'] as num?)?.toInt() ?? 0;
+        if (width >= bestWidth) {
+          bestWidth = width;
+          bestThumb = url;
+        }
+      }
+    }
+
+    return DirectVideoMetadata(
+      title: rawTitle,
+      artist: artist,
+      durationSec: durationSec,
+      thumbnailUrl: bestThumb,
     );
   }
 
@@ -289,6 +427,8 @@ class DirectYouTubeStreamResolver {
     if (streamingData is! Map) return null;
     final adaptive = streamingData['adaptiveFormats'];
     if (adaptive is! List) return null;
+
+    final meta = parseVideoDetails(payload);
 
     Map<String, dynamic>? best;
     int bestScore = -1;
@@ -370,6 +510,10 @@ class DirectYouTubeStreamResolver {
       itag: itag,
       expiresAt: expiresAt,
       clientName: clientName,
+      title: meta?.title ?? '',
+      artist: meta?.artist ?? '',
+      durationSec: meta?.durationSec ?? 0,
+      thumbnailUrl: meta?.thumbnailUrl ?? '',
     );
   }
 
@@ -377,7 +521,7 @@ class DirectYouTubeStreamResolver {
     try {
       final req = http.Request('GET', Uri.parse(candidate.url));
       req.headers['User-Agent'] = candidate.userAgent;
-      req.headers['Range'] = 'bytes=0-63';
+      req.headers['Range'] = 'bytes=0-1023';
       final streamed = await _client.send(req).timeout(probeTimeout);
       final ok = streamed.statusCode == 200 || streamed.statusCode == 206;
       unawaited(streamed.stream.drain<void>().catchError((_) {}));

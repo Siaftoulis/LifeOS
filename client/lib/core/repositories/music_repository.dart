@@ -58,15 +58,82 @@ class MusicRepository extends DaemonRepository {
   /// Known track metadata cache for resolving titles/artists/thumbnails in queue & UI.
   final Map<String, MusicTrack> knownTrackMetadata = {};
 
-  void rememberTrack(MusicTrack track) {
-    if (track.id.isNotEmpty) {
-      knownTrackMetadata[track.id] = track;
+  static bool _isPlaceholderTitle(String title, String id) {
+    final t = title.trim();
+    if (t.isEmpty) return true;
+    if (id.isNotEmpty && (t == id || t.toLowerCase() == 'track ${id.toLowerCase()}')) {
+      return true;
     }
+    return RegExp(r'^Track [A-Za-z0-9_-]{11}$').hasMatch(t);
+  }
+
+  static bool _isPlaceholderArtist(String artist) {
+    final a = artist.trim().toLowerCase();
+    return a.isEmpty ||
+        a == 'unknown' ||
+        a == 'unknown artist' ||
+        a == '<unknown>' ||
+        a == 'youtube music';
+  }
+
+  void rememberTrack(MusicTrack track) {
+    if (track.id.isEmpty) return;
+    final existing = knownTrackMetadata[track.id];
+    if (existing == null) {
+      knownTrackMetadata[track.id] = track;
+      return;
+    }
+    final incomingTitlePlaceholder = _isPlaceholderTitle(track.title, track.id);
+    final existingTitlePlaceholder = _isPlaceholderTitle(existing.title, existing.id);
+    final incomingArtistPlaceholder = _isPlaceholderArtist(track.artist);
+    final existingArtistPlaceholder = _isPlaceholderArtist(existing.artist);
+    final bestTitle = (!incomingTitlePlaceholder || existingTitlePlaceholder)
+        ? track.title
+        : existing.title;
+    final bestArtist = (!incomingArtistPlaceholder || existingArtistPlaceholder)
+        ? track.artist
+        : existing.artist;
+    final bestThumb = track.thumbnail.trim().isNotEmpty
+        ? track.thumbnail
+        : existing.thumbnail;
+    final bestThumbUrl = track.thumbnailUrl.trim().isNotEmpty
+        ? track.thumbnailUrl
+        : existing.thumbnailUrl;
+    final bestAlbum = track.album.trim().isNotEmpty ? track.album : existing.album;
+    final bestDuration = track.duration > 0 ? track.duration : existing.duration;
+    knownTrackMetadata[track.id] = MusicTrack(
+      id: track.id,
+      title: bestTitle,
+      artist: bestArtist,
+      album: bestAlbum,
+      artistId: track.artistId.isNotEmpty ? track.artistId : existing.artistId,
+      albumId: track.albumId.isNotEmpty ? track.albumId : existing.albumId,
+      resultType: track.resultType.isNotEmpty ? track.resultType : existing.resultType,
+      subtitle: track.subtitle.isNotEmpty ? track.subtitle : existing.subtitle,
+      albumArtist: track.albumArtist.isNotEmpty ? track.albumArtist : existing.albumArtist,
+      trackNumber: track.trackNumber ?? existing.trackNumber,
+      discNumber: track.discNumber ?? existing.discNumber,
+      year: track.year ?? existing.year,
+      genre: track.genre.isNotEmpty ? track.genre : existing.genre,
+      duration: bestDuration,
+      bitrate: track.bitrate ?? existing.bitrate,
+      codec: track.codec.isNotEmpty ? track.codec : existing.codec,
+      replayGainTrack: track.replayGainTrack ?? existing.replayGainTrack,
+      replayGainAlbum: track.replayGainAlbum ?? existing.replayGainAlbum,
+      playCount: track.playCount > existing.playCount ? track.playCount : existing.playCount,
+      lastPlayedAt: track.lastPlayedAt ?? existing.lastPlayedAt,
+      addedAt: track.addedAt ?? existing.addedAt,
+      thumbnail: bestThumb,
+      lyrics: track.lyrics.isNotEmpty ? track.lyrics : existing.lyrics,
+      thumbnailUrl: bestThumbUrl,
+      ytDlpId: track.ytDlpId.isNotEmpty ? track.ytDlpId : existing.ytDlpId,
+      filePath: track.filePath.isNotEmpty ? track.filePath : existing.filePath,
+    );
   }
 
   void rememberTracks(Iterable<MusicTrack> newTracks) {
     for (final t in newTracks) {
-      if (t.id.isNotEmpty) knownTrackMetadata[t.id] = t;
+      rememberTrack(t);
     }
   }
 

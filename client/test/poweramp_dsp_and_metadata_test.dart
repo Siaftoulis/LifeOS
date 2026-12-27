@@ -116,7 +116,7 @@ void main() {
       expect(dsp.reverbMix, 0.0);
     });
 
-    test('buildMpvFilterString generates freeverb and alimiter audio protection', () {
+    test('buildMpvFilterString generates aecho reverb and alimiter audio protection', () {
       dsp.updateSettings(
         enabled: true,
         preamp: 3.0,
@@ -134,7 +134,8 @@ void main() {
       expect(filterStr.contains('bass='), isTrue);
       expect(filterStr.contains('treble='), isTrue);
       expect(filterStr.contains('stereotools='), isTrue);
-      expect(filterStr.contains('freeverb='), isTrue);
+      expect(filterStr.contains('aecho='), isTrue);
+      expect(filterStr.contains('lowpass='), isTrue);
       expect(filterStr.contains('alimiter='), isTrue);
     });
 

@@ -17,9 +17,9 @@ class PowerampBottomNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
-    final barBg = skin.isDark ? const Color(0xFF0F0F0F) : skin.bg1;
-    final activeColor = skin.isDark ? Colors.white : skin.fg;
-    final inactiveColor = skin.isDark ? const Color(0xFFAAAAAA) : skin.textMuted;
+    final barBg = skin.bg1;
+    final activeColor = skin.accent;
+    final inactiveColor = skin.textMuted;
 
     const destinations = [
       (
@@ -51,10 +51,8 @@ class PowerampBottomNavBar extends StatelessWidget {
           color: barBg,
           border: Border(
             top: BorderSide(
-              color: skin.isDark
-                  ? Colors.white.withValues(alpha: 0.08)
-                  : skin.bg2,
-              width: 0.6,
+              color: skin.bg2,
+              width: 0.8,
             ),
           ),
         ),
@@ -74,7 +72,7 @@ class PowerampBottomNavBar extends StatelessWidget {
                     label: d.label,
                     child: InkWell(
                       onTap: () => onTap(i),
-                      splashColor: Colors.white.withValues(alpha: 0.08),
+                      splashColor: skin.accent.withValues(alpha: 0.12),
                       highlightColor: Colors.transparent,
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,

@@ -53,13 +53,11 @@ class MusicMiniPlayer extends StatelessWidget {
           return const SizedBox.shrink();
         }
 
-        final surface = skin.isDark ? const Color(0xFF212121) : skin.bg1;
-        final fg = skin.isDark ? Colors.white : skin.fg;
-        final muted = skin.isDark ? const Color(0xFFAAAAAA) : skin.textMuted;
-        final progressFill = skin.isDark ? Colors.white : skin.accent;
-        final progressTrack = skin.isDark
-            ? Colors.white.withValues(alpha: 0.16)
-            : skin.bg2;
+        final surface = skin.bg1;
+        final fg = skin.fg;
+        final muted = skin.textMuted;
+        final progressFill = skin.accent;
+        final progressTrack = skin.bg2;
 
         final trackObj = MusicTrack(
           id: effectiveTrackId,
