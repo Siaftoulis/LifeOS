@@ -9,13 +9,19 @@ import androidx.annotation.RequiresApi
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import kotlin.math.abs
 
 /**
  * Hardware/OS-accelerated per-session Android AudioFX bridge wired to each
  * ExoPlayer deck's real audioSessionId:
- * - API 28+: DynamicsProcessing (Preamp InputGain, 10-band PreEQ, 3-band DJ
- *   Isolator PostEQ for smooth Automix bass-swap, linked stereo brickwall Limiter)
- * - API 26+: Virtualizer (true 3D soundstage) & BassBoost (hardware low-end punch)
+ * - API 28+: DynamicsProcessing using VARIANT_FAVOR_TIME_RESOLUTION (clean
+ *   low-latency processing without Xiaomi/HyperOS FFT static/crackle bugs),
+ *   automatic peak headroom compensation (prevents clipping/static at any EQ
+ *   boost), 10-band float PreEQ (including Tone Bass/Treble), 3-band DJ
+ *   Isolator PostEQ (enabled ONLY during active Automix blends), and a gentle
+ *   transparent stereo Limiter (4:1, 8ms attack, 120ms release, -1.0 dBFS).
+ * - Legacy fallback (API 26–27 or devices without DynamicsProcessing):
+ *   AndroidEqualizer (5-band) + BassBoost.
  *
  * Returns honest live runtime telemetry so Flutter can reflect real FX state.
  */
@@ -32,16 +38,28 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
 
         // DJ 3-band Isolator upper cutoff frequencies (Low / Mid / High).
         private val ISOLATOR_CUTOFFS = floatArrayOf(250f, 3200f, 20000f)
+
+        private const val MAX_BAND_GAIN_DB = 12f
+        private const val MIN_BAND_GAIN_DB = -12f
+        private const val MAX_VIRTUALIZER_STRENGTH = 450f
     }
 
     private class SessionEffects(
         val sessionId: Int,
         var dynamics: Any? = null, // DynamicsProcessing on API 28+
         var virtualizer: Virtualizer? = null,
-        var bassBoost: BassBoost? = null,
+        var bassBoost: BassBoost? = null, // Only used when DynamicsProcessing is unavailable
         var lowDb: Float = 0f,
         var midDb: Float = 0f,
         var highDb: Float = 0f,
+        var lastDpEnabled: Boolean? = null,
+        var lastInputGainDb: Float = Float.NaN,
+        var lastPreEqEnabled: Boolean? = null,
+        var lastBandGains: FloatArray = FloatArray(10) { Float.NaN },
+        var lastPostEqEnabled: Boolean? = null,
+        var lastLimiterEnabled: Boolean? = null,
+        var lastVirtEnabled: Boolean? = null,
+        var lastVirtStrength: Int = -1,
     )
 
     private val deckToSession = mutableMapOf<String, Int>()
@@ -89,7 +107,7 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                     call.argument<Boolean>("toneEnabled")?.let { toneEnabled = it }
                     call.argument<Boolean>("limiterEnabled")?.let { limiterEnabled = it }
                     call.argument<Number>("preampDb")?.let {
-                        preampDb = it.toFloat().coerceIn(-24f, 12f)
+                        preampDb = it.toFloat().coerceIn(-18f, 12f)
                     }
                     call.argument<Number>("bassBoost")?.let {
                         bassBoost = it.toFloat().coerceIn(0f, 1f)
@@ -103,7 +121,11 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                     call.argument<List<*>>("bands")?.let { list ->
                         bands = FloatArray(10) { i ->
                             val raw = list.getOrNull(i)
-                            if (raw is Number) raw.toFloat().coerceIn(-15f, 15f) else 0f
+                            if (raw is Number) {
+                                raw.toFloat().coerceIn(MIN_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
+                            } else {
+                                0f
+                            }
                         }
                     }
                     sessions.values.forEach { applyToSession(it) }
@@ -112,9 +134,9 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                 "setDeckIsolator" -> {
                     val deckKey = call.argument<String>("deckKey") ?: ""
                     val sessionIdArg = call.argument<Int>("sessionId") ?: 0
-                    val low = (call.argument<Number>("lowDb")?.toFloat() ?: 0f).coerceIn(-30f, 6f)
-                    val mid = (call.argument<Number>("midDb")?.toFloat() ?: 0f).coerceIn(-30f, 6f)
-                    val high = (call.argument<Number>("highDb")?.toFloat() ?: 0f).coerceIn(-30f, 6f)
+                    val low = (call.argument<Number>("lowDb")?.toFloat() ?: 0f).coerceIn(-30f, 0f)
+                    val mid = (call.argument<Number>("midDb")?.toFloat() ?: 0f).coerceIn(-30f, 0f)
+                    val high = (call.argument<Number>("highDb")?.toFloat() ?: 0f).coerceIn(-30f, 0f)
                     val sid = if (sessionIdArg > 0) sessionIdArg else (deckToSession[deckKey] ?: 0)
                     if (sid > 0) {
                         val fx = sessions[sid] ?: run {
@@ -171,25 +193,33 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             fx.dynamics = createDynamicsProcessingApi28(sessionId)
         }
 
-        if (fx.virtualizer == null) {
-            fx.virtualizer = try {
-                Virtualizer(0, sessionId).apply {
-                    runCatching {
-                        forceVirtualizationMode(Virtualizer.VIRTUALIZATION_MODE_AUTO)
-                    }
-                }
-            } catch (t: Throwable) {
-                lastError = "Virtualizer: ${t.message ?: t.javaClass.simpleName}"
-                Log.w(TAG, lastError)
-                null
+        // Only attach legacy Q15 BassBoost when DynamicsProcessing is unavailable.
+        // Running BassBoost in series with DynamicsProcessing double-boosts sub-bass
+        // and causes crackling/static distortion on Xiaomi/Qualcomm/MediaTek devices.
+        val hasDynamics = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && fx.dynamics != null
+        if (hasDynamics) {
+            fx.bassBoost?.let {
+                runCatching { it.setEnabled(false) }
+                runCatching { it.release() }
             }
-        }
-
-        if (fx.bassBoost == null) {
+            fx.bassBoost = null
+        } else if (fx.bassBoost == null) {
             fx.bassBoost = try {
                 BassBoost(0, sessionId)
             } catch (t: Throwable) {
                 Log.w(TAG, "BassBoost unavailable on session $sessionId: ${t.message}")
+                null
+            }
+        }
+
+        if (fx.virtualizer == null) {
+            // Do not call forceVirtualizationMode(AUTO) — on several MIUI/HyperOS
+            // devices it forces a broken speaker spatializer that outputs static.
+            fx.virtualizer = try {
+                Virtualizer(0, sessionId)
+            } catch (t: Throwable) {
+                lastError = "Virtualizer: ${t.message ?: t.javaClass.simpleName}"
+                Log.w(TAG, lastError)
                 null
             }
         }
@@ -200,8 +230,10 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
     @RequiresApi(Build.VERSION_CODES.P)
     private fun createDynamicsProcessingApi28(sessionId: Int): DynamicsProcessing? {
         return try {
+            // Use VARIANT_FAVOR_TIME_RESOLUTION for low-latency, phase-coherent
+            // processing without FFT overlap-add crackling/static on MIUI/HyperOS.
             val builder = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
                 2,
                 true, 10,
                 false, 0,
@@ -210,7 +242,7 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             )
             val dp = DynamicsProcessing(0, sessionId, builder.build())
 
-            val preEq = DynamicsProcessing.Eq(true, true, 10)
+            val preEq = DynamicsProcessing.Eq(true, false, 10)
             for (i in 0 until 10) {
                 preEq.getBand(i).cutoffFrequency = PRE_EQ_CUTOFFS[i]
                 preEq.getBand(i).setEnabled(true)
@@ -218,7 +250,7 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             }
             dp.setPreEqAllChannelsTo(preEq)
 
-            val postEq = DynamicsProcessing.Eq(true, true, 3)
+            val postEq = DynamicsProcessing.Eq(true, false, 3)
             for (i in 0 until 3) {
                 postEq.getBand(i).cutoffFrequency = ISOLATOR_CUTOFFS[i]
                 postEq.getBand(i).setEnabled(true)
@@ -226,18 +258,20 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             }
             dp.setPostEqAllChannelsTo(postEq)
 
+            // Gentle, transparent peak protection (avoids harsh 10:1 2ms pumping/buzz).
             val limiter = DynamicsProcessing.Limiter(
                 true,
-                limiterEnabled,
+                false,
                 0,
-                2.0f,
-                60.0f,
-                10.0f,
-                -1.5f,
+                8.0f,
+                120.0f,
+                4.0f,
+                -1.0f,
                 0.0f
             )
             dp.setLimiterAllChannelsTo(limiter)
-            dp.setEnabled(true)
+            dp.setInputGainAllChannelsTo(0f)
+            dp.setEnabled(false)
             dp
         } catch (t: Throwable) {
             lastError = "DynamicsProcessing: ${t.message ?: t.javaClass.simpleName}"
@@ -247,35 +281,46 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
     }
 
     private fun applyToSession(fx: SessionEffects) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val hasDynamics = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && fx.dynamics != null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hasDynamics) {
             applyDynamicsApi28(fx)
         }
 
-        // True 3D Spatial Soundstage via Android hardware Virtualizer
+        // Gentle 3D Spatial soundstage via Android Virtualizer (capped to avoid phase static).
         fx.virtualizer?.let { virt ->
             try {
                 val active = enabled && spatial3d > 0.01f
-                if (active && virt.strengthSupported) {
-                    val strength = (spatial3d * 1000f).toInt().coerceIn(0, 1000).toShort()
-                    virt.setStrength(strength)
+                val targetStrength = if (active) {
+                    (spatial3d * MAX_VIRTUALIZER_STRENGTH).toInt().coerceIn(0, 1000)
+                } else {
+                    0
                 }
-                virt.setEnabled(active)
+                if (active && virt.strengthSupported && fx.lastVirtStrength != targetStrength) {
+                    virt.setStrength(targetStrength.toShort())
+                    fx.lastVirtStrength = targetStrength
+                }
+                if (fx.lastVirtEnabled != active) {
+                    virt.setEnabled(active)
+                    fx.lastVirtEnabled = active
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "Virtualizer apply error: ${t.message}")
             }
         }
 
-        // Hardware BassBoost punch synced with Tone knob
-        fx.bassBoost?.let { bb ->
-            try {
-                val active = enabled && toneEnabled && bassBoost > 0.01f
-                if (active && bb.strengthSupported) {
-                    val strength = (bassBoost * 650f).toInt().coerceIn(0, 1000).toShort()
-                    bb.setStrength(strength)
+        // Legacy BassBoost only on devices without DynamicsProcessing.
+        if (!hasDynamics) {
+            fx.bassBoost?.let { bb ->
+                try {
+                    val active = enabled && toneEnabled && bassBoost > 0.01f
+                    if (active && bb.strengthSupported) {
+                        val strength = (bassBoost * 500f).toInt().coerceIn(0, 1000).toShort()
+                        bb.setStrength(strength)
+                    }
+                    bb.setEnabled(active)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "BassBoost apply error: ${t.message}")
                 }
-                bb.setEnabled(active)
-            } catch (t: Throwable) {
-                Log.w(TAG, "BassBoost apply error: ${t.message}")
             }
         }
     }
@@ -284,52 +329,95 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
     private fun applyDynamicsApi28(fx: SessionEffects) {
         val dp = fx.dynamics as? DynamicsProcessing ?: return
         try {
-            val hasIso = fx.lowDb <= -0.1f || fx.lowDb >= 0.1f ||
-                fx.midDb <= -0.1f || fx.midDb >= 0.1f ||
-                fx.highDb <= -0.1f || fx.highDb >= 0.1f
+            val hasIso = abs(fx.lowDb) >= 0.05f ||
+                abs(fx.midDb) >= 0.05f ||
+                abs(fx.highDb) >= 0.05f
             val shouldEnable = enabled || hasIso
-            dp.setEnabled(shouldEnable)
+
+            if (fx.lastDpEnabled != shouldEnable) {
+                dp.setEnabled(shouldEnable)
+                fx.lastDpEnabled = shouldEnable
+            }
             if (!shouldEnable) return
 
-            dp.setInputGainAllChannelsTo(if (enabled) preampDb else 0f)
-
-            val bassDb = if (enabled && toneEnabled) bassBoost * 6.5f else 0f
-            val trebleDb = if (enabled && toneEnabled) trebleBoost * 7.5f else 0f
-
-            // Subtle stereo presence compensation paired with Virtualizer on 3D knob
-            val airWidthDb = if (enabled && spatial3d > 0.01f) spatial3d * 2.2f else 0f
-
-            val preEq = DynamicsProcessing.Eq(true, enabled, 10)
+            // Compute all 10 floating-point PreEQ band gains (user EQ + subtle Tone shelf).
+            val bassDb = if (enabled && toneEnabled) bassBoost * 5.0f else 0f
+            val trebleDb = if (enabled && toneEnabled) trebleBoost * 5.5f else 0f
+            val targetGains = FloatArray(10)
+            var maxPositiveBoost = 0f
             for (i in 0 until 10) {
                 val raw = if (enabled) bands[i] else 0f
                 val toneOffset = when (i) {
                     0 -> bassDb
-                    1 -> bassDb * 0.72f
+                    1 -> bassDb * 0.70f
                     2 -> bassDb * 0.30f
                     7 -> trebleDb * 0.35f
-                    8 -> trebleDb * 0.75f + airWidthDb * 0.65f
-                    9 -> trebleDb + airWidthDb
+                    8 -> trebleDb * 0.72f
+                    9 -> trebleDb
                     else -> 0f
                 }
-                preEq.getBand(i).cutoffFrequency = PRE_EQ_CUTOFFS[i]
-                preEq.getBand(i).setEnabled(true)
-                preEq.getBand(i).gain = (raw + toneOffset).coerceIn(-18f, 18f)
+                val g = (raw + toneOffset).coerceIn(MIN_BAND_GAIN_DB, MAX_BAND_GAIN_DB)
+                targetGains[i] = g
+                if (g > maxPositiveBoost) maxPositiveBoost = g
             }
-            dp.setPreEqAllChannelsTo(preEq)
 
-            val limiter = DynamicsProcessing.Limiter(
-                true,
-                enabled && limiterEnabled,
-                0,
-                2.0f,
-                60.0f,
-                10.0f,
-                -1.5f,
-                0.0f
-            )
-            dp.setLimiterAllChannelsTo(limiter)
+            // Automatic headroom guard: pull input gain down by the peak positive EQ
+            // boost (and never drive input above 0 dBFS) so loud tracks never clip into
+            // digital static or overdrive the limiter.
+            val targetInputGain = if (enabled) {
+                (preampDb - maxPositiveBoost).coerceIn(-18f, 0f)
+            } else {
+                0f
+            }
+            if (fx.lastInputGainDb.isNaN() || abs(fx.lastInputGainDb - targetInputGain) >= 0.05f) {
+                dp.setInputGainAllChannelsTo(targetInputGain)
+                fx.lastInputGainDb = targetInputGain
+            }
 
-            applyIsolatorApi28(fx)
+            // Update only changed PreEQ bands individually instead of rebuilding/swapping
+            // the whole Eq struct on every slider tick (prevents audio buffer underruns).
+            val needFullPreEq = fx.lastPreEqEnabled != enabled
+            if (needFullPreEq) {
+                val preEq = DynamicsProcessing.Eq(true, enabled, 10)
+                for (i in 0 until 10) {
+                    preEq.getBand(i).cutoffFrequency = PRE_EQ_CUTOFFS[i]
+                    preEq.getBand(i).setEnabled(true)
+                    preEq.getBand(i).gain = targetGains[i]
+                    fx.lastBandGains[i] = targetGains[i]
+                }
+                dp.setPreEqAllChannelsTo(preEq)
+                fx.lastPreEqEnabled = enabled
+            } else {
+                for (i in 0 until 10) {
+                    val prev = fx.lastBandGains[i]
+                    val next = targetGains[i]
+                    if (prev.isNaN() || abs(prev - next) >= 0.05f) {
+                        val band = DynamicsProcessing.EqBand(true, PRE_EQ_CUTOFFS[i], next)
+                        dp.setPreEqBandAllChannelsTo(i, band)
+                        fx.lastBandGains[i] = next
+                    }
+                }
+            }
+
+            val wantLimiter = enabled && limiterEnabled
+            if (fx.lastLimiterEnabled != wantLimiter) {
+                val limiter = DynamicsProcessing.Limiter(
+                    true,
+                    wantLimiter,
+                    0,
+                    8.0f,
+                    120.0f,
+                    4.0f,
+                    -1.0f,
+                    0.0f
+                )
+                dp.setLimiterAllChannelsTo(limiter)
+                fx.lastLimiterEnabled = wantLimiter
+            }
+
+            if (hasIso || fx.lastPostEqEnabled == true) {
+                applyIsolatorApi28(fx)
+            }
         } catch (t: Throwable) {
             lastError = "DynamicsProcessing apply: ${t.message ?: t.javaClass.simpleName}"
             Log.w(TAG, lastError)
@@ -340,20 +428,24 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
     private fun applyIsolatorApi28(fx: SessionEffects) {
         val dp = fx.dynamics as? DynamicsProcessing ?: return
         try {
-            val hasIso = kotlin.math.abs(fx.lowDb) >= 0.05f ||
-                kotlin.math.abs(fx.midDb) >= 0.05f ||
-                kotlin.math.abs(fx.highDb) >= 0.05f
-            if (hasIso && !dp.enabled) {
-                dp.setEnabled(true)
+            val hasIso = abs(fx.lowDb) >= 0.05f ||
+                abs(fx.midDb) >= 0.05f ||
+                abs(fx.highDb) >= 0.05f
+            val shouldDpEnable = enabled || hasIso
+            if (fx.lastDpEnabled != shouldDpEnable) {
+                dp.setEnabled(shouldDpEnable)
+                fx.lastDpEnabled = shouldDpEnable
             }
+            if (!hasIso && fx.lastPostEqEnabled == false) return
             val postEq = DynamicsProcessing.Eq(true, hasIso, 3)
             val gains = floatArrayOf(fx.lowDb, fx.midDb, fx.highDb)
             for (i in 0 until 3) {
                 postEq.getBand(i).cutoffFrequency = ISOLATOR_CUTOFFS[i]
                 postEq.getBand(i).setEnabled(true)
-                postEq.getBand(i).gain = gains[i].coerceIn(-30f, 6f)
+                postEq.getBand(i).gain = gains[i].coerceIn(-30f, 0f)
             }
             dp.setPostEqAllChannelsTo(postEq)
+            fx.lastPostEqEnabled = hasIso
         } catch (t: Throwable) {
             Log.w(TAG, "PostEQ isolator error: ${t.message}")
         }
@@ -382,7 +474,11 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
         val virtStrengthSupported = activeFx.any { it.virtualizer?.strengthSupported == true }
         val virtActive = hasVirt && enabled && spatial3d > 0.01f
         val hasBb = activeFx.any { it.bassBoost != null }
-        val bbActive = hasBb && enabled && toneEnabled && bassBoost > 0.01f
+        val bbActive = if (hasDynamics) {
+            enabled && toneEnabled && bassBoost > 0.01f
+        } else {
+            hasBb && enabled && toneEnabled && bassBoost > 0.01f
+        }
         val limActive = hasDynamics && enabled && limiterEnabled
         val engineName = when {
             hasDynamics -> "DynamicsProcessing 10-Band"

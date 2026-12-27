@@ -129,6 +129,7 @@ class AudioDspService {
   final Map<AndroidEqualizer, bool> _lastAppliedEnabled = {};
   final Map<AndroidEqualizer, List<double>> _lastAppliedGains = {};
   bool _androidDynamicsActive = false;
+  bool _androidSessionResolved = false;
   bool _androidApplyInFlight = false;
   bool _androidApplyDirty = false;
   Timer? _nativeThrottleTimer;
@@ -204,12 +205,16 @@ class AudioDspService {
       if (res is Map) {
         final st = DspRuntimeStatus.fromMap(res);
         _androidDynamicsActive = st.dynamicsActive;
+        _androidSessionResolved = true;
         runtimeStatus.value = st;
+      } else {
+        _androidSessionResolved = true;
       }
       await _applyAndroidNativeFx();
     } catch (e) {
       debugPrint('AudioDspService attachAndroidSession note: $e');
       _androidDynamicsActive = false;
+      _androidSessionResolved = true;
     }
     unawaited(_applyAndroidEq(force: true));
   }
@@ -725,9 +730,12 @@ class AudioDspService {
       (_bands[6], _bands[7] + trebleGain * 0.5),          // → 3.6 kHz (High-mids)
       (_bands[8] + trebleGain * 0.8, _bands[9] + trebleGain), // → 14 kHz (Air/Highs)
     ];
-    return pairs
+    final raw = pairs
         .map((p) => (p.$1 + p.$2) / 2.0 + pre)
-        .map((g) => g.clamp(-15.0, 15.0))
+        .toList();
+    final maxPos = raw.fold<double>(0.0, (m, g) => g > m ? g : m);
+    return raw
+        .map((g) => (g - maxPos).clamp(-15.0, 0.0))
         .toList();
   }
 
@@ -737,9 +745,9 @@ class AudioDspService {
     bool force = false,
   }) async {
     try {
-      // Bypass legacy 5-band EQ completely whenever native 10-band DynamicsProcessing is active
-      // so audio is never double-EQ'd!
-      if (_androidDynamicsActive) {
+      // Bypass legacy 5-band EQ whenever native 10-band DynamicsProcessing is active
+      // (or still attaching on startup) so audio is never double-EQ'd or distorted.
+      if (_androidDynamicsActive || !_androidSessionResolved) {
         if (force || _lastAppliedEnabled[eq] != false) {
           await eq.setEnabled(false);
           _lastAppliedEnabled[eq] = false;
@@ -813,7 +821,7 @@ class AudioDspService {
                     .timeout(const Duration(milliseconds: 150));
                 _cachedParams[eq] = params;
               } catch (_) {
-                final want = !_androidDynamicsActive && _enabled;
+                final want = _androidSessionResolved && !_androidDynamicsActive && _enabled;
                 if (passForce || _lastAppliedEnabled[eq] != want) {
                   await eq.setEnabled(want);
                   _lastAppliedEnabled[eq] = want;

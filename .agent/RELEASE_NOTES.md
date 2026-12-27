@@ -1,3 +1,14 @@
+## LifeOS v2.2.9-h (Build #113)
+
+### Android Equalizer Static & Distortion Fix
+* **Switched `DynamicsProcessing` to Low-Latency Time-Domain Mode**: Replaced `VARIANT_FAVOR_FREQUENCY_RESOLUTION` (FFT overlap-add mode, known to produce crackling/static on Xiaomi/MIUI/HyperOS audio HALs) with `VARIANT_FAVOR_TIME_RESOLUTION` in `client/android/app/src/main/kotlin/com/lifeos/app/lifeos_client/AndroidDspBridge.kt`.
+* **Eliminated Double Sub-Bass Clipping**: Removed legacy Q15 integer `BassBoost` whenever `DynamicsProcessing` is active (handling Tone Bass purely in floating-point inside the 10-band PreEQ up to `+5.0 dB` instead of stacking `+6.5 dB` PreEQ + `65%` Q15 `BassBoost`).
+* **Automatic Peak Headroom Compensation & Gentle Limiter**: Pulled `DynamicsProcessing` input gain down automatically by the peak positive EQ boost (clamped `<= 0 dBFS`) and clamped individual band gains to `-12..+12 dB`. Softened the stereo peak limiter from harsh `10:1` (`2ms` attack, `60ms` release) to transparent `4:1` (`8ms` attack, `120ms` release, `-1.0 dBFS`). Applied the same peak headroom compensation to the legacy 5-band `AndroidEqualizer` fallback (`_mappedAndroidGains`).
+* **Eliminated Redundant Effect Mutations & Spatializer Static**: Cached last-applied band gains, input gain, limiter state, PostEQ state, and Virtualizer state in `SessionEffects` so slider updates modify only changed bands via `setPreEqBandAllChannelsTo` instead of rewriting the full effect pipeline on every tick. Removed `forceVirtualizationMode(VIRTUALIZATION_MODE_AUTO)` (which could force a distorting speaker spatializer on Xiaomi devices) and capped `Virtualizer` strength gently at `45%`. Kept `PostEQ` isolator disabled outside active Automix blends.
+* **Fixed Legacy `AndroidEqualizer` Startup Race**: Added `_androidSessionResolved` in `client/lib/core/audio_dsp_service.dart` so the legacy 5-band `AndroidEqualizer` stays bypassed during startup until `attachAndroidSession` confirms whether `DynamicsProcessing` is active, preventing double-EQ static on initial track loads.
+
+---
+
 ## LifeOS v2.2.9-g (Build #112)
 
 ### Direct Mobile YouTube Streaming Fix (Chunked Loopback Proxy & visitorData)
