@@ -1,3 +1,24 @@
+## LifeOS v2.2.9-k (Build #116)
+
+### Mid-Track 403 Error Recovery & Exact-Position Resume
+* **Caught `just_audio` 0.10.x Platform Errors via `errorStream`**: Subscribed `PlaybackController` directly to `player.errorStream` (with 1500ms deduplication and full subscription cleanup on dispose) so mid-track and seek HTTP 403 errors trigger recovery instead of dropping silently to `idle` and restarting at `00:00`.
+* **Exact-Position Recovery Without Locking AutoMix Deck B**: Preserved `lastKnownPosition` per track ID, added optional `Duration? initialPosition` to `PlaybackEngine.setUrl` on IO and Web (keeping Deck B completely free for AutoMix preloading), and added pure testable helpers (`computeRecoveryTargetMs` with a 300ms rewind guard, `shouldResumeOnIdlePlay`, and `chooseMidTrackRecoveryAction`). On the first mid-track error, the client invalidates cached PO tokens, excludes the failed InnerTube client for that track, and reloads direct at the saved position; on a second failure, it falls back to server disk cache / live proxy at the same position. Idle `togglePlayPause()` now resumes from `lastKnownPosition` instead of restarting from `00:00`.
+
+### Server-Side PO Token Provider & Direct URL Resolution (No `base.js` Decipherer)
+* **Loopback `bgutil-pot` Rust Service Setup**: Added `backend/pot-provider/bgutil-pot.service` (systemd unit bound to `127.0.0.1:4416` with `MemoryHigh=200M`, `MemoryMax=256M`, and strict sandboxing), Docker Compose fallback (`brainicism/bgutil-ytdlp-pot-provider:2.0.2`), and installation documentation matching the verified `bgutil-pot-rs` v0.8.1 `POST /get_pot` schema.
+* **JWT-Gated Go Daemon Endpoints**: Added `GET /api/v1/music/po-token` (`HandleGetPoToken` in `backend/host-daemon/internal/music/po_token.go`) with in-memory LRU caching (512 entries, capped 6h TTL), singleflight deduplication, `sw.js_data` `visitorData` caching, dedicated IP rate limiting, and `503` degradation when the provider is offline. Added `GET /api/v1/music/direct-url` (`HandleGetDirectURL`) reusing `yt-dlp` and `isAllowedRedirectURL` to return only the resolved `https://*.googlevideo.com` URL without proxying audio traffic or running custom `base.js` deciphering. Left `HandleResolveStreamURL` unchanged.
+* **PO-Token-Aware InnerTube Client Wave**: Updated `DirectYouTubeStreamResolver` to race `VISIONOS` 1.02 (zero-PO fast path with `&cpn=`) alongside BotGuard-compatible `WEB_REMIX` and `MWEB` clients carrying `serviceIntegrityDimensions.poToken` plus `&pot=`/`&cpn=`, with `WEB_SAFARI` HLS `.m3u8` and `/api/v1/music/direct-url` fallback. Added `PoTokenManager` with LRU + `SharedPreferences` session caching, singleflight coalescing, `invalidate()`, exponential WebView backoff cooldown, Data Saver guards, and `preRefreshIfExpiring`.
+
+### Android Ephemeral Hidden WebView Fallback & Foreground Pre-Refresh
+* **Sandboxed Kotlin Attestation Bridge (`PoTokenWebViewBridge.kt`)**: Added `com.lifeos.app/youtube_attestation` (registered in `MainActivity.kt` with `WeakReference<Activity>` lifecycle hooks) using a minimal `loadDataWithBaseURL("https://www.youtube.com", ...)` harness with a single nonce-guarded `@JavascriptInterface` method (`PotJsBridge.report`). Enforces CSP and `shouldInterceptRequest` HTTPS host allowlists, disables navigations, file/content access, DOM storage, images, popups, and third-party cookies, omits `evalCipher` and raw token logging, handles `onRenderProcessGone`, and immediately detaches and calls `destroy()` on completion, timeout, error, or Activity teardown.
+* **Foreground vs Background Handling**: Attaches a 1x1 `INVISIBLE` WebView only while a resumed Activity is live (`8s` timeout); otherwise runs a headless `applicationContext` WebView with a shorter `4s` timeout. Wired `PoTokenManager.setForegroundActivity` and proactive `<15m` `preRefreshIfExpiring` (`onlyIfCached` guard on idle resumes) into `app_lifecycle.dart`, and routed Windows/Linux/macOS/Web through a no-op stub with zero new `pubspec.yaml` dependencies.
+
+### Tests
+* Added `backend/host-daemon/internal/music/po_token_test.go` covering cache hits/refresh/schema, singleflight deduplication, `503` provider-down behavior, `direct-url` host validation, and JWT auth enforcement.
+* Added `client/test/po_token_manager_test.dart` and `client/test/music_midtrack_recovery_test.dart`, and expanded `client/test/direct_youtube_resolver_test.dart` for `VISIONOS`/`WEB_REMIX`/`MWEB` PO token injection, `excludeClients`, `&pot=`/`&cpn=` preservation, `WEB_SAFARI` HLS, and server direct-url fallback.
+
+---
+
 ## LifeOS v2.2.9-j (Build #115)
 
 ### Direct YouTube Streaming & Instant Seeking

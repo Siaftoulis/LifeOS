@@ -21,6 +21,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.lifeos.app/ota_installer"
     private val dspBridge = AndroidDspBridge()
+    private val poTokenBridge = PoTokenWebViewBridge()
     private var pendingLaunchArgs: Map<String, Any>? = null
     private var pendingMediaAction: String? = null
 
@@ -55,11 +56,22 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         activityInstance = this
+        poTokenBridge.attachActivity(this)
         installSplashScreen()
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         hideSystemUI()
         handleLaunchIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        poTokenBridge.onActivityResumed(this)
+    }
+
+    override fun onPause() {
+        poTokenBridge.onActivityPaused(this)
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -104,6 +116,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         dspBridge.releaseAll()
+        poTokenBridge.detachActivity(this)
+        poTokenBridge.release()
         if (activityInstance == this) {
             activityInstance = null
             mediaMethodChannel = null
@@ -147,6 +161,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         dspBridge.register(flutterEngine.dartExecutor.binaryMessenger)
+        poTokenBridge.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {

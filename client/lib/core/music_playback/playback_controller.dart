@@ -10,6 +10,19 @@ import 'direct_chunked_stream_proxy.dart';
 import 'direct_youtube_stream_resolver.dart';
 import 'playback_engine.dart';
 import 'playback_models.dart';
+import 'po_token_manager.dart';
+
+/// Action selected after a mid-track playback or seek error.
+enum RecoveryAction {
+  /// Invalidate cached PO Token / direct stream and re-resolve directly.
+  refreshDirect,
+
+  /// Fall back to server disk cache / live proxy at the saved offset.
+  fallbackServer,
+
+  /// Stop retrying and leave playback paused at the last valid position.
+  stop,
+}
 
 /// Real-time dual-deck DJ mixer telemetry exposed to the Equalizer/Spatial UI.
 class MixTelemetry {
@@ -282,6 +295,7 @@ class PlaybackController extends ChangeNotifier {
   StreamSubscription<dynamic>? _playerStateSub;
   StreamSubscription<dynamic>? _positionSub;
   StreamSubscription<dynamic>? _playbackEventSub;
+  StreamSubscription<dynamic>? _errorSub;
   final Set<String> _precachedTrackIds = {};
   bool _hasPrecachedMidpoint = false;
   bool _hasPrecachedEightyPercent = false;
@@ -299,8 +313,14 @@ class PlaybackController extends ChangeNotifier {
   Duration? _pendingSeekTarget;
   DateTime? _pendingSeekAt;
   Duration _lastKnownPosition = Duration.zero;
+  String? _lastKnownPositionTrackId;
   int _seekRecoveryCountForTrack = 0;
   bool _isRecoveringSeek = false;
+  String? _activeDirectClientName;
+  final Set<String> _rejectedDirectClientsForTrack = {};
+  final Set<String> _serverPreferredTrackIds = {};
+  String? _lastErrorSignature;
+  DateTime? _lastErrorHandledAt;
 
   String _activeStreamType = 'OPUS';
   String get activeStreamType => _activeStreamType;
@@ -398,7 +418,10 @@ class PlaybackController extends ChangeNotifier {
   /// server-side disk-cache check that never invokes yt-dlp or newpipe-bridge.
   /// Returns the server stream URL if the track is already stored locally or
   /// cached on disk, or `null`.
-  Future<({String url, String streamType})?> _checkServerDiskCache(String trackId) async {
+  Future<({String url, String streamType})?> _checkServerDiskCache(
+    String trackId, {
+    Duration timeout = const Duration(milliseconds: 350),
+  }) async {
     if (kIsWeb || !ApiClient.hasInstance || trackId.isEmpty) return null;
     if (_isDaemonLibraryLocal(trackId)) {
       return (
@@ -416,7 +439,7 @@ class PlaybackController extends ChangeNotifier {
       final res = await ApiClient.instance
           .getDaemonSlow(
               '/api/v1/music/resolve?cache_only=1&id=${Uri.encodeComponent(trackId)}')
-          .timeout(const Duration(milliseconds: 350));
+          .timeout(timeout);
       if (res is Map) {
         final isLocal = res['local_library'] == true;
         final isDiskCached = res['disk_cached'] == true;
@@ -745,6 +768,49 @@ class PlaybackController extends ChangeNotifier {
     );
   }
 
+  /// Pure helper selecting the resume offset (ms) after a mid-track or seek error.
+  /// Subtracts a small rewind guard so playback resumes cleanly without skipping words.
+  @visibleForTesting
+  static int computeRecoveryTargetMs({
+    required Duration lastKnownPosition,
+    Duration? pendingSeekTarget,
+    required bool hasRecentSeek,
+    int rewindGuardMs = 300,
+  }) {
+    final rawMs = hasRecentSeek && pendingSeekTarget != null
+        ? pendingSeekTarget.inMilliseconds
+        : lastKnownPosition.inMilliseconds;
+    if (rawMs <= 0) return 0;
+    final guarded = rawMs - rewindGuardMs;
+    return guarded < 0 ? 0 : guarded;
+  }
+
+  /// Pure helper deciding whether tapping Play on an idle/failed player should
+  /// resume from [_lastKnownPosition] instead of restarting from 00:00.
+  @visibleForTesting
+  static bool shouldResumeOnIdlePlay({
+    required String currentTrackId,
+    required String? lastKnownTrackId,
+    required Duration lastKnownPosition,
+    int minResumeMs = 1500,
+  }) {
+    if (currentTrackId.isEmpty || lastKnownTrackId != currentTrackId) {
+      return false;
+    }
+    return lastKnownPosition.inMilliseconds > minResumeMs;
+  }
+
+  /// Pure helper deciding the recovery tier for attempt [attemptCount] (0-indexed).
+  @visibleForTesting
+  static RecoveryAction chooseMidTrackRecoveryAction({
+    required int attemptCount,
+    required bool hasServerAccess,
+  }) {
+    if (attemptCount <= 0) return RecoveryAction.refreshDirect;
+    if (attemptCount == 1 && hasServerAccess) return RecoveryAction.fallbackServer;
+    return RecoveryAction.stop;
+  }
+
   Future<bool> _handleMidTrackPlaybackError(Object error) async {
     if (kIsWeb || !_userWantsPlay || _isLoadingTrack || _isRecoveringSeek || _isCrossfadingTrack) {
       return false;
@@ -752,9 +818,23 @@ class PlaybackController extends ChangeNotifier {
     final item = currentItem;
     final idx = _state.currentIndex;
     if (item == null || idx < 0 || idx >= _state.queue.length) return false;
-    if (_seekRecoveryCountForTrack >= 1) return false;
 
     final now = DateTime.now();
+    // Deduplicate identical exceptions emitted simultaneously by errorStream and
+    // playbackEventStream within a short window.
+    final sig = '$_playToken:${item.id}:$error';
+    if (_lastErrorSignature == sig &&
+        _lastErrorHandledAt != null &&
+        now.difference(_lastErrorHandledAt!) < const Duration(milliseconds: 1500)) {
+      return false;
+    }
+
+    final action = chooseMidTrackRecoveryAction(
+      attemptCount: _seekRecoveryCountForTrack,
+      hasServerAccess: ApiClient.hasInstance,
+    );
+    if (action == RecoveryAction.stop) return false;
+
     final hasRecentSeek = _pendingSeekTarget != null &&
         _pendingSeekAt != null &&
         now.difference(_pendingSeekAt!) <= const Duration(seconds: 10);
@@ -762,24 +842,42 @@ class PlaybackController extends ChangeNotifier {
         DirectYouTubeStreamResolver.isYouTubeVideoId(item.id);
     if (!hasRecentSeek && !isRemoteDirect) return false;
 
-    final targetMs = hasRecentSeek
+    final rawTargetMs = hasRecentSeek
         ? _pendingSeekTarget!.inMilliseconds
         : _lastKnownPosition.inMilliseconds;
-    if (!hasRecentSeek && targetMs <= 1000) return false;
+    if (!hasRecentSeek && rawTargetMs <= 1000) return false;
+
+    final targetMs = computeRecoveryTargetMs(
+      lastKnownPosition: _lastKnownPosition,
+      pendingSeekTarget: _pendingSeekTarget,
+      hasRecentSeek: hasRecentSeek,
+    );
 
     final token = _playToken;
     final session = _queueSessionToken;
+    _lastErrorSignature = sig;
+    _lastErrorHandledAt = now;
     _isRecoveringSeek = true;
     _seekRecoveryCountForTrack++;
     debugPrint(
-        'Music mid-track/seek recovery for "${item.title}" at ${targetMs}ms (err: $error)');
+        'Music mid-track/seek recovery ($action, attempt=$_seekRecoveryCountForTrack) for "${item.title}" at ${targetMs}ms (err: $error)');
     try {
-      DirectYouTubeStreamResolver.instance.evict(item.id);
-      _directProxyUrlsByTrackId.remove(item.id);
-      if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
-        await DirectYouTubeStreamResolver.instance
-            .invalidateAndResolve(item.id, dataSaver: _dataSaver);
+      if (action == RecoveryAction.refreshDirect) {
+        PoTokenManager.instance.invalidate(
+          videoId: item.id,
+          reason: 'mid_track_error',
+        );
+        final failedClient = _activeDirectClientName;
+        if (failedClient != null && failedClient.isNotEmpty) {
+          _rejectedDirectClientsForTrack.add(failedClient);
+        }
+        DirectYouTubeStreamResolver.instance.evict(item.id);
+        _directProxyUrlsByTrackId.remove(item.id);
+      } else if (action == RecoveryAction.fallbackServer) {
+        _serverPreferredTrackIds.add(item.id);
+        _directProxyUrlsByTrackId.remove(item.id);
       }
+
       if (token != _playToken ||
           session != _queueSessionToken ||
           !_userWantsPlay ||
@@ -789,7 +887,12 @@ class PlaybackController extends ChangeNotifier {
       }
       _pendingResumeTrackId = item.id;
       _pendingResumePositionMs = targetMs;
-      await _playAt(idx, isSeekRecovery: true);
+      await _playAt(
+        idx,
+        isSeekRecovery: true,
+        forceDirectRefresh: action == RecoveryAction.refreshDirect,
+        preferServer: action == RecoveryAction.fallbackServer,
+      );
       return true;
     } catch (e) {
       debugPrint('Music seek recovery failed: $e');
@@ -804,8 +907,19 @@ class PlaybackController extends ChangeNotifier {
     _playerStateSub?.cancel();
     _positionSub?.cancel();
     _playbackEventSub?.cancel();
+    _errorSub?.cancel();
     final p = player;
     if (p == null) return;
+    // just_audio 0.10.x emits platform playback errors strictly on errorStream
+    // (playbackEventStream silently swallows them). Keep both listeners defensive.
+    _errorSub = p.errorStream.listen(
+      (error) {
+        unawaited(_handleMidTrackPlaybackError(error));
+      },
+      onError: (Object error, StackTrace st) {
+        unawaited(_handleMidTrackPlaybackError(error));
+      },
+    );
     _playbackEventSub = p.playbackEventStream.listen(
       (_) {},
       onError: (Object error, StackTrace st) {
@@ -834,6 +948,7 @@ class PlaybackController extends ChangeNotifier {
       final dur = p.duration;
       if (pos > Duration.zero) {
         _lastKnownPosition = pos;
+        _lastKnownPositionTrackId = currentItem?.id;
       }
       if (p.playing && pos.inMilliseconds > 1000) {
         persistPlaybackPosition(force: false);
@@ -1135,6 +1250,8 @@ class PlaybackController extends ChangeNotifier {
     int i, {
     bool isAutoSkip = false,
     bool isSeekRecovery = false,
+    bool forceDirectRefresh = false,
+    bool preferServer = false,
   }) async {
     if (i < 0 || i >= _state.queue.length) return;
     final token = ++_playToken;
@@ -1151,7 +1268,12 @@ class PlaybackController extends ChangeNotifier {
       _pendingSeekTarget = null;
       _pendingSeekAt = null;
       _lastKnownPosition = Duration.zero;
+      _lastKnownPositionTrackId = item.id;
       _seekRecoveryCountForTrack = 0;
+      _rejectedDirectClientsForTrack.clear();
+      _activeDirectClientName = null;
+      _lastErrorSignature = null;
+      _lastErrorHandledAt = null;
     }
     if (!isAutoSkip) {
       _playbackError = null;
@@ -1194,6 +1316,7 @@ class PlaybackController extends ChangeNotifier {
               (directProxyUrl != null && standbyUrl == directProxyUrl);
           if (usedDirect) {
             _activeStreamType = 'DIRECT';
+            _activeDirectClientName = directCached?.clientName;
             _activeBitrate = directCached?.bitrate ?? 160000;
             if (!_dataSaver) {
               _directPendingServerCacheIds.add(item.id);
@@ -1222,21 +1345,71 @@ class PlaybackController extends ChangeNotifier {
 
     final isLocalOrOffline = _isDeviceLocalItem(item);
     final isDaemonLocal = _isDaemonLibraryLocal(item.id);
+    final useServerFirst =
+        preferServer || (!forceDirectRefresh && _serverPreferredTrackIds.contains(item.id));
     if (!kIsWeb && !isLocalOrOffline && !isDaemonLocal) {
-      // Step 1: Fast disk-cache check (<= 350ms cap for uncached tracks so
-      // direct YouTube resolution starts immediately without a 1.5s stall).
-      final serverHit = await _checkServerDiskCache(item.id);
+      // Step 1: Fast disk-cache check (skipped when explicitly forcing a fresh
+      // direct PO-token retry after a mid-track 403).
+      final serverHit = forceDirectRefresh
+          ? null
+          : await _checkServerDiskCache(
+              item.id,
+              timeout: useServerFirst
+                  ? const Duration(milliseconds: 1500)
+                  : const Duration(milliseconds: 350),
+            );
       if (token != _playToken) return;
       if (serverHit != null) {
         targetUrl = serverHit.url;
         _activeStreamType = serverHit.streamType;
+        _activeDirectClientName = null;
         _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
         notifyListeners();
+      } else if (useServerFirst) {
+        // Recovery tier 2: server live proxy first when direct retries exhausted.
+        final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true)
+            .timeout(const Duration(seconds: 8), onTimeout: () => null);
+        if (token != _playToken) return;
+        if (warmed != null) {
+          targetUrl = warmed.url;
+          _activeDirectClientName = null;
+          if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
+          if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
+          notifyListeners();
+        } else if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
+          final direct = await DirectYouTubeStreamResolver.instance.resolve(
+            item.id,
+            dataSaver: _dataSaver,
+            forcePoRefresh: true,
+          );
+          if (token != _playToken) return;
+          if (direct != null) {
+            activeDirectStream = direct;
+            final prepared = await _prepareDirectStream(item, direct);
+            if (token != _playToken) return;
+            targetUrl = prepared.url;
+            targetHeaders = prepared.headers;
+            usedDirectMpd = prepared.usedDashMpd;
+            usingDirectStream = true;
+            _activeStreamType = 'DIRECT';
+            _activeDirectClientName = direct.clientName;
+            _activeBitrate = direct.bitrate;
+            notifyListeners();
+          }
+        }
       } else if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
-        // Step 2: True direct YouTube stream (DASH MPD zero-audio-proxy / HLS
-        // primary, hardened `&range=` loopback proxy fallback).
-        final direct = await DirectYouTubeStreamResolver.instance
-            .resolve(item.id, dataSaver: _dataSaver);
+        // Step 2: True direct YouTube stream (VISIONOS zero-PO fast path, then
+        // BotGuard PO-attested WEB_REMIX / MWEB, WEB_SAFARI HLS, or server
+        // yt-dlp direct-url JSON with zero audio bytes proxied).
+        final direct = forceDirectRefresh
+            ? await DirectYouTubeStreamResolver.instance.invalidateAndResolve(
+                item.id,
+                dataSaver: _dataSaver,
+                excludeClients: _rejectedDirectClientsForTrack,
+                forcePoRefresh: true,
+              )
+            : await DirectYouTubeStreamResolver.instance
+                .resolve(item.id, dataSaver: _dataSaver);
         if (token != _playToken) return;
         _applyMetadataHeal(
           i,
@@ -1253,20 +1426,37 @@ class PlaybackController extends ChangeNotifier {
           usedDirectMpd = prepared.usedDashMpd;
           usingDirectStream = true;
           _activeStreamType = 'DIRECT';
+          _activeDirectClientName = direct.clientName;
           _activeBitrate = direct.bitrate;
           if (!_dataSaver) {
             _directPendingServerCacheIds.add(item.id);
           }
           notifyListeners();
         } else {
-          // Step 3: Direct extraction unavailable — fall back to server live proxy.
-          final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
+          // Step 3: Direct extraction unavailable — fall back to server disk cache / live proxy.
+          final lateCache = forceDirectRefresh
+              ? await _checkServerDiskCache(
+                  item.id,
+                  timeout: const Duration(milliseconds: 1200),
+                )
+              : null;
           if (token != _playToken) return;
-          if (warmed != null) {
-            targetUrl = warmed.url;
-            if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
-            if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
+          if (lateCache != null) {
+            targetUrl = lateCache.url;
+            _activeStreamType = lateCache.streamType;
+            _activeDirectClientName = null;
+            _activeBitrate = lateCache.streamType == 'VAULT' ? 320000 : 160000;
             notifyListeners();
+          } else {
+            final warmed = await _warmStreamForPlayback(item, forceFetchUrl: true);
+            if (token != _playToken) return;
+            if (warmed != null) {
+              targetUrl = warmed.url;
+              _activeDirectClientName = null;
+              if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
+              if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
+              notifyListeners();
+            }
           }
         }
       } else {
@@ -1274,6 +1464,7 @@ class PlaybackController extends ChangeNotifier {
         if (token != _playToken) return;
         if (warmed != null) {
           targetUrl = warmed.url;
+          _activeDirectClientName = null;
           if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
           if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
           notifyListeners();
@@ -1286,6 +1477,11 @@ class PlaybackController extends ChangeNotifier {
         unawaited(_healPlaceholderMetadata(latestItem, i, token));
       }
     }
+
+    final resumeTarget =
+        (_pendingResumeTrackId == item.id && _pendingResumePositionMs > 500)
+            ? Duration(milliseconds: _pendingResumePositionMs)
+            : null;
 
     Object? lastError;
     // Direct MPD gets: MPD -> hardened chunked proxy -> server proxy (3 attempts).
@@ -1304,19 +1500,22 @@ class PlaybackController extends ChangeNotifier {
               autoPlay: _userWantsPlay,
               timeout: attemptTimeout,
               headers: targetHeaders,
+              initialPosition: resumeTarget,
             )
             .timeout(attemptTimeout);
         if (token != _playToken) return;
 
         lastError = null;
-        if (_pendingResumeTrackId == item.id && _pendingResumePositionMs > 500) {
-          final resumeMs = _pendingResumePositionMs;
+        if (resumeTarget != null) {
           _pendingResumeTrackId = null;
           _pendingResumePositionMs = 0;
-          try {
-            await playbackEngine.seek(Duration(milliseconds: resumeMs));
-          } catch (e) {
-            debugPrint('Music resume seek note: $e');
+          final curPos = player?.position ?? Duration.zero;
+          if ((curPos - resumeTarget).abs() > const Duration(seconds: 2)) {
+            try {
+              await playbackEngine.seek(resumeTarget);
+            } catch (e) {
+              debugPrint('Music resume seek note: $e');
+            }
           }
         } else if (_pendingResumeTrackId != null) {
           _pendingResumeTrackId = null;
@@ -1689,7 +1888,11 @@ class PlaybackController extends ChangeNotifier {
             _pendingSeekTarget = null;
             _pendingSeekAt = null;
             _lastKnownPosition = Duration.zero;
+            _lastKnownPositionTrackId = nextItem.id;
             _seekRecoveryCountForTrack = 0;
+            _rejectedDirectClientsForTrack.clear();
+            _lastErrorSignature = null;
+            _lastErrorHandledAt = null;
             _hasPrecachedMidpoint = false;
             _hasPrecachedEightyPercent = false;
             _standbyPreloadAttempted = false;
@@ -1697,11 +1900,13 @@ class PlaybackController extends ChangeNotifier {
             _consecutiveFailures = 0;
             if (usedDirect) {
               _activeStreamType = 'DIRECT';
+              _activeDirectClientName = directCached?.clientName;
               _activeBitrate = directCached?.bitrate ?? 160000;
               if (!_dataSaver) {
                 precacheTrack(nextItem.id, prefetch: true);
               }
             } else {
+              _activeDirectClientName = null;
               _updateActiveStreamMetadataForItem(nextItem);
             }
             _persistLastTrackMeta(nextItem, resetPosition: true);
@@ -1996,17 +2201,30 @@ class PlaybackController extends ChangeNotifier {
     final p = player;
     if (p == null) return;
 
-    // Cold start / idle / previously-failed player: load and play in one tap
+    // Cold start / idle / previously-failed player: load and play in one tap,
+    // resuming from the last valid position of the same track (never restarting at 00:00).
     if (p.audioSource == null ||
         p.processingState == ProcessingState.idle ||
         (!p.playing && _playbackError != null)) {
       _playbackError = null;
       _consecutiveFailures = 0;
       final idx = _state.currentIndex.clamp(0, _state.queue.length - 1);
+      final cur = _state.queue[idx];
+      if (shouldResumeOnIdlePlay(
+        currentTrackId: cur.id,
+        lastKnownTrackId: _lastKnownPositionTrackId,
+        lastKnownPosition: _lastKnownPosition,
+      )) {
+        _pendingResumeTrackId = cur.id;
+        _pendingResumePositionMs = _lastKnownPosition.inMilliseconds;
+      }
       if (_infiniteRadio && idx >= _state.queue.length - (_lookaheadWindow + 1)) {
         unawaited(_fetchAndAppendRadio());
       }
-      await _playAt(idx);
+      await _playAt(
+        idx,
+        preferServer: _serverPreferredTrackIds.contains(cur.id),
+      );
       return;
     }
 
@@ -2419,7 +2637,13 @@ class PlaybackController extends ChangeNotifier {
     _pendingSeekTarget = null;
     _pendingSeekAt = null;
     _lastKnownPosition = Duration.zero;
+    _lastKnownPositionTrackId = null;
     _seekRecoveryCountForTrack = 0;
+    _activeDirectClientName = null;
+    _rejectedDirectClientsForTrack.clear();
+    _serverPreferredTrackIds.clear();
+    _lastErrorSignature = null;
+    _lastErrorHandledAt = null;
     _userWantsPlay = false;
     _isLoadingTrack = false;
     _isCrossfadingTrack = false;
@@ -2573,8 +2797,11 @@ class PlaybackController extends ChangeNotifier {
   }
 
   @visibleForTesting
-  void setLastKnownPositionForTest(Duration pos) {
+  void setLastKnownPositionForTest(Duration pos, {String? trackId}) {
     _lastKnownPosition = pos;
+    if (trackId != null) {
+      _lastKnownPositionTrackId = trackId;
+    }
   }
 
   @visibleForTesting
@@ -2593,6 +2820,7 @@ class PlaybackController extends ChangeNotifier {
     _playerStateSub?.cancel();
     _positionSub?.cancel();
     _playbackEventSub?.cancel();
+    _errorSub?.cancel();
     playbackEngine.dispose();
     super.dispose();
   }

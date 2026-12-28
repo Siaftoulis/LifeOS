@@ -25,6 +25,8 @@ func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/music/download", HandleDownload)
 	mux.HandleFunc("/api/v1/music/resolve", HandleResolveStreamURL)
 	mux.HandleFunc("/api/v1/music/ytstream/", HandleYTStream)
+	mux.HandleFunc("GET /api/v1/music/po-token", HandleGetPoToken)
+	mux.HandleFunc("GET /api/v1/music/direct-url", HandleGetDirectURL)
 
 	// Liked Songs
 	mux.HandleFunc("GET /api/v1/music/liked", HandleGetLiked)

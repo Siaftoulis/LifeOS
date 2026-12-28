@@ -1,0 +1,19 @@
+[Unit]
+Description=LifeOS YouTube PO Token Provider (bgutil-pot Rust HTTP server)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/bgutil-pot server --host 127.0.0.1 --port 4416
+Restart=on-failure
+RestartSec=5
+MemoryHigh=200M
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

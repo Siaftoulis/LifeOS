@@ -273,23 +273,35 @@ class PlaybackEngine {
     AudioPlayer p,
     String url, {
     Map<String, String>? headers,
+    Duration? initialPosition,
   }) async {
     if (url.startsWith('content://')) {
-      await p.setAudioSource(AudioSource.uri(Uri.parse(url)));
+      await p.setAudioSource(
+        AudioSource.uri(Uri.parse(url)),
+        initialPosition: initialPosition,
+      );
     } else if (url.startsWith('http://') || url.startsWith('https://')) {
-      await p.setUrl(url, headers: headersForUrl(url, headers));
+      await p.setUrl(
+        url,
+        headers: headersForUrl(url, headers),
+        initialPosition: initialPosition,
+      );
     } else if (url.startsWith('file://')) {
       final filePath = Uri.parse(url).toFilePath();
-      await p.setFilePath(filePath);
+      await p.setFilePath(filePath, initialPosition: initialPosition);
     } else if (url.startsWith('/') && !url.startsWith('/api/')) {
-      await p.setFilePath(url);
+      await p.setFilePath(url, initialPosition: initialPosition);
     } else if (url.length > 2 && url[1] == ':') {
-      await p.setFilePath(url);
+      await p.setFilePath(url, initialPosition: initialPosition);
     } else {
       final resolved = (url.startsWith('/') && ApiClient.hasInstance)
           ? '${ApiClient.instance.daemonUrl}$url'
           : url;
-      await p.setUrl(resolved, headers: headersForUrl(resolved, headers));
+      await p.setUrl(
+        resolved,
+        headers: headersForUrl(resolved, headers),
+        initialPosition: initialPosition,
+      );
     }
   }
 
@@ -299,6 +311,7 @@ class PlaybackEngine {
     AudioPlayer p,
     String url, {
     Map<String, String>? headers,
+    Duration? initialPosition,
   }) async {
     String? capturedId;
     final prevCallback = LifeOSJustAudioMediaKit.onPlayerInitialized;
@@ -307,7 +320,12 @@ class PlaybackEngine {
       prevCallback?.call(id);
     };
     try {
-      await _loadSource(p, url, headers: headers);
+      await _loadSource(
+        p,
+        url,
+        headers: headers,
+        initialPosition: initialPosition,
+      );
     } finally {
       LifeOSJustAudioMediaKit.onPlayerInitialized = prevCallback;
       final candidate = capturedId ?? LifeOSJustAudioMediaKit.lastCreatedPlayerId;
@@ -330,11 +348,14 @@ class PlaybackEngine {
   /// Sets the active track URL on the active player.
   /// If [autoPlay] is true, instructs ExoPlayer / audio engine to start playback eagerly
   /// as soon as the first byte packets arrive, preventing buffering stalls on Xiaomi / MIUI.
+  /// Pass [initialPosition] when recovering mid-track so the stream opens at the exact
+  /// offset without playing from 00:00.
   Future<void> setUrl(
     String url, {
     bool autoPlay = false,
     Duration timeout = const Duration(seconds: 15),
     Map<String, String>? headers,
+    Duration? initialPosition,
   }) async {
     if (_playerA == null) await init();
     _cancelCrossfade(silenceStandby: true);
@@ -345,7 +366,12 @@ class PlaybackEngine {
     await _applyPlayerSettings(p);
 
     try {
-      await _loadSourceForDeck(p, url, headers: headers).timeout(timeout);
+      await _loadSourceForDeck(
+        p,
+        url,
+        headers: headers,
+        initialPosition: initialPosition,
+      ).timeout(timeout);
     } catch (e) {
       debugPrint('PlaybackEngine setUrl error: $e');
       await _recoverActiveDeckAfterFailure(p);

@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import '../../api_client.dart';
+import 'po_token_manager.dart';
 
 /// Track metadata extracted straight from InnerTube `/player` `videoDetails`
 /// at zero extra network cost.
@@ -43,6 +46,7 @@ class DirectAudioStream {
     this.hlsManifestUrl = '',
     this.audioChannels = 2,
     this.audioSampleRate = 48000,
+    this.extraHeaders = const {},
   });
 
   final String url;
@@ -66,6 +70,7 @@ class DirectAudioStream {
   final String hlsManifestUrl;
   final int audioChannels;
   final int audioSampleRate;
+  final Map<String, String> extraHeaders;
 
   bool get isExpired => DateTime.now().isAfter(expiresAt);
 
@@ -81,7 +86,10 @@ class DirectAudioStream {
       indexRangeStart! >= 0 &&
       indexRangeEnd! >= indexRangeStart!;
 
-  Map<String, String> get headers => {'User-Agent': userAgent};
+  Map<String, String> get headers => {
+        'User-Agent': userAgent,
+        ...extraHeaders,
+      };
 }
 
 class _InnerTubeClientSpec {
@@ -91,6 +99,10 @@ class _InnerTubeClientSpec {
     required this.version,
     required this.userAgent,
     this.extraClientFields = const {},
+    this.extraHeaders = const {},
+    this.requiresPoToken = false,
+    this.allowHlsOnly = false,
+    this.appendCpn = true,
   });
 
   final String name;
@@ -98,21 +110,39 @@ class _InnerTubeClientSpec {
   final String version;
   final String userAgent;
   final Map<String, dynamic> extraClientFields;
+  final Map<String, String> extraHeaders;
+  final bool requiresPoToken;
+  final bool allowHlsOnly;
+  final bool appendCpn;
 }
 
+/// Optional callback returning a direct googlevideo.com stream URL resolved by
+/// the daemon's existing yt-dlp waterfall (zero audio bytes proxied).
+typedef ServerDirectUrlFetcher = Future<DirectAudioStream?> Function(
+  String videoId, {
+  required bool refresh,
+});
+
 /// Resolves playable YouTube audio stream URLs directly on Android/Desktop
-/// via InnerTube `/player` using the device's own IP, attaching fresh
-/// `visitorData` (from `sw.js_data`) + `X-YouTube-Client-Name` headers to avoid
-/// false `LOGIN_REQUIRED` bot checks on mobile networks, and validating each
-/// candidate with a tiny native `&range=0-1023` probe so 403/bot-gated URLs
-/// fall back cleanly to the host daemon proxy.
+/// via InnerTube `/player` using the device's own IP:
+/// 1. `VISIONOS` 1.02 (zero-PO fast path, plain DASH URLs + `&cpn=`)
+/// 2. `WEB_REMIX` (BotGuard `videoId`-bound PO Token + `&pot=` + `&cpn=`)
+/// 3. `MWEB` (BotGuard `videoId`-bound PO Token + `&pot=` + `&cpn=`)
+/// 4. `WEB_SAFARI` fallback (HLS `.m3u8` manifest)
+/// 5. Optional JWT-gated `/api/v1/music/direct-url` (daemon yt-dlp direct URL
+///    for `signatureCipher`/`n`-throttled tracks, zero audio proxied).
 class DirectYouTubeStreamResolver {
   DirectYouTubeStreamResolver({
     http.Client? client,
     this.perClientTimeout = const Duration(milliseconds: 4000),
     this.probeTimeout = const Duration(milliseconds: 3000),
     this.enableVisitorData = true,
-  }) : _client = client ?? http.Client();
+    PoTokenManager? poTokenManager,
+    ServerDirectUrlFetcher? serverDirectUrlFetcher,
+    this.enableServerDirectUrlFallback = true,
+  })  : _client = client ?? http.Client(),
+        _poTokenManager = poTokenManager ?? PoTokenManager.instance,
+        _serverDirectUrlFetcher = serverDirectUrlFetcher;
 
   static final DirectYouTubeStreamResolver instance = DirectYouTubeStreamResolver();
 
@@ -120,6 +150,9 @@ class DirectYouTubeStreamResolver {
   final Duration perClientTimeout;
   final Duration probeTimeout;
   final bool enableVisitorData;
+  final PoTokenManager _poTokenManager;
+  final ServerDirectUrlFetcher? _serverDirectUrlFetcher;
+  final bool enableServerDirectUrlFallback;
 
   final Map<String, DirectAudioStream> _cache = {};
   final Map<String, DirectVideoMetadata> _metadataCache = {};
@@ -135,65 +168,104 @@ class DirectYouTubeStreamResolver {
       'https://music.youtube.com/youtubei/v1/next?prettyPrint=false';
   static const _swDataEndpoint = 'https://www.youtube.com/sw.js_data';
   static final RegExp _visitorRegex = RegExp(r'"(Cg[A-Za-z0-9%_\-]{20,})"');
+  static const _cpnAlphabet =
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  static final Random _cpnRng = Random.secure();
 
-  // Primary wave prioritizes ANDROID_VR first (unciphered, no PO token, clean
-  // mid-stream byte-range seeks with full DASH initRange/indexRange), with IOS
-  // and ANDROID raced alongside as instant fallback when ANDROID_VR is blocked.
+  // Primary wave prioritizes VISIONOS 1.02 (no PO token or JS cipher needed),
+  // raced alongside BotGuard-compatible WEB_REMIX and MWEB clients carrying a
+  // videoId-bound GVS PO Token from PoTokenManager.
+  // ANDROID_VR / IOS / ANDROID are excluded because they require DroidGuard /
+  // iOSGuard attestation and ignore Web BotGuard PO Tokens (403 after ~50s).
   static const List<_InnerTubeClientSpec> _primaryWave = [
     _InnerTubeClientSpec(
-      name: 'ANDROID_VR',
-      clientId: '28',
-      version: '1.61.48',
+      name: 'VISIONOS',
+      clientId: '101',
+      version: '1.02',
       userAgent:
-          'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-      extraClientFields: {
-        'androidSdkVersion': 32,
-        'deviceMake': 'Oculus',
-        'deviceModel': 'Quest 3',
-      },
-    ),
-    _InnerTubeClientSpec(
-      name: 'IOS',
-      clientId: '5',
-      version: '20.10.4',
-      userAgent:
-          'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
       extraClientFields: {
         'deviceMake': 'Apple',
-        'deviceModel': 'iPhone16,2',
-        'osName': 'iPhone',
-        'osVersion': '18.3.2.22D82',
+        'deviceModel': 'RealityDevice17,1',
+        'osName': 'visionOS',
+        'osVersion': '26.5.23O471',
       },
+      requiresPoToken: false,
+      appendCpn: true,
     ),
     _InnerTubeClientSpec(
-      name: 'ANDROID',
-      clientId: '3',
-      version: '20.10.38',
+      name: 'WEB_REMIX',
+      clientId: '67',
+      version: '1.20250101.01.00',
       userAgent:
-          'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
-      extraClientFields: {
-        'androidSdkVersion': 34,
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      extraHeaders: {
+        'Origin': 'https://music.youtube.com',
+        'Referer': 'https://music.youtube.com/',
       },
+      requiresPoToken: true,
+      appendCpn: true,
+    ),
+    _InnerTubeClientSpec(
+      name: 'MWEB',
+      clientId: '2',
+      version: '2.20260909.01.00',
+      userAgent:
+          'Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1',
+      extraClientFields: {
+        'deviceMake': 'Apple',
+        'deviceModel': 'iPad',
+        'osName': 'iPad',
+        'osVersion': '16_7_10',
+        'platform': 'TABLET',
+      },
+      extraHeaders: {
+        'Origin': 'https://m.youtube.com',
+        'Referer': 'https://m.youtube.com/',
+      },
+      requiresPoToken: true,
+      appendCpn: true,
     ),
   ];
 
-  // Fallback wave tries a newer IOS client version when the primary wave
-  // cannot produce a playable stream candidate.
+  // Fallback wave tries WEB_SAFARI (HLS .m3u8 manifest without JS deciphering).
   static const List<_InnerTubeClientSpec> _fallbackWave = [
     _InnerTubeClientSpec(
-      name: 'IOS',
-      clientId: '5',
-      version: '21.03.3',
+      name: 'WEB_SAFARI',
+      clientId: '1',
+      version: '2.20260907.06.00',
       userAgent:
-          'com.google.ios.youtube/21.03.3 (iPhone17,2; U; CPU iOS 18_3_2 like Mac OS X;)',
-      extraClientFields: {
-        'deviceMake': 'Apple',
-        'deviceModel': 'iPhone17,2',
-        'osName': 'iPhone',
-        'osVersion': '18.3.2.22D82',
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+      extraHeaders: {
+        'Origin': 'https://www.youtube.com',
+        'Referer': 'https://www.youtube.com/',
       },
+      requiresPoToken: false,
+      allowHlsOnly: true,
+      appendCpn: true,
     ),
   ];
+
+  /// Generates a 16-character Client Playback Nonce (`cpn`) required by
+  /// googlevideo.com to avoid mid-stream throttling/cutoff on app clients.
+  static String generateCpn() {
+    final chars = List<String>.generate(
+      16,
+      (_) => _cpnAlphabet[_cpnRng.nextInt(_cpnAlphabet.length)],
+    );
+    return chars.join();
+  }
+
+  /// Appends or replaces query parameters on [uri] without clobbering existing ones.
+  static Uri appendQueryParams(Uri uri, Map<String, String> extras) {
+    final params = Map<String, String>.from(uri.queryParameters);
+    for (final entry in extras.entries) {
+      if (entry.value.isNotEmpty) {
+        params[entry.key] = entry.value;
+      }
+    }
+    return uri.replace(queryParameters: params);
+  }
 
   static String _cacheKey(String videoId, bool dataSaver) =>
       '${dataSaver ? "low" : "hi"}:$videoId';
@@ -263,10 +335,17 @@ class DirectYouTubeStreamResolver {
   Future<DirectAudioStream?> invalidateAndResolve(
     String videoId, {
     bool dataSaver = false,
+    Set<String> excludeClients = const {},
+    bool forcePoRefresh = false,
   }) async {
     evict(videoId);
     _inFlight.remove(_cacheKey(videoId, dataSaver));
-    return resolve(videoId, dataSaver: dataSaver);
+    return resolve(
+      videoId,
+      dataSaver: dataSaver,
+      excludeClients: excludeClients,
+      forcePoRefresh: forcePoRefresh,
+    );
   }
 
   @visibleForTesting
@@ -358,17 +437,27 @@ class DirectYouTubeStreamResolver {
   Future<DirectAudioStream?> resolve(
     String videoId, {
     bool dataSaver = false,
+    Set<String> excludeClients = const {},
+    bool forcePoRefresh = false,
   }) async {
     if (kIsWeb || !isYouTubeVideoId(videoId)) return null;
     final key = _cacheKey(videoId, dataSaver);
-    final cached = getCached(videoId, dataSaver: dataSaver);
-    if (cached != null) return cached;
+    if (excludeClients.isEmpty && !forcePoRefresh) {
+      final cached = getCached(videoId, dataSaver: dataSaver);
+      if (cached != null) return cached;
+      final running = _inFlight[key];
+      if (running != null) return running;
+    }
 
-    final running = _inFlight[key];
-    if (running != null) return running;
-
-    final future = _resolveInternal(videoId, dataSaver: dataSaver);
-    _inFlight[key] = future;
+    final future = _resolveInternal(
+      videoId,
+      dataSaver: dataSaver,
+      excludeClients: excludeClients,
+      forcePoRefresh: forcePoRefresh,
+    );
+    if (excludeClients.isEmpty && !forcePoRefresh) {
+      _inFlight[key] = future;
+    }
     try {
       return await future;
     } finally {
@@ -380,10 +469,29 @@ class DirectYouTubeStreamResolver {
 
   Future<DirectAudioStream?> _resolveWave(
     String videoId,
-    List<_InnerTubeClientSpec> wave, {
+    List<_InnerTubeClientSpec> rawWave, {
     required bool dataSaver,
     String? visitorData,
+    Set<String> excludeClients = const {},
+    bool forcePoRefresh = false,
   }) {
+    final excludedUpper = excludeClients.map((e) => e.trim().toUpperCase()).toSet();
+    final wave = excludedUpper.isEmpty
+        ? rawWave
+        : rawWave.where((s) => !excludedUpper.contains(s.name.toUpperCase())).toList();
+    if (wave.isEmpty) return Future<DirectAudioStream?>.value(null);
+
+    // Fetch a videoId-bound BotGuard PO Token once per wave if any client needs it.
+    Future<PoTokenResult?>? sharedPoFuture;
+    if (wave.any((s) => s.requiresPoToken)) {
+      sharedPoFuture = _poTokenManager.getToken(
+        videoId: videoId,
+        forceRefresh: forcePoRefresh,
+        dataSaver: dataSaver,
+        isForegroundActivity: _poTokenManager.isForegroundActivity,
+      );
+    }
+
     final completer = Completer<DirectAudioStream?>();
     int remaining = wave.length;
     bool primaryDone = false;
@@ -404,18 +512,26 @@ class DirectYouTubeStreamResolver {
       final spec = wave[idx];
       () async {
         try {
+          PoTokenResult? po;
+          if (spec.requiresPoToken && sharedPoFuture != null) {
+            po = await sharedPoFuture;
+          }
+          final effectiveVisitor = (po != null && po.visitorData.isNotEmpty)
+              ? po.visitorData
+              : visitorData;
           final candidate = await _queryClient(
             videoId,
             spec,
             dataSaver: dataSaver,
-            visitorData: visitorData,
+            visitorData: effectiveVisitor,
+            poToken: po?.poToken,
           );
           if (candidate != null && !completer.isCompleted) {
             final ok = await _probeStream(candidate);
             if (ok && !completer.isCompleted) {
               if (idx == 0) {
                 debugPrint(
-                    'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, clen=${candidate.contentLength}, dash=${candidate.hasDashRanges}, low=$dataSaver)');
+                    'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, clen=${candidate.contentLength}, dash=${candidate.hasDashRanges}, pot=${po != null && po.poToken.isNotEmpty}, low=$dataSaver)');
                 completeWith(candidate);
                 return;
               }
@@ -425,7 +541,7 @@ class DirectYouTubeStreamResolver {
               }
               if (primaryDone) {
                 debugPrint(
-                    'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, clen=${candidate.contentLength}, dash=${candidate.hasDashRanges}, low=$dataSaver)');
+                    'DirectYouTubeStreamResolver: resolved $videoId via ${spec.name} (itag=${candidate.itag}, ${candidate.streamType}, clen=${candidate.contentLength}, dash=${candidate.hasDashRanges}, pot=${po != null && po.poToken.isNotEmpty}, low=$dataSaver)');
                 completeWith(bestFallback);
                 return;
               }
@@ -460,9 +576,59 @@ class DirectYouTubeStreamResolver {
     return completer.future;
   }
 
+  Future<DirectAudioStream?> _fetchServerDirectUrl(
+    String videoId, {
+    required bool refresh,
+  }) async {
+    if (!enableServerDirectUrlFallback) return null;
+    final custom = _serverDirectUrlFetcher;
+    if (custom != null) {
+      try {
+        return await custom(videoId, refresh: refresh);
+      } catch (e) {
+        debugPrint('DirectYouTubeStreamResolver server direct-url note: $e');
+        return null;
+      }
+    }
+    if (!ApiClient.hasInstance) return null;
+    try {
+      final qs = refresh ? '?id=${Uri.encodeQueryComponent(videoId)}&refresh=1' : '?id=${Uri.encodeQueryComponent(videoId)}';
+      final raw = await ApiClient.instance
+          .getDaemon('/api/v1/music/direct-url$qs')
+          .timeout(const Duration(seconds: 6));
+      if (raw is! Map) return null;
+      final url = raw['url']?.toString().trim() ?? '';
+      final parsedUri = Uri.tryParse(url);
+      final host = parsedUri?.host.toLowerCase() ?? '';
+      final isGoogleVideo = parsedUri?.scheme == 'https' &&
+          (host == 'googlevideo.com' || host.endsWith('.googlevideo.com'));
+      if (!isGoogleVideo) return null;
+      final rawExp = raw['expires_at']?.toString().trim() ?? '';
+      final exp = DateTime.tryParse(rawExp)?.toUtc() ??
+          DateTime.now().toUtc().add(const Duration(hours: 2));
+      final ua = raw['user_agent']?.toString().trim() ?? '';
+      return DirectAudioStream(
+        url: url,
+        userAgent: ua.isNotEmpty
+            ? ua
+            : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        streamType: (raw['stream_type']?.toString() ?? 'OPUS').toUpperCase(),
+        bitrate: (raw['bitrate'] as num?)?.toInt() ?? 160000,
+        itag: (raw['itag'] as num?)?.toInt() ?? 251,
+        expiresAt: exp,
+        clientName: 'SERVER_DIRECT',
+      );
+    } catch (e) {
+      debugPrint('DirectYouTubeStreamResolver server /direct-url note: $e');
+      return null;
+    }
+  }
+
   Future<DirectAudioStream?> _resolveInternal(
     String videoId, {
     required bool dataSaver,
+    Set<String> excludeClients = const {},
+    bool forcePoRefresh = false,
   }) async {
     final key = _cacheKey(videoId, dataSaver);
     final visitor = await _getVisitorData();
@@ -472,6 +638,8 @@ class DirectYouTubeStreamResolver {
         wave,
         dataSaver: dataSaver,
         visitorData: visitor,
+        excludeClients: excludeClients,
+        forcePoRefresh: forcePoRefresh,
       );
       if (winner != null) {
         if (_cache.length >= 120) {
@@ -480,6 +648,20 @@ class DirectYouTubeStreamResolver {
         _cache[key] = winner;
         return winner;
       }
+    }
+
+    // Last direct tier (no custom JS deciphering): ask the daemon's existing
+    // yt-dlp waterfall for a direct googlevideo.com URL only (zero audio proxied).
+    final serverDirect = await _fetchServerDirectUrl(
+      videoId,
+      refresh: forcePoRefresh,
+    );
+    if (serverDirect != null && await _probeStream(serverDirect)) {
+      if (_cache.length >= 120) {
+        _cache.remove(_cache.keys.first);
+      }
+      _cache[key] = serverDirect;
+      return serverDirect;
     }
     return null;
   }
@@ -759,6 +941,7 @@ class DirectYouTubeStreamResolver {
     String videoId,
     _InnerTubeClientSpec spec, {
     String? visitorData,
+    String? poToken,
   }) async {
     final clientMap = <String, dynamic>{
       'clientName': spec.name,
@@ -769,18 +952,22 @@ class DirectYouTubeStreamResolver {
       ...spec.extraClientFields,
     };
 
-    final body = jsonEncode({
+    final payloadMap = <String, dynamic>{
       'videoId': videoId,
       'contentCheckOk': true,
       'racyCheckOk': true,
       'context': {'client': clientMap},
-    });
+      if (spec.requiresPoToken && poToken != null && poToken.isNotEmpty)
+        'serviceIntegrityDimensions': {'poToken': poToken},
+    };
+    final body = jsonEncode(payloadMap);
 
     final headers = <String, String>{
       'Content-Type': 'application/json',
       'User-Agent': spec.userAgent,
       'X-YouTube-Client-Name': spec.clientId,
       'X-YouTube-Client-Version': spec.version,
+      ...spec.extraHeaders,
       if (visitorData != null && visitorData.isNotEmpty)
         'X-Goog-Visitor-Id': visitorData,
     };
@@ -807,8 +994,14 @@ class DirectYouTubeStreamResolver {
     _InnerTubeClientSpec spec, {
     required bool dataSaver,
     String? visitorData,
+    String? poToken,
   }) async {
-    final decoded = await _fetchPlayerPayload(videoId, spec, visitorData: visitorData);
+    final decoded = await _fetchPlayerPayload(
+      videoId,
+      spec,
+      visitorData: visitorData,
+      poToken: poToken,
+    );
     if (decoded == null) return null;
     // Always retain videoDetails metadata so placeholder tracks self-heal even
     // if googlevideo.com stream probing fails and falls back to the server.
@@ -818,12 +1011,17 @@ class DirectYouTubeStreamResolver {
       debugPrint(
           'DirectYouTubeStreamResolver ${spec.name} $videoId status=${ps['status']} reason=${ps['reason']}');
     }
-    return parsePlayerAudioFormat(
+    final parsed = parsePlayerAudioFormat(
       decoded,
       spec.name,
       spec.userAgent,
       dataSaver: dataSaver,
+      poToken: spec.requiresPoToken ? poToken : null,
+      cpn: spec.appendCpn ? generateCpn() : null,
+      extraHeaders: spec.extraHeaders,
+      allowHlsOnly: spec.allowHlsOnly,
     );
+    return parsed;
   }
 
   /// Extracts clean title, artist, duration, and highest-res thumbnail from an
@@ -875,16 +1073,36 @@ class DirectYouTubeStreamResolver {
     return int.tryParse(raw?.toString().trim() ?? '');
   }
 
+  static String _decorateStreamUrl(String rawUrl, {String? poToken, String? cpn}) {
+    final parsed = Uri.tryParse(rawUrl);
+    if (parsed == null) return rawUrl;
+    final extras = <String, String>{};
+    if (poToken != null && poToken.isNotEmpty && !parsed.queryParameters.containsKey('pot')) {
+      extras['pot'] = poToken;
+    }
+    if (cpn != null && cpn.isNotEmpty && !parsed.queryParameters.containsKey('cpn')) {
+      extras['cpn'] = cpn;
+    }
+    if (extras.isEmpty) return rawUrl;
+    return appendQueryParams(parsed, extras).toString();
+  }
+
   /// Picks the best direct (non-ciphered) audio format from an InnerTube `/player` payload.
   ///
   /// When [dataSaver] is true, prefers efficient ~50–70 kbps streams (`itag 250`,
   /// `249`, `139`) to cut mobile data usage by ~55% compared to `itag 251`.
+  /// When [poToken] or [cpn] are provided, appends them as `&pot=` / `&cpn=` query
+  /// parameters so both DASH `<BaseURL>` and loopback chunked requests preserve them.
   @visibleForTesting
   static DirectAudioStream? parsePlayerAudioFormat(
     Map<String, dynamic> payload,
     String clientName,
     String userAgent, {
     bool dataSaver = false,
+    String? poToken,
+    String? cpn,
+    Map<String, String> extraHeaders = const {},
+    bool allowHlsOnly = false,
   }) {
     final playability = payload['playabilityStatus'];
     if (playability is Map && playability['status'] != 'OK') {
@@ -894,63 +1112,85 @@ class DirectYouTubeStreamResolver {
     if (streamingData is! Map) return null;
     final hlsManifestUrl = streamingData['hlsManifestUrl']?.toString().trim() ?? '';
     final adaptive = streamingData['adaptiveFormats'];
-    if (adaptive is! List) return null;
-
     final meta = parseVideoDetails(payload);
 
     Map<String, dynamic>? best;
     int bestScore = -1;
 
-    for (final raw in adaptive) {
-      if (raw is! Map) continue;
-      final fmt = Map<String, dynamic>.from(raw);
-      final url = fmt['url']?.toString() ?? '';
-      if (url.isEmpty) continue;
-      final mime = fmt['mimeType']?.toString().toLowerCase() ?? '';
-      if (!mime.startsWith('audio/')) continue;
+    if (adaptive is List) {
+      for (final raw in adaptive) {
+        if (raw is! Map) continue;
+        final fmt = Map<String, dynamic>.from(raw);
+        final url = fmt['url']?.toString() ?? '';
+        if (url.isEmpty) continue;
+        final mime = fmt['mimeType']?.toString().toLowerCase() ?? '';
+        if (!mime.startsWith('audio/')) continue;
 
-      final itag = (fmt['itag'] as num?)?.toInt() ?? 0;
-      final bitrate = (fmt['bitrate'] as num?)?.toInt() ?? 0;
-      int score;
-      if (dataSaver) {
-        if (itag == 250) {
-          score = 600000;
-        } else if (itag == 249) {
-          score = 550000;
-        } else if (itag == 139) {
-          score = 500000;
-        } else if (mime.contains('opus') && bitrate > 0 && bitrate <= 90000) {
-          score = 450000 - bitrate;
-        } else if (itag == 251) {
-          score = 300000;
-        } else if (itag == 140 || mime.contains('mp4a')) {
-          score = 200000;
+        final itag = (fmt['itag'] as num?)?.toInt() ?? 0;
+        final bitrate = (fmt['bitrate'] as num?)?.toInt() ?? 0;
+        int score;
+        if (dataSaver) {
+          if (itag == 250) {
+            score = 600000;
+          } else if (itag == 249) {
+            score = 550000;
+          } else if (itag == 139) {
+            score = 500000;
+          } else if (mime.contains('opus') && bitrate > 0 && bitrate <= 90000) {
+            score = 450000 - bitrate;
+          } else if (itag == 251) {
+            score = 300000;
+          } else if (itag == 140 || mime.contains('mp4a')) {
+            score = 200000;
+          } else {
+            score = 100000 - bitrate.clamp(0, 99999);
+          }
         } else {
-          score = 100000 - bitrate.clamp(0, 99999);
+          int codecBonus = 0;
+          if (itag == 251 || (mime.contains('opus') && bitrate >= 100000)) {
+            codecBonus = 500000;
+          } else if (itag == 140 || mime.contains('mp4a')) {
+            codecBonus = 400000;
+          } else if (mime.contains('opus')) {
+            codecBonus = 300000;
+          }
+          score = codecBonus + bitrate;
         }
-      } else {
-        int codecBonus = 0;
-        if (itag == 251 || (mime.contains('opus') && bitrate >= 100000)) {
-          codecBonus = 500000;
-        } else if (itag == 140 || mime.contains('mp4a')) {
-          codecBonus = 400000;
-        } else if (mime.contains('opus')) {
-          codecBonus = 300000;
+        if (score > bestScore) {
+          bestScore = score;
+          best = fmt;
         }
-        score = codecBonus + bitrate;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        best = fmt;
       }
     }
 
-    if (best == null) return null;
-    final url = best['url'].toString();
+    if (best == null) {
+      if (allowHlsOnly && hlsManifestUrl.isNotEmpty) {
+        return DirectAudioStream(
+          url: hlsManifestUrl,
+          userAgent: userAgent,
+          streamType: 'HLS',
+          bitrate: 160000,
+          itag: 0,
+          expiresAt: DateTime.now().add(const Duration(hours: 2)),
+          clientName: clientName,
+          mimeType: 'application/x-mpegurl',
+          title: meta?.title ?? '',
+          artist: meta?.artist ?? '',
+          durationSec: meta?.durationSec ?? 0,
+          thumbnailUrl: meta?.thumbnailUrl ?? '',
+          hlsManifestUrl: hlsManifestUrl,
+          extraHeaders: extraHeaders,
+        );
+      }
+      return null;
+    }
+
+    final rawUrl = best['url'].toString();
+    final url = _decorateStreamUrl(rawUrl, poToken: poToken, cpn: cpn);
     final itag = (best['itag'] as num?)?.toInt() ?? 0;
     final bitrate = (best['bitrate'] as num?)?.toInt() ?? 160000;
     final mime = best['mimeType']?.toString().toLowerCase() ?? '';
-    final parsedUri = Uri.tryParse(url);
+    final parsedUri = Uri.tryParse(rawUrl);
     var contentLength = int.tryParse(best['contentLength']?.toString() ?? '') ?? 0;
     if (contentLength <= 0) {
       contentLength = int.tryParse(parsedUri?.queryParameters['clen'] ?? '') ?? 0;
@@ -1011,21 +1251,27 @@ class DirectYouTubeStreamResolver {
       hlsManifestUrl: hlsManifestUrl,
       audioChannels: audioChannels > 0 ? audioChannels : 2,
       audioSampleRate: audioSampleRate > 0 ? audioSampleRate : 48000,
+      extraHeaders: extraHeaders,
     );
   }
 
   Future<bool> _probeStream(DirectAudioStream candidate) async {
     try {
-      final probeUri = appendRangeQueryParam(Uri.parse(candidate.url), 0, 1023);
+      final isHls = candidate.streamType == 'HLS' ||
+          candidate.url.toLowerCase().contains('.m3u8');
+      final probeUri = isHls
+          ? Uri.parse(candidate.url)
+          : appendRangeQueryParam(Uri.parse(candidate.url), 0, 1023);
       final req = http.Request('GET', probeUri);
-      req.headers['User-Agent'] = candidate.userAgent;
+      req.headers.addAll(candidate.headers);
       final streamed = await _client.send(req).timeout(probeTimeout);
       final statusOk = streamed.statusCode == 200 || streamed.statusCode == 206;
       final ct = (streamed.headers['content-type'] ?? '').toLowerCase();
       final contentOk = ct.isEmpty ||
           ct.startsWith('audio/') ||
           ct.startsWith('video/') ||
-          ct.startsWith('application/octet-stream');
+          ct.startsWith('application/octet-stream') ||
+          (isHls && (ct.contains('mpegurl') || ct.contains('text/plain')));
       final ok = statusOk && contentOk;
       if (!ok) {
         debugPrint(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,7 +7,9 @@ import 'theme/app_skin_manager.dart';
 import 'auth_service.dart';
 import 'core/p2p_transfer_service.dart';
 import 'core/music_playback/android_media_bridge.dart';
+import 'core/music_playback/direct_youtube_stream_resolver.dart';
 import 'core/music_playback/playback_controller.dart';
+import 'core/music_playback/po_token_manager.dart';
 import 'presentation/widgets/media_hub/media_hub_dashboard.dart';
 import 'presentation/widgets/media_hub/music_library/music_dashboard_widget.dart';
 import 'global_keys.dart';
@@ -34,6 +37,7 @@ class _LifeOSMainAppState extends State<LifeOSMainApp> with WidgetsBindingObserv
     WidgetsBinding.instance.addObserver(this);
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      PoTokenManager.instance.setForegroundActivity(true);
     }
     _isUnlocked = AuthService.instance.isAuthenticated;
     AuthService.instance.currentUser.addListener(_handleAuthChange);
@@ -47,11 +51,28 @@ class _LifeOSMainAppState extends State<LifeOSMainApp> with WidgetsBindingObserv
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (state == AppLifecycleState.resumed && isAndroid) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      PoTokenManager.instance.setForegroundActivity(true);
+      final trackId = PlaybackController.instance.currentItem?.id;
+      final isYtTrack = trackId != null && DirectYouTubeStreamResolver.isYouTubeVideoId(trackId);
+      unawaited(
+        PoTokenManager.instance.preRefreshIfExpiring(
+          videoId: isYtTrack ? trackId : null,
+          isForegroundActivity: true,
+          dataSaver: PlaybackController.instance.dataSaver,
+          onlyIfCached: !(isYtTrack && PlaybackController.instance.isPlaying),
+        ),
+      );
     } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      if (isAndroid) {
+        PoTokenManager.instance.setForegroundActivity(false);
+      }
+      PlaybackController.instance.persistPlaybackPosition();
+    } else if (state == AppLifecycleState.inactive) {
       PlaybackController.instance.persistPlaybackPosition();
     }
   }

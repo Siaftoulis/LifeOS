@@ -54,6 +54,7 @@ class PlaybackEngine {
     bool autoPlay = false,
     Duration timeout = const Duration(seconds: 15),
     Map<String, String>? headers,
+    Duration? initialPosition,
   }) async {
     if (_player == null) await init();
     final p = _player;
@@ -68,7 +69,7 @@ class PlaybackEngine {
     try {
       await p.setVolume(_masterVolume);
       await p.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off);
-      await p.setUrl(url).timeout(timeout);
+      await p.setUrl(url, initialPosition: initialPosition).timeout(timeout);
       if (autoPlay) {
         unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine (web) play error: $e')));
       }

@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:lifeos_client/core/music_playback/direct_chunked_stream_proxy.dart';
 import 'package:lifeos_client/core/music_playback/direct_youtube_stream_resolver.dart';
+import 'package:lifeos_client/core/music_playback/po_token_manager.dart';
 
 void main() {
   group('DirectYouTubeStreamResolver', () {
@@ -96,14 +97,34 @@ void main() {
       expect(unplayable, isNull);
     });
 
-    test('prioritizes ANDROID_VR, probes via &range=0-1023, falls back cleanly, and supports invalidateAndResolve', () async {
+    test('prioritizes VISIONOS zero-PO fast path, attaches BotGuard PO Token on WEB_REMIX/MWEB, and supports excludeClients + invalidateAndResolve', () async {
       var visitorCalls = 0;
-      var vrBlocked = true;
+      var visionBlocked = true;
+      var remixBlocked = false;
       var resolveRound = 0;
       final fakeVisitor = 'Cgs4OUVrS29GQXczayi3jsPZBkgBYp1234567890';
+      final fakePoToken = 'MnBotGuardVideoBoundToken999';
       final seenClientIds = <String, String>{};
+      final seenServiceIntegrity = <String, Object?>{};
+      final seenOrigins = <String, String?>{};
       final probeRangeParams = <String?>[];
       final probeRangeHeaders = <String?>[];
+      final probePotParams = <String?>[];
+      final probeCpnParams = <String?>[];
+      final poForceRefreshCalls = <bool>[];
+
+      final poMgr = PoTokenManager(
+        enablePersistence: false,
+        serverFetcher: ({String? videoId, required bool forceRefresh}) async {
+          poForceRefreshCalls.add(forceRefresh);
+          return PoTokenResult(
+            poToken: fakePoToken,
+            visitorData: fakeVisitor,
+            expiresAt: DateTime.now().add(const Duration(hours: 2)),
+            contentBinding: videoId ?? '',
+          );
+        },
+      );
 
       final client = MockClient((req) async {
         if (req.url.path == '/sw.js_data') {
@@ -117,12 +138,16 @@ void main() {
           expect(clientObj['visitorData'], fakeVisitor);
           final cname = clientObj['clientName'] as String;
           seenClientIds[cname] = req.headers['X-YouTube-Client-Name'] ?? '';
+          seenServiceIntegrity[cname] = body['serviceIntegrityDimensions'];
+          seenOrigins[cname] = req.headers['Origin'];
           final streamUrl = switch (cname) {
-            'ANDROID_VR' => vrBlocked
-                ? 'https://rr1.googlevideo.com/forbidden?id=vr&r=$resolveRound'
-                : 'https://rr0.googlevideo.com/ok?id=vr&r=$resolveRound',
-            'IOS' => 'https://rr1.googlevideo.com/forbidden?id=ios&r=$resolveRound',
-            _ => 'https://rr2.googlevideo.com/ok?id=android&r=$resolveRound',
+            'VISIONOS' => visionBlocked
+                ? 'https://rr1.googlevideo.com/forbidden?id=vis&r=$resolveRound'
+                : 'https://rr0.googlevideo.com/ok?id=vis&r=$resolveRound',
+            'WEB_REMIX' => remixBlocked
+                ? 'https://rr1.googlevideo.com/forbidden?id=remix&r=$resolveRound'
+                : 'https://rr2.googlevideo.com/ok?id=remix&r=$resolveRound',
+            _ => 'https://rr3.googlevideo.com/ok?id=mweb&r=$resolveRound',
           };
           return http.Response(
             jsonEncode({
@@ -159,6 +184,8 @@ void main() {
         }
         probeRangeParams.add(req.url.queryParameters['range']);
         probeRangeHeaders.add(req.headers['Range']);
+        probePotParams.add(req.url.queryParameters['pot']);
+        probeCpnParams.add(req.url.queryParameters['cpn']);
         if (req.url.path == '/forbidden') {
           return http.Response('forbidden', 403);
         }
@@ -169,11 +196,21 @@ void main() {
         );
       });
 
-      final resolver = DirectYouTubeStreamResolver(client: client);
+      final resolver = DirectYouTubeStreamResolver(
+        client: client,
+        poTokenManager: poMgr,
+        enableServerDirectUrlFallback: false,
+      );
+
+      // VISIONOS blocked -> falls back to WEB_REMIX with BotGuard PO Token.
       final first = await resolver.resolve('tNIw47J-7MI');
       expect(first, isNotNull);
-      expect(first!.clientName, 'ANDROID');
-      expect(first.url, contains('id=android'));
+      expect(first!.clientName, 'WEB_REMIX');
+      expect(first.url, contains('id=remix'));
+      expect(first.url, contains('pot=$fakePoToken'));
+      expect(Uri.parse(first.url).queryParameters['cpn'], hasLength(16));
+      expect(first.headers['Origin'], 'https://music.youtube.com');
+      expect(first.headers['Referer'], 'https://music.youtube.com/');
       expect(first.contentLength, 3637732);
       expect(first.hasDashRanges, isTrue);
       expect(first.title, 'Τόσα γράμματα');
@@ -181,11 +218,34 @@ void main() {
       expect(first.durationSec, 217);
       expect(first.thumbnailUrl, 'https://img.example.invalid/large.jpg');
       expect(visitorCalls, 1);
-      expect(seenClientIds['ANDROID_VR'], '28');
-      expect(seenClientIds['IOS'], '5');
-      expect(seenClientIds['ANDROID'], '3');
+      expect(seenClientIds['VISIONOS'], '101');
+      expect(seenClientIds['WEB_REMIX'], '67');
+      expect(seenClientIds['MWEB'], '2');
+      // VISIONOS never receives BotGuard PO Token.
+      expect(seenServiceIntegrity['VISIONOS'], isNull);
+      // WEB_REMIX and MWEB receive serviceIntegrityDimensions.poToken.
+      expect(seenServiceIntegrity['WEB_REMIX'], {'poToken': fakePoToken});
+      expect(seenServiceIntegrity['MWEB'], {'poToken': fakePoToken});
+      expect(seenOrigins['WEB_REMIX'], 'https://music.youtube.com');
+      expect(seenOrigins['MWEB'], 'https://m.youtube.com');
       expect(probeRangeParams, everyElement('0-1023'));
       expect(probeRangeHeaders, everyElement(isNull));
+      expect(probePotParams, contains(fakePoToken));
+      expect(probeCpnParams.every((c) => c != null && c.length == 16), isTrue);
+
+      // Verify appendRangeQueryParam and DASH MPD XML preserve &pot= and &cpn=.
+      final rangedUri = DirectYouTubeStreamResolver.appendRangeQueryParam(
+        Uri.parse(first.url),
+        1024,
+        2047,
+      );
+      expect(rangedUri.queryParameters['pot'], fakePoToken);
+      expect(rangedUri.queryParameters['cpn'], hasLength(16));
+      expect(rangedUri.queryParameters['range'], '1024-2047');
+
+      final mpdXml = DirectChunkedStreamProxy.buildDashMpdXml(first);
+      expect(mpdXml, contains('pot=$fakePoToken'));
+      expect(mpdXml, contains('cpn='));
 
       final meta = resolver.getCachedMetadata('tNIw47J-7MI');
       expect(meta?.title, 'Τόσα γράμματα');
@@ -195,13 +255,115 @@ void main() {
       final second = await resolver.resolve('tNIw47J-7MI');
       expect(second?.url, first.url);
 
-      // invalidateAndResolve evicts cache and prefers ANDROID_VR when available.
-      vrBlocked = false;
+      // invalidateAndResolve with excludeClients skips VISIONOS & WEB_REMIX and picks MWEB with forced PO refresh.
+      visionBlocked = false;
+      remixBlocked = true;
       resolveRound = 1;
-      final refreshed = await resolver.invalidateAndResolve('tNIw47J-7MI');
-      expect(refreshed, isNotNull);
-      expect(refreshed!.clientName, 'ANDROID_VR');
-      expect(refreshed.url, contains('id=vr&r=1'));
+      final refreshedMweb = await resolver.invalidateAndResolve(
+        'tNIw47J-7MI',
+        excludeClients: const {'VISIONOS', 'WEB_REMIX'},
+        forcePoRefresh: true,
+      );
+      expect(refreshedMweb, isNotNull);
+      expect(refreshedMweb!.clientName, 'MWEB');
+      expect(refreshedMweb.url, contains('id=mweb&r=1'));
+      expect(refreshedMweb.url, contains('pot=$fakePoToken'));
+      expect(poForceRefreshCalls, contains(true));
+
+      // Without exclusions, invalidateAndResolve picks VISIONOS fast path.
+      resolveRound = 2;
+      final refreshedVis = await resolver.invalidateAndResolve('tNIw47J-7MI');
+      expect(refreshedVis, isNotNull);
+      expect(refreshedVis!.clientName, 'VISIONOS');
+      expect(refreshedVis.url, contains('id=vis&r=2'));
+      expect(Uri.parse(refreshedVis.url).queryParameters['pot'], isNull);
+    });
+
+    test('falls back to WEB_SAFARI HLS and then serverDirectUrlFetcher for cipher-only tracks', () async {
+      final fakeVisitor = 'Cgs4OUVrS29GQXczayi3jsPZBkgBYp1234567890';
+      var safariReturnsHls = true;
+      var serverDirectCalls = 0;
+
+      final poMgr = PoTokenManager(
+        enablePersistence: false,
+        serverFetcher: ({String? videoId, required bool forceRefresh}) async => null,
+      );
+
+      final client = MockClient((req) async {
+        if (req.url.path == '/sw.js_data') {
+          return http.Response(')]}\'["$fakeVisitor"]', 200);
+        }
+        if (req.method == 'POST') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final cname = body['context']['client']['clientName'] as String;
+          if (cname == 'WEB_SAFARI' && safariReturnsHls) {
+            return http.Response(
+              jsonEncode({
+                'playabilityStatus': {'status': 'OK'},
+                'streamingData': {
+                  'hlsManifestUrl': 'https://manifest.googlevideo.com/api/manifest/hls_variant/song.m3u8',
+                  'adaptiveFormats': [],
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          // Return cipher-only formats so primary clients are skipped cleanly.
+          return http.Response(
+            jsonEncode({
+              'playabilityStatus': {'status': 'OK'},
+              'streamingData': {
+                'adaptiveFormats': [
+                  {
+                    'itag': 251,
+                    'mimeType': 'audio/webm; codecs="opus"',
+                    'signatureCipher': 's=abc&url=https://example.invalid/cipher',
+                  },
+                ],
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response.bytes(
+          List<int>.filled(32, 1),
+          200,
+          headers: {'content-type': 'application/vnd.apple.mpegurl'},
+        );
+      });
+
+      final resolver = DirectYouTubeStreamResolver(
+        client: client,
+        poTokenManager: poMgr,
+        serverDirectUrlFetcher: (videoId, {required bool refresh}) async {
+          serverDirectCalls++;
+          return DirectAudioStream(
+            url: 'https://rr4.googlevideo.com/videoplayback?itag=251&src=ytdlp',
+            userAgent: 'TestUA/1.0',
+            streamType: 'OPUS',
+            bitrate: 140000,
+            itag: 251,
+            expiresAt: DateTime.now().add(const Duration(hours: 2)),
+            clientName: 'SERVER_DIRECT',
+          );
+        },
+      );
+
+      final hlsResult = await resolver.resolve('hlsTrack123');
+      expect(hlsResult, isNotNull);
+      expect(hlsResult!.clientName, 'WEB_SAFARI');
+      expect(hlsResult.streamType, 'HLS');
+      expect(hlsResult.hlsManifestUrl, contains('.m3u8'));
+      expect(serverDirectCalls, 0);
+
+      safariReturnsHls = false;
+      final serverResult = await resolver.resolve('cipherOnly1');
+      expect(serverResult, isNotNull);
+      expect(serverResult!.clientName, 'SERVER_DIRECT');
+      expect(serverResult.url, contains('src=ytdlp'));
+      expect(serverDirectCalls, 1);
     });
 
     test('fetchRadioNext unwraps both direct and wrapper renderers and falls back RDAMVM -> RD', () async {
