@@ -1,3 +1,16 @@
+## LifeOS v2.2.9-m (Build #118)
+
+### Equalizer Distortion & Static Fix (Android & Desktop)
+* **Eliminated `10ms` FFT Distortion on `DynamicsProcessing`**: Updated `AndroidDspBridge.kt` to try `VARIANT_FAVOR_TIME_RESOLUTION` (with and without `PostEQ`) first, then fall back to `VARIANT_FAVOR_FREQUENCY_RESOLUTION` only with explicit `32.0f ms` or `21.3f ms` preferred frame durations (`DpAttempt`). Removed the default `10ms` (512-sample FFT) fallback that caused continuous crackling/static on Xiaomi/MIUI/HyperOS HALs; devices rejecting larger FFT frames now drop cleanly to Legacy 5-Band.
+* **Brickwall Limiter, Safe Stage Ordering & Variant Telemetry**: Strengthened the `DynamicsProcessing.Limiter` from `4ms / 6:1 / -0.5 dBFS` to `1.0ms / 10:1 / -1.5 dBFS` (`60ms` release, `0.0 dB` post-gain), clamped PreEQ bands to `[-12, +12] dB` and Bass/Treble shelves to `+8.0 dB`, and configured `inputGain`, `PreEQ`, `Limiter`, and `PostEQ` before calling `dp.setEnabled(true)` to eliminate enable-transition pops. Surfaced the active variant in `engineName` (e.g. `DynamicsProcessing 10-Band (Time)`, `(Freq 32ms)`, `(Freq 21ms)`, or `Android FX Legacy (5-Band)`).
+* **Removed Double Bass Boost & Capped Virtualizer**: Removed legacy Q15 `BassBoost` across all Android paths (since `DynamicsProcessing` PreEQ and legacy `AndroidEqualizer` already apply Bass/Treble shelves), lowered `MAX_VIRTUALIZER_STRENGTH` from `650f` to `400f` to prevent phase static on speakers/Bluetooth, and cleared cached DSP state cleanly on dead-effect errors.
+* **Fixed `Auto-Preamp Compensation` & Desktop `mpv` Headroom**: Updated `AudioDspService.effectivePreamp` to include Bass/Treble tone shelves when both `autoPreamp` and `toneEnabled` are ON (preserving zero silent volume ducking when `autoPreamp` is OFF). Reduced Desktop `mpv` `bass`/`treble` max gain from `+18 dB` to `+9 dB`, tamed `stereotools` (`slev` up to `2.1`, `delay` up to `3.0ms`), and switched FFmpeg's limiter to `alimiter=limit=0.84:attack=2:release=60:level=disabled` so auto-leveling no longer boosts output back to `0 dBFS`. Matched legacy 5-band tone shelf gain (`+8.0 dB`) and `[-12, +12] dB` clamp in `_mappedAndroidGains()`.
+
+### Tests
+* Updated `client/test/poweramp_dsp_and_metadata_test.dart` to assert safe `bass`/`treble`/`stereotools`/`alimiter` (`level=disabled`) filters, `Auto-Preamp` tone-shelf compensation when ON, and zero silent ducking when OFF.
+
+---
+
 ## LifeOS v2.2.9-l (Build #117)
 
 ### Android DSP Stability & Automix Controls

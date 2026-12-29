@@ -150,7 +150,23 @@ class AudioDspService {
   double get preamp => _preamp;
   double get effectivePreamp {
     if (!_autoPreamp) return _preamp.clamp(-12.0, 12.0);
-    final maxPos = _bands.fold<double>(0.0, (m, g) => g > m ? g : m);
+    final bassDb = _enabled && _toneEnabled ? _bassBoost * 8.0 : 0.0;
+    final trebleDb = _enabled && _toneEnabled ? _trebleBoost * 8.0 : 0.0;
+    var maxPos = 0.0;
+    for (int i = 0; i < _bands.length; i++) {
+      final toneOffset = switch (i) {
+        0 => bassDb,
+        1 => bassDb,
+        2 => bassDb * 0.62,
+        3 => bassDb * 0.20,
+        7 => trebleDb * 0.25,
+        8 => trebleDb * 0.72,
+        9 => trebleDb,
+        _ => 0.0,
+      };
+      final combined = _bands[i] + toneOffset;
+      if (combined > maxPos) maxPos = combined;
+    }
     return (_preamp - maxPos).clamp(-12.0, 12.0);
   }
   double get autoPreampOffset => effectivePreamp - _preamp.clamp(-12.0, 12.0);
@@ -702,20 +718,20 @@ class AudioDspService {
 
     // 2. Bass Boost (centered at 80Hz with 0.7 Q width for punchy low-end)
     if (_toneEnabled && _bassBoost > 0.01) {
-      final bassGainDb = _bassBoost * 18.0; // up to +18 dB
+      final bassGainDb = _bassBoost * 9.0; // up to +9 dB
       filters.add('bass=g=${bassGainDb.toStringAsFixed(1)}:f=80:w=0.7');
     }
 
     // 3. Treble Sparkle (centered at 10000Hz for presence and air)
     if (_toneEnabled && _trebleBoost > 0.01) {
-      final trebleGainDb = _trebleBoost * 18.0; // up to +18 dB
+      final trebleGainDb = _trebleBoost * 9.0; // up to +9 dB
       filters.add('treble=g=${trebleGainDb.toStringAsFixed(1)}:f=10000:w=0.7');
     }
 
     // 4. 3D Spatial Audio / Stereo Soundstage expansion + subtle psychoacoustic delay
     if (_spatial3d > 0.01) {
-      final slev = 1.0 + (_spatial3d * 1.9);
-      final delayMs = (_spatial3d * 5.5).clamp(0.0, 6.0);
+      final slev = 1.0 + (_spatial3d * 1.1);
+      final delayMs = (_spatial3d * 3.0).clamp(0.0, 3.5);
       filters.add('stereotools=mlev=1.0:slev=${slev.toStringAsFixed(2)}:delay=${delayMs.toStringAsFixed(1)}');
     }
 
@@ -751,9 +767,10 @@ class AudioDspService {
       }
     }
 
-    // 7. Dynamic Audiophile Limiter / Headroom Guard (eliminates clipping & crackle)
+    // 7. True-peak Brickwall Limiter (-1.5 dBFS ceiling; level=disabled stops
+    // FFmpeg alimiter from auto-normalizing quiet passages back up to 0 dBFS).
     if (_limiterEnabled) {
-      filters.add('alimiter=limit=0.98:attack=5:release=50');
+      filters.add('alimiter=limit=0.84:attack=2:release=60:level=disabled');
     }
 
     if (filters.isEmpty) return '';
@@ -763,8 +780,8 @@ class AudioDspService {
   /// Maps our 10 bands + tone controls onto the legacy Android 5-band hardware EQ
   /// (60/230/910/3600/14000 Hz) used only when API 28+ DynamicsProcessing is unavailable.
   List<double> _mappedAndroidGains() {
-    final bassGain = _toneEnabled ? _bassBoost * 12.0 : 0.0;
-    final trebleGain = _toneEnabled ? _trebleBoost * 12.0 : 0.0;
+    final bassGain = _toneEnabled ? _bassBoost * 8.0 : 0.0;
+    final trebleGain = _toneEnabled ? _trebleBoost * 8.0 : 0.0;
     final pre = effectivePreamp;
 
     final pairs = <(double, double)>[
@@ -775,7 +792,7 @@ class AudioDspService {
       (_bands[8] + trebleGain * 0.8, _bands[9] + trebleGain), // → 14 kHz (Air/Highs)
     ];
     return pairs
-        .map((p) => ((p.$1 + p.$2) / 2.0 + pre).clamp(-15.0, 15.0))
+        .map((p) => ((p.$1 + p.$2) / 2.0 + pre).clamp(-12.0, 12.0))
         .toList();
   }
 

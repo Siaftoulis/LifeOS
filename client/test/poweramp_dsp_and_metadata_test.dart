@@ -37,7 +37,7 @@ void main() {
       expect(dsp.preamp, 0.0);
     });
 
-    test('Bass boost operates from 0.0 to 1.0 producing up to +18dB punchy low-end', () {
+    test('Bass boost operates from 0.0 to 1.0 producing up to +9dB punchy low-end', () {
       dsp.updateSettings(bassBoost: 0.65);
       expect(dsp.bassBoost, 0.65);
 
@@ -48,7 +48,7 @@ void main() {
       expect(dsp.bassBoost, 0.0);
     });
 
-    test('Treble boost operates from 0.0 to 1.0 producing up to +18dB airy clarity', () {
+    test('Treble boost operates from 0.0 to 1.0 producing up to +9dB airy clarity', () {
       dsp.updateSettings(trebleBoost: 0.80);
       expect(dsp.trebleBoost, 0.80);
 
@@ -116,9 +116,12 @@ void main() {
       expect(dsp.reverbMix, 0.0);
     });
 
-    test('buildMpvFilterString generates aecho reverb and alimiter audio protection', () {
+    test('buildMpvFilterString generates aecho reverb and safe alimiter audio protection', () {
       dsp.updateSettings(
         enabled: true,
+        toneEnabled: true,
+        limiterEnabled: true,
+        autoPreamp: false,
         preamp: 3.0,
         bassBoost: 0.5,
         trebleBoost: 0.5,
@@ -131,12 +134,12 @@ void main() {
 
       final filterStr = dsp.buildMpvFilterString();
       expect(filterStr.contains('volume='), isTrue);
-      expect(filterStr.contains('bass='), isTrue);
-      expect(filterStr.contains('treble='), isTrue);
-      expect(filterStr.contains('stereotools='), isTrue);
+      expect(filterStr.contains('bass=g=4.5:f=80:w=0.7'), isTrue);
+      expect(filterStr.contains('treble=g=4.5:f=10000:w=0.7'), isTrue);
+      expect(filterStr.contains('stereotools=mlev=1.0:slev=1.44:delay=1.2'), isTrue);
       expect(filterStr.contains('aecho='), isTrue);
       expect(filterStr.contains('lowpass='), isTrue);
-      expect(filterStr.contains('alimiter='), isTrue);
+      expect(filterStr.contains('alimiter=limit=0.84:attack=2:release=60:level=disabled'), isTrue);
     });
 
     test('Tone, limiter, and auto-preamp toggles accurately shape DSP chain', () {
@@ -161,6 +164,20 @@ void main() {
       expect(filterStr.contains('bass='), isFalse);
       expect(filterStr.contains('treble='), isFalse);
       expect(filterStr.contains('alimiter='), isFalse);
+
+      // When toneEnabled + autoPreamp are ON, Bass/Treble shelves are accounted for
+      dsp.updateSettings(
+        toneEnabled: true,
+        autoPreamp: true,
+        preamp: 0.0,
+        bassBoost: 0.5, // +4.0 dB shelf at 31/62.5 Hz -> +6.0 + 4.0 = +10.0 dB peak
+        trebleBoost: 0.0,
+      );
+      expect(dsp.effectivePreamp, closeTo(-10.0, 0.01));
+
+      // When autoPreamp is OFF, no silent volume ducking is applied
+      dsp.updateSettings(autoPreamp: false, preamp: 0.0);
+      expect(dsp.effectivePreamp, closeTo(0.0, 0.01));
 
       // Restore defaults for following tests
       dsp.updateSettings(
