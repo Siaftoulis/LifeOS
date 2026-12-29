@@ -60,6 +60,10 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
         var lastLimiterEnabled: Boolean? = null,
         var lastVirtEnabled: Boolean? = null,
         var lastVirtStrength: Int = -1,
+        var lastBbEnabled: Boolean? = null,
+        var lastBbStrength: Int = -1,
+        var hasPostEq: Boolean = false,
+        var limiterSupported: Boolean = false,
     )
 
     private val deckToSession = mutableMapOf<String, Int>()
@@ -128,7 +132,7 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                             }
                         }
                     }
-                    sessions.values.forEach { applyToSession(it) }
+                    sessions.values.toList().forEach { applyToSession(it) }
                     result.success(buildStatus())
                 }
                 "setDeckIsolator" -> {
@@ -155,7 +159,7 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                     result.success(true)
                 }
                 "clearIsolators" -> {
-                    sessions.values.forEach { fx ->
+                    sessions.values.toList().forEach { fx ->
                         fx.lowDb = 0f
                         fx.midDb = 0f
                         fx.highDb = 0f
@@ -190,7 +194,7 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && fx.dynamics == null) {
-            fx.dynamics = createDynamicsProcessingApi28(sessionId)
+            createDynamicsProcessingApi28(sessionId, fx)
         }
 
         // Only attach legacy Q15 BassBoost when DynamicsProcessing is unavailable.
@@ -203,6 +207,8 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                 runCatching { it.release() }
             }
             fx.bassBoost = null
+            fx.lastBbEnabled = null
+            fx.lastBbStrength = -1
         } else if (fx.bassBoost == null) {
             fx.bassBoost = try {
                 BassBoost(0, sessionId)
@@ -218,8 +224,10 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             fx.virtualizer = try {
                 Virtualizer(0, sessionId)
             } catch (t: Throwable) {
-                lastError = "Virtualizer: ${t.message ?: t.javaClass.simpleName}"
-                Log.w(TAG, lastError)
+                if (lastError.isEmpty()) {
+                    lastError = "Virtualizer: ${t.message ?: t.javaClass.simpleName}"
+                }
+                Log.w(TAG, "Virtualizer unavailable on session $sessionId: ${t.message}")
                 null
             }
         }
@@ -228,19 +236,58 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun createDynamicsProcessingApi28(sessionId: Int): DynamicsProcessing? {
+    private fun createDynamicsProcessingApi28(sessionId: Int, fx: SessionEffects) {
+        // Try time-domain first (low-latency on MIUI/HyperOS), then fall back to
+        // frequency-domain (universally supported across AOSP/AIDL AudioFX HALs),
+        // and finally without PostEQ if a vendor HAL rejects 3-band PostEQ.
+        val attempts = listOf(
+            Pair(DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION, true),
+            Pair(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, true),
+            Pair(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION, false),
+        )
+        var lastErrMsg = ""
+        for ((variant, includePostEq) in attempts) {
+            val dp = tryInitDynamicsVariant(sessionId, variant, includePostEq)
+            if (dp != null) {
+                fx.dynamics = dp
+                fx.hasPostEq = includePostEq
+                fx.limiterSupported = true
+                fx.lastDpEnabled = false
+                fx.lastPreEqEnabled = false
+                fx.lastPostEqEnabled = false
+                fx.lastLimiterEnabled = false
+                fx.lastInputGainDb = 0f
+                lastError = ""
+                Log.i(TAG, "DynamicsProcessing active on session=$sessionId (variant=$variant, postEq=$includePostEq)")
+                return
+            } else {
+                lastErrMsg = lastError
+            }
+        }
+        fx.dynamics = null
+        fx.hasPostEq = false
+        fx.limiterSupported = false
+        if (lastErrMsg.isNotEmpty()) {
+            lastError = lastErrMsg
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun tryInitDynamicsVariant(
+        sessionId: Int,
+        variant: Int,
+        includePostEq: Boolean,
+    ): DynamicsProcessing? {
+        var dp: DynamicsProcessing? = null
         return try {
-            // Use VARIANT_FAVOR_TIME_RESOLUTION for low-latency, phase-coherent
-            // processing without FFT overlap-add crackling/static on MIUI/HyperOS.
             val builder = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
+                variant,
                 2,
                 true, 10,
                 false, 0,
-                true, 3,
+                includePostEq, if (includePostEq) 3 else 0,
                 true
             )
-            val dp = DynamicsProcessing(0, sessionId, builder.build())
 
             val preEq = DynamicsProcessing.Eq(true, false, 10)
             for (i in 0 until 10) {
@@ -248,15 +295,17 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                 preEq.getBand(i).setEnabled(true)
                 preEq.getBand(i).gain = 0f
             }
-            dp.setPreEqAllChannelsTo(preEq)
+            builder.setPreEqAllChannelsTo(preEq)
 
-            val postEq = DynamicsProcessing.Eq(true, false, 3)
-            for (i in 0 until 3) {
-                postEq.getBand(i).cutoffFrequency = ISOLATOR_CUTOFFS[i]
-                postEq.getBand(i).setEnabled(true)
-                postEq.getBand(i).gain = 0f
+            if (includePostEq) {
+                val postEq = DynamicsProcessing.Eq(true, false, 3)
+                for (i in 0 until 3) {
+                    postEq.getBand(i).cutoffFrequency = ISOLATOR_CUTOFFS[i]
+                    postEq.getBand(i).setEnabled(true)
+                    postEq.getBand(i).gain = 0f
+                }
+                builder.setPostEqAllChannelsTo(postEq)
             }
-            dp.setPostEqAllChannelsTo(postEq)
 
             // Poweramp-style transparent peak limiter: keeps full loudness while
             // catching instantaneous peaks right below 0 dBFS to avoid crackle.
@@ -270,15 +319,27 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                 -0.5f,
                 0.0f
             )
-            dp.setLimiterAllChannelsTo(limiter)
-            dp.setInputGainAllChannelsTo(0f)
+            builder.setLimiterAllChannelsTo(limiter)
+            builder.setInputGainAllChannelsTo(0f)
+
+            dp = DynamicsProcessing(0, sessionId, builder.build())
             dp.setEnabled(false)
             dp
         } catch (t: Throwable) {
-            lastError = "DynamicsProcessing: ${t.message ?: t.javaClass.simpleName}"
+            runCatching { dp?.release() }
+            val mode = if (variant == DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION) "time" else "freq"
+            lastError = "DynamicsProcessing ($mode, postEq=$includePostEq): ${t.message ?: t.javaClass.simpleName}"
             Log.w(TAG, lastError)
             null
         }
+    }
+
+    private fun isDeadEffectError(t: Throwable): Boolean {
+        val msg = (t.message ?: "").lowercase()
+        return t is IllegalStateException ||
+            msg.contains("dead") ||
+            msg.contains("released") ||
+            msg.contains("invalid operation")
     }
 
     private fun applyToSession(fx: SessionEffects) {
@@ -306,6 +367,12 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Virtualizer apply error: ${t.message}")
+                if (isDeadEffectError(t)) {
+                    runCatching { virt.release() }
+                    fx.virtualizer = null
+                    fx.lastVirtEnabled = null
+                    fx.lastVirtStrength = -1
+                }
             }
         }
 
@@ -314,13 +381,27 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             fx.bassBoost?.let { bb ->
                 try {
                     val active = enabled && toneEnabled && bassBoost > 0.01f
-                    if (active && bb.strengthSupported) {
-                        val strength = (bassBoost * 500f).toInt().coerceIn(0, 1000).toShort()
-                        bb.setStrength(strength)
+                    val strength = if (active) {
+                        (bassBoost * 500f).toInt().coerceIn(0, 1000)
+                    } else {
+                        0
                     }
-                    bb.setEnabled(active)
+                    if (active && bb.strengthSupported && fx.lastBbStrength != strength) {
+                        bb.setStrength(strength.toShort())
+                        fx.lastBbStrength = strength
+                    }
+                    if (fx.lastBbEnabled != active) {
+                        bb.setEnabled(active)
+                        fx.lastBbEnabled = active
+                    }
                 } catch (t: Throwable) {
                     Log.w(TAG, "BassBoost apply error: ${t.message}")
+                    if (isDeadEffectError(t)) {
+                        runCatching { bb.release() }
+                        fx.bassBoost = null
+                        fx.lastBbEnabled = null
+                        fx.lastBbStrength = -1
+                    }
                 }
             }
         }
@@ -330,9 +411,11 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
     private fun applyDynamicsApi28(fx: SessionEffects) {
         val dp = fx.dynamics as? DynamicsProcessing ?: return
         try {
-            val hasIso = abs(fx.lowDb) >= 0.05f ||
+            val hasIso = fx.hasPostEq && (
+                abs(fx.lowDb) >= 0.05f ||
                 abs(fx.midDb) >= 0.05f ||
                 abs(fx.highDb) >= 0.05f
+            )
             val shouldEnable = enabled || hasIso
 
             if (fx.lastDpEnabled != shouldEnable) {
@@ -395,33 +478,53 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
                 }
             }
 
-            val wantLimiter = enabled && limiterEnabled
+            val wantLimiter = enabled && limiterEnabled && fx.limiterSupported
             if (fx.lastLimiterEnabled != wantLimiter) {
-                val limiter = DynamicsProcessing.Limiter(
-                    true,
-                    wantLimiter,
-                    0,
-                    4.0f,
-                    100.0f,
-                    6.0f,
-                    -0.5f,
-                    0.0f
-                )
-                dp.setLimiterAllChannelsTo(limiter)
-                fx.lastLimiterEnabled = wantLimiter
+                try {
+                    val limiter = DynamicsProcessing.Limiter(
+                        true,
+                        wantLimiter,
+                        0,
+                        4.0f,
+                        100.0f,
+                        6.0f,
+                        -0.5f,
+                        0.0f
+                    )
+                    dp.setLimiterAllChannelsTo(limiter)
+                    fx.lastLimiterEnabled = wantLimiter
+                } catch (lt: Throwable) {
+                    Log.w(TAG, "Limiter toggle error: ${lt.message}")
+                    if (isDeadEffectError(lt)) {
+                        throw lt
+                    }
+                    fx.limiterSupported = false
+                    fx.lastLimiterEnabled = false
+                }
             }
 
-            if (hasIso || fx.lastPostEqEnabled == true) {
+            if (fx.hasPostEq && (hasIso || fx.lastPostEqEnabled == true)) {
                 applyIsolatorApi28(fx)
             }
         } catch (t: Throwable) {
             lastError = "DynamicsProcessing apply: ${t.message ?: t.javaClass.simpleName}"
             Log.w(TAG, lastError)
+            if (isDeadEffectError(t)) {
+                runCatching { dp.release() }
+                fx.dynamics = null
+                fx.hasPostEq = false
+                fx.limiterSupported = false
+                fx.lastDpEnabled = null
+                fx.lastPreEqEnabled = null
+                fx.lastPostEqEnabled = null
+                fx.lastLimiterEnabled = null
+            }
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
     private fun applyIsolatorApi28(fx: SessionEffects) {
+        if (!fx.hasPostEq) return
         val dp = fx.dynamics as? DynamicsProcessing ?: return
         try {
             val hasIso = abs(fx.lowDb) >= 0.05f ||
@@ -444,6 +547,12 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
             fx.lastPostEqEnabled = hasIso
         } catch (t: Throwable) {
             Log.w(TAG, "PostEQ isolator error: ${t.message}")
+            if (isDeadEffectError(t)) {
+                runCatching { dp.release() }
+                fx.dynamics = null
+                fx.hasPostEq = false
+                fx.limiterSupported = false
+            }
         }
     }
 
@@ -475,7 +584,7 @@ class AndroidDspBridge : MethodChannel.MethodCallHandler {
         } else {
             hasBb && enabled && toneEnabled && bassBoost > 0.01f
         }
-        val limActive = hasDynamics && enabled && limiterEnabled
+        val limActive = hasDynamics && enabled && limiterEnabled && activeFx.any { it.limiterSupported }
         val engineName = when {
             hasDynamics -> "DynamicsProcessing 10-Band"
             activeFx.isNotEmpty() -> "Android FX Legacy (5-Band)"

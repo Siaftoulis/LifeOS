@@ -943,8 +943,9 @@ class DirectYouTubeStreamResolver {
     String? visitorData,
     String? poToken,
   }) async {
+    final apiClientName = spec.name == 'WEB_SAFARI' ? 'WEB' : spec.name;
     final clientMap = <String, dynamic>{
-      'clientName': spec.name,
+      'clientName': apiClientName,
       'clientVersion': spec.version,
       'hl': 'en',
       'gl': 'GR',

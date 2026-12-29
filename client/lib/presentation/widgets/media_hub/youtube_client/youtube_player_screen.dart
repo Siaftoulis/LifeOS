@@ -7,6 +7,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import '../../../../api_client.dart';
 import '../../../../core/domain_repositories.dart';
+import '../../../../core/music_playback/direct_youtube_video_resolver.dart';
+import '../../../../core/music_playback/po_token_manager.dart';
 import '../../../../theme/app_skin_manager.dart';
 import '../../../../theme/life_tokens.dart';
 import 'revanced_video_controls.dart';
@@ -47,6 +49,8 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
   BoxFit _fit = BoxFit.contain;
   bool _disposed = false;
   bool _autoAdvancing = false;
+  bool _retriedMidPlayback = false;
+  Duration _lastValidPosition = Duration.zero;
   double _lastNonZeroVolume = 1.0;
 
   YoutubeVideo get _currentVideo => _queue[_currentIndex];
@@ -94,8 +98,22 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     if (snap.volume > 0.01) {
       _lastNonZeroVolume = snap.volume;
     }
+    if (snap.position > Duration.zero) {
+      _lastValidPosition = snap.position;
+    }
 
     if (snap.errorMessage != null && snap.errorMessage!.isNotEmpty && !_failed) {
+      if (!_retriedMidPlayback && widget.streamResolver == null) {
+        _retriedMidPlayback = true;
+        final resumeAt = _lastValidPosition;
+        PoTokenManager.instance.invalidate(
+          videoId: _currentVideo.id,
+          reason: 'video_midplay_error',
+        );
+        DirectYouTubeVideoResolver.instance.evict(_currentVideo.id);
+        unawaited(_resolveAndPlay(forceRefresh: true, resumePosition: resumeAt));
+        return;
+      }
       setState(() {
         _resolving = false;
         _failed = true;
@@ -125,13 +143,20 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     return '';
   }
 
-  Future<void> _resolveAndPlay() async {
+  Future<void> _resolveAndPlay({
+    bool forceRefresh = false,
+    Duration? resumePosition,
+  }) async {
     final targetVideo = _currentVideo;
     setState(() {
       _resolving = true;
       _failed = false;
       _errorMessage = '';
       _autoAdvancing = false;
+      if (!forceRefresh) {
+        _retriedMidPlayback = false;
+        _lastValidPosition = Duration.zero;
+      }
     });
 
     final old = _adapter;
@@ -141,19 +166,47 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
       await old.dispose();
     }
 
-    final resolver = widget.streamResolver ?? YoutubeRepository.instance.streams;
-    final meta = await resolver(targetVideo.id);
+    String url = '';
+    bool live = targetVideo.live;
+    Map<String, String>? headers;
+    String fallbackError = '';
+
+    // 1. In production, resolve directly on the device first (HLS / MP4 / static DASH MPD)
+    //    so playback works even when newpipe-bridge or server yt-dlp is unavailable.
+    if (widget.streamResolver == null && !kIsWeb) {
+      try {
+        final direct = await DirectYouTubeVideoResolver.instance
+            .resolve(targetVideo.id, forceRefresh: forceRefresh)
+            .timeout(const Duration(seconds: 10));
+        if (direct != null && direct.url.isNotEmpty) {
+          url = direct.url;
+          live = direct.isLive;
+          headers = direct.headers;
+        }
+      } catch (e) {
+        debugPrint('YoutubePlayerScreen direct resolve note: $e');
+      }
+    }
+
     if (_disposed || !mounted || _currentVideo.id != targetVideo.id) return;
 
-    final live = meta.live || (targetVideo.live && meta.hls.isNotEmpty);
-    final url = _resolveStreamUrl(meta, live);
+    // 2. Fallback to LifeOS daemon `/api/v1/youtube/streams` (or injected test resolver).
+    if (url.isEmpty) {
+      final resolver = widget.streamResolver ?? YoutubeRepository.instance.streams;
+      final meta = await resolver(targetVideo.id);
+      if (_disposed || !mounted || _currentVideo.id != targetVideo.id) return;
+      live = meta.live || (targetVideo.live && meta.hls.isNotEmpty);
+      url = _resolveStreamUrl(meta, live);
+      fallbackError = meta.error;
+    }
+
     if (url.isEmpty) {
       setState(() {
         _resolving = false;
         _failed = true;
-        _errorMessage = meta.error.isNotEmpty
-            ? meta.error
-            : 'No playable stream returned by the server. Make sure the host daemon is updated and reachable.';
+        _errorMessage = fallbackError.isNotEmpty
+            ? fallbackError
+            : 'No playable stream found for this video.';
       });
       return;
     }
@@ -163,13 +216,33 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     adapter.state.addListener(_onAdapterStateChanged);
 
     try {
-      await adapter.open(url, isLive: live, autoPlay: true);
+      await adapter.open(
+        url,
+        isLive: live,
+        autoPlay: true,
+        httpHeaders: headers,
+      );
       if (_disposed || !mounted || _adapter != adapter) {
         await adapter.dispose();
         return;
       }
+      if (!live && resumePosition != null && resumePosition > const Duration(seconds: 2)) {
+        try {
+          await adapter.seekTo(resumePosition);
+        } catch (_) {}
+      }
       final err = adapter.state.value.errorMessage;
       if (err != null && err.isNotEmpty) {
+        if (!_retriedMidPlayback && widget.streamResolver == null) {
+          _retriedMidPlayback = true;
+          PoTokenManager.instance.invalidate(
+            videoId: targetVideo.id,
+            reason: 'video_open_error',
+          );
+          DirectYouTubeVideoResolver.instance.evict(targetVideo.id);
+          unawaited(_resolveAndPlay(forceRefresh: true, resumePosition: resumePosition));
+          return;
+        }
         setState(() {
           _resolving = false;
           _failed = true;
@@ -187,6 +260,16 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
       if (_adapter == adapter) _adapter = null;
       await adapter.dispose();
       if (!_disposed && mounted) {
+        if (!_retriedMidPlayback && widget.streamResolver == null) {
+          _retriedMidPlayback = true;
+          PoTokenManager.instance.invalidate(
+            videoId: targetVideo.id,
+            reason: 'video_open_exception',
+          );
+          DirectYouTubeVideoResolver.instance.evict(targetVideo.id);
+          unawaited(_resolveAndPlay(forceRefresh: true, resumePosition: resumePosition));
+          return;
+        }
         setState(() {
           _resolving = false;
           _failed = true;

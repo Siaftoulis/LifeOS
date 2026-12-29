@@ -183,10 +183,12 @@ func TestYouTubeGoogleAccountAndFeeds(t *testing.T) {
 
 func TestYouTubeStreamsFallbackAndSignedURL(t *testing.T) {
 	origBridge := bridgeStreamsFn
+	origIT := innerTubeVideoFn
 	origVod := ytDlpVodStreamFn
 	origLive := liveHlsFallbackFn
 	defer func() {
 		bridgeStreamsFn = origBridge
+		innerTubeVideoFn = origIT
 		ytDlpVodStreamFn = origVod
 		liveHlsFallbackFn = origLive
 		evictCachedVideoStream("dQw4w9WgXcQ")
@@ -195,6 +197,9 @@ func TestYouTubeStreamsFallbackAndSignedURL(t *testing.T) {
 
 	vodCalls := 0
 	bridgeStreamsFn = func(id string) (*streamMeta, error) {
+		return nil, http.ErrHandlerTimeout
+	}
+	innerTubeVideoFn = func(ctx context.Context, id string) (*streamMeta, error) {
 		return nil, http.ErrHandlerTimeout
 	}
 	ytDlpVodStreamFn = func(ctx context.Context, id string) (*streamMeta, error) {
@@ -247,10 +252,12 @@ func TestYouTubeStreamsFallbackAndSignedURL(t *testing.T) {
 
 func TestYouTubeStreamsReturnsJSONDiagnosticOnFailure(t *testing.T) {
 	origBridge := bridgeStreamsFn
+	origIT := innerTubeVideoFn
 	origVod := ytDlpVodStreamFn
 	origLive := liveHlsFallbackFn
 	defer func() {
 		bridgeStreamsFn = origBridge
+		innerTubeVideoFn = origIT
 		ytDlpVodStreamFn = origVod
 		liveHlsFallbackFn = origLive
 		evictCachedVideoStream("abcdefghijk")
@@ -258,6 +265,9 @@ func TestYouTubeStreamsReturnsJSONDiagnosticOnFailure(t *testing.T) {
 	evictCachedVideoStream("abcdefghijk")
 
 	bridgeStreamsFn = func(id string) (*streamMeta, error) {
+		return nil, http.ErrHandlerTimeout
+	}
+	innerTubeVideoFn = func(ctx context.Context, id string) (*streamMeta, error) {
 		return nil, http.ErrHandlerTimeout
 	}
 	ytDlpVodStreamFn = func(ctx context.Context, id string) (*streamMeta, error) {

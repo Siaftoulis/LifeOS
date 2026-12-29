@@ -222,6 +222,13 @@ class PlaybackController extends ChangeNotifier {
     if (mode != PlaybackTransitionMode.gapless && _crossfadeDuration <= 0) {
       _crossfadeDuration = mode == PlaybackTransitionMode.automix ? 5 : 4;
     }
+    if (mode == PlaybackTransitionMode.gapless &&
+        (_isCrossfadingTrack || playbackEngine.isCrossfading)) {
+      _isCrossfadingTrack = false;
+      _activeAutomixPlan = null;
+      playbackEngine.cancelCrossfade();
+      mixTelemetry.value = const MixTelemetry();
+    }
     notifyListeners();
     SharedPreferences.getInstance().then((p) {
       p.setString('music_transition_mode', mode.name);
@@ -735,8 +742,14 @@ class PlaybackController extends ChangeNotifier {
     }
     // 2. Otherwise true direct device stream (DASH MPD / HLS / hardened proxy).
     if (DirectYouTubeStreamResolver.isYouTubeVideoId(nextItem.id)) {
-      final direct = await DirectYouTubeStreamResolver.instance
-          .resolve(nextItem.id, dataSaver: _dataSaver);
+      DirectAudioStream? direct;
+      try {
+        direct = await DirectYouTubeStreamResolver.instance
+            .resolve(nextItem.id, dataSaver: _dataSaver)
+            .timeout(const Duration(seconds: 8));
+      } catch (e) {
+        debugPrint('Standby preload resolve note: $e');
+      }
       if (direct != null) {
         final prepared = await _prepareDirectStream(nextItem, direct);
         final ok = await playbackEngine.preloadStandby(
@@ -2438,9 +2451,20 @@ class PlaybackController extends ChangeNotifier {
         isPreparing: true,
         planLabel: 'Buffering Deck B…',
       );
-      await _preloadStandbyHybrid(nextItem, allowUnderDataSaver: true);
+      try {
+        await _preloadStandbyHybrid(nextItem, allowUnderDataSaver: true)
+            .timeout(const Duration(seconds: 20));
+      } catch (e) {
+        debugPrint('Manual mix preload note: $e');
+        if (!_isCrossfadingTrack) {
+          mixTelemetry.value = const MixTelemetry();
+        }
+        return 'Timed out buffering next track for mixing.';
+      }
       if (!_isStandbyReadyFor(nextItem)) {
-        mixTelemetry.value = const MixTelemetry();
+        if (!_isCrossfadingTrack) {
+          mixTelemetry.value = const MixTelemetry();
+        }
         return 'Could not buffer next track for mixing.';
       }
     }
@@ -2468,11 +2492,18 @@ class PlaybackController extends ChangeNotifier {
     _isCrossfadingTrack = true;
     _activeAutomixPlan = plan;
     _lastSkipDirection = 1;
-    await _performCrossfadeTransition(
-      nextIdx,
-      Duration(milliseconds: plan.blendDurationMs),
-      plan: plan,
-    );
+    try {
+      await _performCrossfadeTransition(
+        nextIdx,
+        Duration(milliseconds: plan.blendDurationMs),
+        plan: plan,
+      );
+    } catch (e) {
+      _isCrossfadingTrack = false;
+      mixTelemetry.value = const MixTelemetry();
+      debugPrint('Manual mix crossfade error: $e');
+      return 'Could not start DJ transition.';
+    }
     return null;
   }
 

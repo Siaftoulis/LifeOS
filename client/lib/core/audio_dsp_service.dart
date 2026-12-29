@@ -132,6 +132,8 @@ class AudioDspService {
   bool _androidSessionResolved = false;
   bool _androidApplyInFlight = false;
   bool _androidApplyDirty = false;
+  bool _nativeFxInFlight = false;
+  bool _nativeFxDirty = false;
   Timer? _nativeThrottleTimer;
   Timer? _persistDebounceTimer;
   bool _dirtyForFlush = false;
@@ -237,27 +239,39 @@ class AudioDspService {
 
   Future<void> _applyAndroidNativeFx() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (_nativeFxInFlight) {
+      _nativeFxDirty = true;
+      return;
+    }
+    _nativeFxInFlight = true;
     try {
-      final res = await _androidDspChannel.invokeMethod<dynamic>(
-        'applyGlobalDsp',
-        {
-          'enabled': _enabled,
-          'toneEnabled': _toneEnabled,
-          'limiterEnabled': _limiterEnabled,
-          'preampDb': effectivePreamp,
-          'bassBoost': _bassBoost,
-          'trebleBoost': _trebleBoost,
-          'spatial3d': _spatial3d,
-          'bands': _bands,
-        },
-      );
-      if (res is Map) {
-        final st = DspRuntimeStatus.fromMap(res);
-        _androidDynamicsActive = st.dynamicsActive;
-        runtimeStatus.value = st;
-      }
-    } catch (e) {
-      debugPrint('AudioDspService applyGlobalDsp note: $e');
+      do {
+        _nativeFxDirty = false;
+        try {
+          final res = await _androidDspChannel.invokeMethod<dynamic>(
+            'applyGlobalDsp',
+            {
+              'enabled': _enabled,
+              'toneEnabled': _toneEnabled,
+              'limiterEnabled': _limiterEnabled,
+              'preampDb': effectivePreamp,
+              'bassBoost': _bassBoost,
+              'trebleBoost': _trebleBoost,
+              'spatial3d': _spatial3d,
+              'bands': _bands,
+            },
+          );
+          if (res is Map) {
+            final st = DspRuntimeStatus.fromMap(res);
+            _androidDynamicsActive = st.dynamicsActive;
+            runtimeStatus.value = st;
+          }
+        } catch (e) {
+          debugPrint('AudioDspService applyGlobalDsp note: $e');
+        }
+      } while (_nativeFxDirty);
+    } finally {
+      _nativeFxInFlight = false;
     }
   }
 
@@ -266,12 +280,23 @@ class AudioDspService {
   AudioPipeline buildAudioPipeline({String? deckKey}) {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android && _hardwareEqSupported) {
       try {
+        if (deckKey != null && deckKey.isNotEmpty) {
+          final oldEq = _deckEqMap.remove(deckKey);
+          if (oldEq != null) {
+            _androidEqualizers.remove(oldEq);
+            _cachedParams.remove(oldEq);
+            _lastAppliedEnabled.remove(oldEq);
+            _lastAppliedGains.remove(oldEq);
+            _deckBassOffsets.remove(oldEq);
+          }
+        }
         final eq = AndroidEqualizer();
         _androidEqualizers.add(eq);
         if (deckKey != null && deckKey.isNotEmpty) {
           _deckEqMap[deckKey] = eq;
         }
         eq.parameters.then((params) {
+          if (!_androidEqualizers.contains(eq)) return;
           _cachedParams[eq] = params;
           _applyGainsToEq(eq, params, force: true);
         }).catchError((e) {
@@ -414,7 +439,26 @@ class AudioDspService {
     _persistDebounceTimer = null;
     _dirtyForFlush = false;
 
-    _applyToNative();
+    final onlyLimiterChanged = limiterEnabled != null &&
+        enabled == null &&
+        toneEnabled == null &&
+        autoPreamp == null &&
+        preamp == null &&
+        bassBoost == null &&
+        trebleBoost == null &&
+        spatial3d == null &&
+        bands == null &&
+        reverbEnabled == null &&
+        reverbDamp == null &&
+        reverbFilter == null &&
+        reverbFade == null &&
+        reverbPreDelay == null &&
+        reverbPreDelayMix == null &&
+        reverbSize == null &&
+        reverbMix == null &&
+        reverbPreset == null;
+
+    _applyToNative(skipLegacyEq: onlyLimiterChanged);
     _persist();
     _changeController.add(null);
   }
@@ -837,7 +881,7 @@ class AudioDspService {
     }
   }
 
-  void _applyToNative({bool force = false}) {
+  void _applyToNative({bool force = false, bool skipLegacyEq = false}) {
     if (kIsWeb) {
       runtimeStatus.value = const DspRuntimeStatus(
         attached: false,
@@ -867,7 +911,9 @@ class AudioDspService {
         break;
       case TargetPlatform.android:
         unawaited(_applyAndroidNativeFx());
-        unawaited(_applyAndroidEq(force: force));
+        if (!skipLegacyEq) {
+          unawaited(_applyAndroidEq(force: force));
+        }
         break;
       default:
         runtimeStatus.value = const DspRuntimeStatus(

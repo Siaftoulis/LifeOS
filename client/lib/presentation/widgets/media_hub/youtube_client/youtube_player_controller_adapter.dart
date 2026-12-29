@@ -70,7 +70,12 @@ abstract class YoutubePlaybackAdapter {
   ValueListenable<YoutubePlaybackSnapshot> get state;
   String get engineName;
 
-  Future<void> open(String url, {required bool isLive, bool autoPlay = true});
+  Future<void> open(
+    String url, {
+    required bool isLive,
+    bool autoPlay = true,
+    Map<String, String>? httpHeaders,
+  });
   Future<void> play();
   Future<void> pause();
   Future<void> seekTo(Duration position);
@@ -171,7 +176,12 @@ class MediaKitYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
   }
 
   @override
-  Future<void> open(String url, {required bool isLive, bool autoPlay = true}) async {
+  Future<void> open(
+    String url, {
+    required bool isLive,
+    bool autoPlay = true,
+    Map<String, String>? httpHeaders,
+  }) async {
     _emit(_state.value.copyWith(
       initialized: false,
       buffering: true,
@@ -179,7 +189,10 @@ class MediaKitYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
       clearError: true,
     ));
     await _player.setPlaylistMode(isLive ? PlaylistMode.single : PlaylistMode.none);
-    await _player.open(Media(url), play: autoPlay);
+    await _player.open(
+      Media(url, httpHeaders: httpHeaders),
+      play: autoPlay,
+    );
     _emit(_state.value.copyWith(
       initialized: true,
       playing: autoPlay,
@@ -264,8 +277,16 @@ class VideoPlayerYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
   }
 
   @override
-  Future<void> open(String url, {required bool isLive, bool autoPlay = true}) async {
-    final c = VideoPlayerController.networkUrl(Uri.parse(url));
+  Future<void> open(
+    String url, {
+    required bool isLive,
+    bool autoPlay = true,
+    Map<String, String>? httpHeaders,
+  }) async {
+    final c = VideoPlayerController.networkUrl(
+      Uri.parse(url),
+      httpHeaders: httpHeaders ?? const {},
+    );
     _controller = c;
     try {
       await c.initialize();

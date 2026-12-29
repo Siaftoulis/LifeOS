@@ -45,9 +45,10 @@ var (
 	}
 
 	// Injectable hooks for deterministic unit tests.
-	bridgeStreamsFn  = bridgeStreams
-	ytDlpVodStreamFn = ytDlpResolveStream
-	liveHlsFallbackFn = liveHlsFallback
+	bridgeStreamsFn    = bridgeStreams
+	innerTubeVideoFn   = resolveViaInnerTubeVideo
+	ytDlpVodStreamFn   = ytDlpResolveStream
+	liveHlsFallbackFn  = liveHlsFallback
 )
 
 const ytStreamCacheTTL = 20 * time.Minute
@@ -226,7 +227,17 @@ func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*str
 		errs = append(errs, "bridge: "+err.Error())
 	}
 
-	// Fallback 1: yt-dlp progressive MP4 / live stream resolver (15s timeout).
+	// Fallback 1: pure-Go InnerTube VISIONOS / WEB_SAFARI direct resolver (no JVM or yt-dlp needed).
+	itMeta, itErr := innerTubeVideoFn(ctx, id)
+	if itErr == nil && itMeta != nil && (itMeta.Mp4 != "" || itMeta.Hls != "") {
+		setCachedVideoStream(id, *itMeta)
+		return itMeta, nil
+	}
+	if itErr != nil {
+		errs = append(errs, "innertube: "+itErr.Error())
+	}
+
+	// Fallback 2: yt-dlp progressive MP4 / HLS / live stream resolver (18s timeout).
 	ytMeta, yErr := ytDlpVodStreamFn(ctx, id)
 	if yErr == nil && ytMeta != nil && (ytMeta.Mp4 != "" || ytMeta.Hls != "") {
 		setCachedVideoStream(id, *ytMeta)
@@ -236,7 +247,7 @@ func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*str
 		errs = append(errs, "yt-dlp: "+yErr.Error())
 	}
 
-	// Fallback 2: yt-dlp HLS manifest specifically for live streams (15s timeout).
+	// Fallback 3: yt-dlp HLS manifest specifically for live streams (18s timeout).
 	hls, herr := liveHlsFallbackFn(ctx, id)
 	if herr == nil && hls != "" {
 		liveMeta := streamMeta{ID: id, Live: true, Hls: hls}
@@ -365,9 +376,9 @@ func runYtDlpResolveStream(ctx context.Context, id, cookiePath string) (*streamM
 	if cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}
-	// Prefer H.264/AAC progressive MP4 first so ExoPlayer, Web, and Windows decode reliably.
+	// Prefer HLS master manifest or H.264/AAC progressive MP4 so ExoPlayer, Web, and Windows decode reliably.
 	args = append(args,
-		"-f", "best[ext=mp4][vcodec^=avc1][acodec!=none]/best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
+		"-f", "best[protocol^=m3u8]/best[ext=mp4][vcodec^=avc1][acodec!=none]/best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]/best",
 		"--print", "%(is_live)s\t%(title)s\t%(url)s",
 		"https://www.youtube.com/watch?v="+id,
 	)

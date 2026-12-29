@@ -1,3 +1,21 @@
+## LifeOS v2.2.9-l (Build #117)
+
+### Android DSP Stability & Automix Controls
+* **Fixed `DynamicsProcessing: AudioEffect: bad parameter value` Fallback**: Updated `AndroidDspBridge.kt` to configure 10-band PreEQ, 3-band PostEQ, Limiter, and input gain directly on `DynamicsProcessing.Config.Builder`, retrying across `VARIANT_FAVOR_TIME_RESOLUTION`, `VARIANT_FAVOR_FREQUENCY_RESOLUTION`, and a PostEQ-less fallback before degrading to legacy 5-band AudioFX (clearing stale `lastError` once initialization succeeds).
+* **Safe AudioFX Toggles & Dead-Effect Cleanup**: Deduplicated `BassBoost` writes (`lastBbEnabled` / `lastBbStrength`), isolated `Limiter` toggle errors with accurate `limiterSupported` telemetry, released dead `DynamicsProcessing` / `Virtualizer` / `BassBoost` handles on `IllegalStateException` / `DEAD_OBJECT`, serialized `applyGlobalDsp` calls in `AudioDspService`, removed stale `AndroidEqualizer` instances when deck pipelines rebuild, and skipped redundant legacy 5-band EQ IPC when only `Dynamic Limiter` changes.
+* **Fixed Stuck `Buffering Deck B...` & Transition Guards**: Bounded direct stream resolution in `_preloadStandbyHybrid` to 8 seconds and `_executeManualMix` preloading to 20 seconds with guaranteed `mixTelemetry` cleanup on error or timeout. Cancelled active crossfades cleanly when switching to `Gapless`, bounded `outgoing.stop()` to 1200ms during gapless switches, displayed honest fallback subtitles on `Dynamic Limiter`, replaced hardcoded standby isolator offsets with live `0dB` telemetry, and wrapped `mixNextNow()` in `try/catch`.
+
+### YouTube Video Playback (HLS / Static DASH MPD / Go InnerTube Fallback)
+* **Direct Device-Side YouTube Video Resolver**: Added `DirectYouTubeVideoResolver` (`VISIONOS` 1.02, `WEB_SAFARI`, and `MWEB` with `PoTokenManager`) prioritizing native seekable HLS `.m3u8` master playlists, then progressive muxed `avc1` MP4, then static two-`AdaptationSet` MPEG-DASH `.mpd` manifests (`video/mp4` + `audio/mp4`) served via `DirectChunkedStreamProxy.registerVideoDashMpdXml` (`/v/<token>.mpd`) with zero video bytes proxied through Dart.
+* **In-App Player Headers & Mid-Playback Recovery**: Forwarded `httpHeaders` through `YoutubePlaybackAdapter.open` to `MediaKit` (`Media`) and `VideoPlayerController.networkUrl`. Updated `YoutubePlayerScreen` to resolve directly on the device before falling back to `/api/v1/youtube/streams`, and to retry once with a forced refresh (seeking back to the last valid position) on mid-playback errors instead of immediately failing to the external YouTube prompt.
+* **Backend Pure-Go InnerTube Video Fallback & `WEB_SAFARI` Fix**: Added `backend/host-daemon/internal/youtube/innertube_player.go` (wired into `resolveVideoStream` ahead of `yt-dlp`) and widened the `yt-dlp` format selector to include `best[protocol^=m3u8]`. Fixed `WEB_SAFARI` sending `clientName: "WEB_SAFARI"` instead of `"WEB"` (which caused HTTP 400 from InnerTube) in both Go and Dart resolvers.
+
+### Tests
+* Added `client/test/direct_youtube_video_resolver_test.dart` covering HLS decoration, muxed MP4 filtering, and static two-`AdaptationSet` DASH MPD XML generation.
+* Added `backend/host-daemon/internal/youtube/innertube_player_test.go` covering InnerTube payload parsing and waterfall ordering, updated `google_account_test.go` to stub `innerTubeVideoFn` deterministically, and updated `_FakeYoutubePlaybackAdapter.open` in `client/test/youtube_revanced_controls_test.dart`.
+
+---
+
 ## LifeOS v2.2.9-k (Build #116)
 
 ### Mid-Track 403 Error Recovery & Exact-Position Resume

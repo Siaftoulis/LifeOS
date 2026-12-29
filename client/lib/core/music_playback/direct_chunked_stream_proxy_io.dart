@@ -114,6 +114,7 @@ class DirectChunkedStreamProxy {
   HttpClient? _httpClient;
   final Map<String, _ProxyEntry> _entries = {};
   final Map<String, DirectAudioStream> _mpdEntries = {};
+  final Map<String, ({String xml, DateTime expiresAt})> _rawMpdEntries = {};
   final Map<String, int> _knownTotals = {};
   final Random _rng = Random.secure();
 
@@ -326,6 +327,22 @@ class DirectChunkedStreamProxy {
     return 'http://127.0.0.1:${srv.port}/m/$token.mpd';
   }
 
+  /// Registers a static video+audio DASH `.mpd` XML manifest
+  /// (`http://127.0.0.1:<port>/v/<tok>.mpd`). Zero media bytes pass through Dart.
+  Future<String?> registerVideoDashMpdXml({
+    required String xml,
+    required DateTime expiresAt,
+  }) async {
+    if (kIsWeb || xml.isEmpty) return null;
+    final srv = await _ensureServer();
+    if (_rawMpdEntries.length >= 32) {
+      _rawMpdEntries.remove(_rawMpdEntries.keys.first);
+    }
+    final token = _makeToken();
+    _rawMpdEntries[token] = (xml: xml, expiresAt: expiresAt);
+    return 'http://127.0.0.1:${srv.port}/v/$token.mpd';
+  }
+
   /// Registers [stream] and returns a loopback fallback URL
   /// (`http://127.0.0.1:<port>/s/<tok>.<ext>`) suitable for ExoPlayer / mpv.
   Future<String?> register(
@@ -362,6 +379,7 @@ class DirectChunkedStreamProxy {
     _httpClient = null;
     _entries.clear();
     _mpdEntries.clear();
+    _rawMpdEntries.clear();
     _knownTotals.clear();
   }
 
@@ -375,6 +393,10 @@ class DirectChunkedStreamProxy {
       final segs = req.uri.pathSegments;
       if (segs.length == 2 && segs[0] == 'm') {
         await _handleDashMpdRequest(req, resp, segs[1]);
+        return;
+      }
+      if (segs.length == 2 && segs[0] == 'v') {
+        await _handleRawDashMpdRequest(req, resp, segs[1]);
         return;
       }
       if (segs.length != 2 || segs[0] != 's') {
@@ -619,6 +641,35 @@ class DirectChunkedStreamProxy {
     }
 
     final xmlBytes = utf8.encode(buildDashMpdXml(stream));
+    resp.statusCode = HttpStatus.ok;
+    resp.headers.set(
+      HttpHeaders.contentTypeHeader,
+      'application/dash+xml; charset=utf-8',
+    );
+    resp.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    resp.contentLength = xmlBytes.length;
+    if (req.method != 'HEAD') {
+      resp.add(xmlBytes);
+    }
+    await resp.close();
+  }
+
+  Future<void> _handleRawDashMpdRequest(
+    HttpRequest req,
+    HttpResponse resp,
+    String rawName,
+  ) async {
+    final dot = rawName.indexOf('.');
+    final token = dot > 0 ? rawName.substring(0, dot) : rawName;
+    final entry = _rawMpdEntries[token];
+    if (entry == null || DateTime.now().isAfter(entry.expiresAt)) {
+      _rawMpdEntries.remove(token);
+      resp.statusCode = HttpStatus.notFound;
+      await resp.close();
+      return;
+    }
+
+    final xmlBytes = utf8.encode(entry.xml);
     resp.statusCode = HttpStatus.ok;
     resp.headers.set(
       HttpHeaders.contentTypeHeader,

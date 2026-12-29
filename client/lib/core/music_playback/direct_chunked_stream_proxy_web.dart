@@ -17,4 +17,10 @@ class DirectChunkedStreamProxy {
     String? videoId,
   }) async =>
       null;
+
+  Future<String?> registerVideoDashMpdXml({
+    required String xml,
+    required DateTime expiresAt,
+  }) async =>
+      null;
 }

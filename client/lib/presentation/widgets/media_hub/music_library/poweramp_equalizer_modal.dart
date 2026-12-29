@@ -1617,9 +1617,20 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                          Text(
-                            'Prevents clipping & distortion at high EQ gains',
-                            style: TextStyle(color: skin.textMuted, fontSize: 10.5),
+                          ValueListenableBuilder<DspRuntimeStatus>(
+                            valueListenable: AudioDspService.instance.runtimeStatus,
+                            builder: (_, st, __) {
+                              final unavailable = st.attached && !st.dynamicsActive;
+                              return Text(
+                                unavailable
+                                    ? 'Requires DynamicsProcessing (unavailable on 5-band fallback)'
+                                    : 'Prevents clipping & distortion at high EQ gains',
+                                style: TextStyle(
+                                  color: unavailable ? skin.orange : skin.textMuted,
+                                  fontSize: 10.5,
+                                ),
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -2197,11 +2208,11 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
               const SizedBox(height: 3),
               Row(
                 children: [
-                  bandBar('LOW', active ? mx.inLowDb : -26.0, skin.accent),
+                  bandBar('LOW', mx.inLowDb, skin.accent),
                   const SizedBox(width: 8),
-                  bandBar('MID', active ? mx.inMidDb : -4.0, skin.green),
+                  bandBar('MID', mx.inMidDb, skin.green),
                   const SizedBox(width: 8),
-                  bandBar('HI', active ? mx.inHighDb : -9.0, skin.aqua),
+                  bandBar('HI', mx.inHighDb, skin.aqua),
                 ],
               ),
               const SizedBox(height: 10),
@@ -2212,7 +2223,12 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                       ? null
                       : () async {
                           HapticFeedback.mediumImpact();
-                          final err = await pc.mixNextNow();
+                          String? err;
+                          try {
+                            err = await pc.mixNextNow();
+                          } catch (e) {
+                            err = 'Could not start DJ mix: $e';
+                          }
                           if (err != null && context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text(err)),

@@ -30,7 +30,12 @@ class _FakeYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
   String get engineName => 'fake';
 
   @override
-  Future<void> open(String url, {required bool isLive, bool autoPlay = true}) async {
+  Future<void> open(
+    String url, {
+    required bool isLive,
+    bool autoPlay = true,
+    Map<String, String>? httpHeaders,
+  }) async {
     openedUrl = url;
     openedIsLive = isLive;
     _state.value = YoutubePlaybackSnapshot(

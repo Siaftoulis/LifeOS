@@ -643,7 +643,11 @@ class PlaybackEngine {
       // 0ms Gapless immediate switch (still honors dead-silence lead skip!)
       _cancelCrossfade(silenceStandby: false);
       AudioDspService.instance.clearTransitionFilters();
-      await outgoing.stop();
+      try {
+        await outgoing.stop().timeout(const Duration(milliseconds: 1200));
+      } catch (e) {
+        debugPrint('PlaybackEngine gapless stop note: $e');
+      }
       _activeIsA = !_activeIsA;
       _preloadGen++;
       _clearStandbyMetadata();
