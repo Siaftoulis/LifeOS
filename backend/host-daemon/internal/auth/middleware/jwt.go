@@ -141,6 +141,9 @@ func RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		ctx, status, msg := authenticateRequest(r)
 		if status != 0 {
+			if status == http.StatusUnauthorized {
+				w.Header().Set("X-LifeOS-Auth-Error", "invalid_session")
+			}
 			http.Error(w, msg, status)
 			return
 		}
@@ -174,6 +177,9 @@ func WithAuthGate(public []string, next http.Handler) http.Handler {
 			if !isPublicPrefix {
 				ctx, status, msg := authenticateRequest(r)
 				if status != 0 {
+					if status == http.StatusUnauthorized {
+						w.Header().Set("X-LifeOS-Auth-Error", "invalid_session")
+					}
 					http.Error(w, msg, status)
 					return
 				}

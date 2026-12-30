@@ -189,16 +189,18 @@ class PreferencesService {
 
       try {
         if (_secureTokensLoaded || _authTokenDirty) {
+          final snapAuth = authToken.value;
           await _secureStorage
-              .write(key: 'authToken', value: authToken.value)
+              .write(key: 'authToken', value: snapAuth)
               .timeout(const Duration(seconds: 8));
-          _authTokenDirty = false;
+          if (authToken.value == snapAuth) _authTokenDirty = false;
         }
         if (_secureTokensLoaded || _refreshTokenDirty) {
+          final snapRefresh = refreshToken.value;
           await _secureStorage
-              .write(key: 'refreshToken', value: refreshToken.value)
+              .write(key: 'refreshToken', value: snapRefresh)
               .timeout(const Duration(seconds: 8));
-          _refreshTokenDirty = false;
+          if (refreshToken.value == snapRefresh) _refreshTokenDirty = false;
         }
       } catch (e) {
         debugPrint('PreferencesService: secure token write deferred ($e)');
@@ -385,6 +387,18 @@ class PreferencesService {
   }
   static Future<void> setRefreshToken(String v) async {
     refreshToken.value = v;
+    _refreshTokenDirty = true;
+    await save();
+  }
+  /// Updates access and refresh tokens together before calling [save] once so a
+  /// rotated single-use refresh token is never overwritten with its stale value.
+  static Future<void> setTokens({
+    required String access,
+    required String refresh,
+  }) async {
+    authToken.value = access;
+    refreshToken.value = refresh;
+    _authTokenDirty = true;
     _refreshTokenDirty = true;
     await save();
   }

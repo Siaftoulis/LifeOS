@@ -1,3 +1,16 @@
+## LifeOS v2.2.9-n (Build #119)
+
+### Session Token Persistence & Google Account 401 Clarity
+* **Fixed Single-Use Refresh Token Save Race**: Added `PreferencesService.setTokens({access, refresh})` and snapshotted `authToken.value` / `refreshToken.value` before asynchronous secure-storage writes in `PreferencesService.save()`. Updated `AuthService` (`login`, `_performRenewToken`, and `logout`) to persist access and refresh tokens together so the old consumed refresh token is never written back over a newly rotated token. Also updated `validateSession()` to return `false` on explicit HTTP `401` rejections instead of treating them as offline success.
+* **Separated LifeOS JWT `401` from Upstream Google Cookie Errors**: Tagged daemon `401` rejections from `RequireAuth` and `WithAuthGate` (`backend/host-daemon/internal/auth/middleware/jwt.go`) with `X-LifeOS-Auth-Error: invalid_session`. Updated `HandleYtmConnect` and `HandleYtmSyncNow` (`backend/host-daemon/internal/music/ytm_sync.go`) to return structured JSON (`application/json`, `code: "ytm_auth_invalid"`) with `HTTP 422` and `X-Auth-Scope: upstream` when Google rejects cookies, preventing older and newer clients from mistaking Google cookie errors for LifeOS session expiry and consuming the refresh token.
+* **Clear Error Reporting Across Daemon Requests & Google Account Screen**: Updated `ApiClient._sendWithAutoRefresh` to skip `renewToken()` for upstream Google/YouTube Music auth failures, added `ApiClient.extractErrorMessage` (used across `getDaemon`, `postDaemon`, `putDaemon`, `patchDaemon`, `deleteDaemon`, `postDaemonSlow`, and `getDaemonSlow`) to convert plain-text LifeOS `401` responses into a clear re-login prompt, added `MusicRepository.fetchYtmSyncStatus()`, and surfaced status errors immediately in `YtmSyncSheet` instead of silently showing `Not Connected`.
+
+### Tests
+* Added `client/test/api_client_auth_error_test.dart` covering `ApiClient.extractErrorMessage` and `ApiClient.isUpstreamAuthError`.
+* Updated `backend/host-daemon/internal/auth/middleware/gate_test.go` to assert `X-LifeOS-Auth-Error: invalid_session` on `401`, and added `TestYtmConnectUpstreamAuthErrorReturns422JSON` in `backend/host-daemon/internal/music/ytm_sync_test.go`.
+
+---
+
 ## LifeOS v2.2.9-m (Build #118)
 
 ### Equalizer Distortion & Static Fix (Android & Desktop)

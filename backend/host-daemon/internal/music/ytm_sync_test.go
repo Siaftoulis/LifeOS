@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -773,4 +774,38 @@ func TestYtmHomeAndPlaylistTracks(t *testing.T) {
 	}
 }
 
+func TestYtmConnectUpstreamAuthErrorReturns422JSON(t *testing.T) {
+	origPost := ytmPostFn
+	defer func() { ytmPostFn = origPost }()
+	ytmPostFn = func(ctx context.Context, endpoint string, body map[string]any, creds *YtmCredentials) (map[string]any, error) {
+		return nil, fmt.Errorf("innertube %s returned HTTP 401 (auth expired)", endpoint)
+	}
 
+	mux := http.NewServeMux()
+	RegisterRoutes(mux)
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/music/ytm/connect",
+		bytes.NewBufferString(`{"cookies":"__Secure-3PAPISID=expiredSid; SID=abc"}`),
+	)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for upstream cookie rejection, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Auth-Scope") != "upstream" {
+		t.Fatalf("expected X-Auth-Scope: upstream, got %q", rec.Header().Get("X-Auth-Scope"))
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("expected application/json Content-Type, got %q", ct)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode error json: %v (%s)", err, rec.Body.String())
+	}
+	if payload["code"] != "ytm_auth_invalid" {
+		t.Fatalf("expected code=ytm_auth_invalid, got %+v", payload)
+	}
+}

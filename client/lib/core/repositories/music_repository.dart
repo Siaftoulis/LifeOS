@@ -1202,16 +1202,25 @@ class MusicRepository extends DaemonRepository {
 
   // --- YouTube Music Bidirectional Account Sync ---
 
-  Future<YtmSyncStatus> getYtmSyncStatus() async {
+  Future<({YtmSyncStatus status, String? error})> fetchYtmSyncStatus() async {
     try {
       final res = await ApiClient.instance.getDaemon('/api/v1/music/ytm/status');
       if (res is Map) {
-        return YtmSyncStatus.fromJson(Map<String, dynamic>.from(res));
+        return (
+          status: YtmSyncStatus.fromJson(Map<String, dynamic>.from(res)),
+          error: null,
+        );
       }
     } catch (e) {
       debugPrint('Get YTM sync status error: $e');
+      return (status: const YtmSyncStatus(), error: e.toString());
     }
-    return const YtmSyncStatus();
+    return (status: const YtmSyncStatus(), error: null);
+  }
+
+  Future<YtmSyncStatus> getYtmSyncStatus() async {
+    final res = await fetchYtmSyncStatus();
+    return res.status;
   }
 
   Future<({YtmSyncStatus? status, String? error})> connectYtm({

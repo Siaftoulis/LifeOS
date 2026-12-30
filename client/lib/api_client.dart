@@ -272,8 +272,36 @@ class ApiClient {
     return {};
   }
 
+  @visibleForTesting
+  static bool isUpstreamAuthError(Map<String, String> headers, String body) {
+    final scope = headers.entries
+        .firstWhere(
+          (e) => e.key.toLowerCase() == 'x-auth-scope',
+          orElse: () => const MapEntry('', ''),
+        )
+        .value
+        .toLowerCase();
+    if (scope == 'upstream') return true;
+    final trimmed = body.trim();
+    if (trimmed.isNotEmpty && trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          final code = decoded['code']?.toString() ?? '';
+          if (code == 'ytm_auth_invalid') return true;
+          final err = decoded['error']?.toString().toLowerCase() ?? '';
+          if (err.contains('youtube music') || err.contains('innertube')) {
+            return true;
+          }
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
   /// Runs a protected daemon request and retries once after refreshing the
-  /// short-lived 1-hour JWT if the daemon responds with 401.
+  /// short-lived 1-hour JWT if the daemon responds with a LifeOS 401 (never
+  /// consuming the refresh token for upstream Google/YouTube Music rejections).
   Future<http.Response> _sendWithAutoRefresh(
     String endpoint,
     Future<http.Response> Function() send,
@@ -283,7 +311,9 @@ class ApiClient {
         endpoint.startsWith('/api/v1/auth/refresh') ||
         endpoint.startsWith('/api/v1/auth/logout') ||
         endpoint.startsWith('/api/v1/auth/register');
-    if (res.statusCode == 401 && !isAuthEndpoint) {
+    if (res.statusCode == 401 &&
+        !isAuthEndpoint &&
+        !isUpstreamAuthError(res.headers, res.body)) {
       if (await AuthService.instance.renewToken()) {
         res = await send();
       }
@@ -300,7 +330,15 @@ class ApiClient {
           .timeout(const Duration(seconds: 5)),
     );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw ApiHttpException(res.statusCode, 'POST $endpoint failed (${res.statusCode})');
+    throw ApiHttpException(
+      res.statusCode,
+      extractErrorMessage(
+        'POST $endpoint failed (${res.statusCode})',
+        res.body,
+        statusCode: res.statusCode,
+        headers: res.headers,
+      ),
+    );
   }
 
   Future<dynamic> putDaemon(String endpoint, Map<String, dynamic> body) async {
@@ -312,7 +350,15 @@ class ApiClient {
           .timeout(const Duration(seconds: 5)),
     );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw ApiHttpException(res.statusCode, 'PUT $endpoint failed (${res.statusCode})');
+    throw ApiHttpException(
+      res.statusCode,
+      extractErrorMessage(
+        'PUT $endpoint failed (${res.statusCode})',
+        res.body,
+        statusCode: res.statusCode,
+        headers: res.headers,
+      ),
+    );
   }
 
   Future<dynamic> patchDaemon(String endpoint, Map<String, dynamic> body) async {
@@ -324,7 +370,15 @@ class ApiClient {
           .timeout(const Duration(seconds: 5)),
     );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw ApiHttpException(res.statusCode, 'PATCH $endpoint failed (${res.statusCode})');
+    throw ApiHttpException(
+      res.statusCode,
+      extractErrorMessage(
+        'PATCH $endpoint failed (${res.statusCode})',
+        res.body,
+        statusCode: res.statusCode,
+        headers: res.headers,
+      ),
+    );
   }
 
   Future<dynamic> getDaemon(String endpoint) async {
@@ -335,7 +389,15 @@ class ApiClient {
           .timeout(const Duration(seconds: 5)),
     );
     if (res.statusCode == 200) return jsonDecode(res.body);
-    throw ApiHttpException(res.statusCode, 'GET $endpoint failed (${res.statusCode})');
+    throw ApiHttpException(
+      res.statusCode,
+      extractErrorMessage(
+        'GET $endpoint failed (${res.statusCode})',
+        res.body,
+        statusCode: res.statusCode,
+        headers: res.headers,
+      ),
+    );
   }
 
   Future<dynamic> deleteDaemon(String endpoint) async {
@@ -353,12 +415,26 @@ class ApiClient {
       }
       return {'status': 'deleted'};
     }
-    throw ApiHttpException(res.statusCode, 'Delete failed with status: ${res.statusCode}');
+    throw ApiHttpException(
+      res.statusCode,
+      extractErrorMessage(
+        'Delete failed with status: ${res.statusCode}',
+        res.body,
+        statusCode: res.statusCode,
+        headers: res.headers,
+      ),
+    );
   }
 
-  String _extractErrorMessage(String fallback, String body) {
+  @visibleForTesting
+  static String extractErrorMessage(
+    String fallback,
+    String body, {
+    int? statusCode,
+    Map<String, String>? headers,
+  }) {
     final trimmed = body.trim();
-    if (trimmed.isNotEmpty) {
+    if (trimmed.isNotEmpty && trimmed.startsWith('{')) {
       try {
         final decoded = jsonDecode(trimmed);
         if (decoded is Map && decoded['error'] != null) {
@@ -366,6 +442,24 @@ class ApiClient {
           if (msg.isNotEmpty) return msg;
         }
       } catch (_) {}
+    }
+    final isLifeosAuthHeader = headers != null &&
+        headers.entries.any(
+          (e) =>
+              e.key.toLowerCase() == 'x-lifeos-auth-error' &&
+              e.value.trim().isNotEmpty,
+        );
+    if (statusCode == 401 &&
+        (isLifeosAuthHeader ||
+            trimmed.toLowerCase().contains('invalid token') ||
+            trimmed.toLowerCase().contains('session revoked'))) {
+      final detail = trimmed.isNotEmpty && trimmed.length <= 80 && !trimmed.startsWith('<')
+          ? ' ($trimmed)'
+          : '';
+      return 'LifeOS session expired$detail. Please sign out and sign back in to LifeOS.';
+    }
+    if (trimmed.isNotEmpty && trimmed.length <= 160 && !trimmed.startsWith('<')) {
+      return '$fallback: $trimmed';
     }
     return fallback;
   }
@@ -382,7 +476,12 @@ class ApiClient {
     if (res.statusCode == 200) return jsonDecode(res.body);
     throw ApiHttpException(
       res.statusCode,
-      _extractErrorMessage('POST $endpoint failed (${res.statusCode})', res.body),
+      extractErrorMessage(
+        'POST $endpoint failed (${res.statusCode})',
+        res.body,
+        statusCode: res.statusCode,
+        headers: res.headers,
+      ),
     );
   }
 
@@ -396,7 +495,12 @@ class ApiClient {
     if (res.statusCode == 200) return jsonDecode(res.body);
     throw ApiHttpException(
       res.statusCode,
-      _extractErrorMessage('GET $endpoint failed (${res.statusCode})', res.body),
+      extractErrorMessage(
+        'GET $endpoint failed (${res.statusCode})',
+        res.body,
+        statusCode: res.statusCode,
+        headers: res.headers,
+      ),
     );
   }
 

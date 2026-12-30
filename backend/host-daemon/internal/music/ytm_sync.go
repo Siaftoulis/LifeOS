@@ -1499,6 +1499,16 @@ func HandleYtmArtists(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"artists": out})
 }
 
+func writeYtmJSONError(w http.ResponseWriter, status int, msg, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	payload := map[string]any{"error": msg}
+	if code != "" {
+		payload["code"] = code
+	}
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
 // HandleYtmConnect serves POST /api/v1/music/ytm/connect.
 func HandleYtmConnect(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -1513,13 +1523,13 @@ func HandleYtmConnect(w http.ResponseWriter, r *http.Request) {
 		HistoryPushEnabled *bool  `json:"history_push_enabled,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid json payload"}`, http.StatusBadRequest)
+		writeYtmJSONError(w, http.StatusBadRequest, "invalid json payload", "")
 		return
 	}
 
 	cookieHeader, parsedAuthUser, err := parseYtmCookieInput(req.Cookies)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+		writeYtmJSONError(w, http.StatusBadRequest, err.Error(), "ytm_cookie_invalid")
 		return
 	}
 	if strings.TrimSpace(req.AuthUser) != "" {
@@ -1537,12 +1547,15 @@ func HandleYtmConnect(w http.ResponseWriter, r *http.Request) {
 
 	label, err := verifyYtmAccount(ctx, creds)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusUnauthorized)
+		// Return 422 (not 401) so clients never mistake Google cookie rejection
+		// for an expired LifeOS JWT session and consume the LifeOS refresh token.
+		w.Header().Set("X-Auth-Scope", "upstream")
+		writeYtmJSONError(w, http.StatusUnprocessableEntity, err.Error(), "ytm_auth_invalid")
 		return
 	}
 
 	if err := saveYtmCredentials(cookieHeader, parsedAuthUser, label); err != nil {
-		http.Error(w, `{"error":"failed to persist credentials"}`, http.StatusInternalServerError)
+		writeYtmJSONError(w, http.StatusInternalServerError, "failed to persist credentials", "")
 		return
 	}
 	if req.SyncEnabled != nil {
@@ -1585,7 +1598,7 @@ func HandleYtmSaveSettings(w http.ResponseWriter, r *http.Request) {
 		HistoryPushEnabled *bool `json:"history_push_enabled,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid json"}`, http.StatusBadRequest)
+		writeYtmJSONError(w, http.StatusBadRequest, "invalid json", "")
 		return
 	}
 	if req.SyncEnabled != nil {
@@ -1610,18 +1623,25 @@ func HandleYtmSyncNow(w http.ResponseWriter, r *http.Request) {
 	stats, err := RunYtmFullSync(ctx)
 	if err != nil {
 		code := http.StatusBadGateway
+		errCode := ""
 		if strings.Contains(err.Error(), "not connected") {
 			code = http.StatusBadRequest
 		} else if strings.Contains(err.Error(), "already in progress") {
 			code = http.StatusConflict
 		} else if strings.Contains(err.Error(), "auth expired") {
-			code = http.StatusUnauthorized
+			code = http.StatusUnprocessableEntity
+			errCode = "ytm_auth_invalid"
+			w.Header().Set("X-Auth-Scope", "upstream")
 		}
 		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		resp := map[string]any{
 			"error":  err.Error(),
 			"status": getYtmSyncStatus(),
-		})
+		}
+		if errCode != "" {
+			resp["code"] = errCode
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{

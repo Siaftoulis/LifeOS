@@ -54,7 +54,8 @@ class _YtmSyncSheetState extends State<YtmSyncSheet> {
   }
 
   Future<void> _refreshStatus() async {
-    final st = await MusicRepository.instance.getYtmSyncStatus();
+    final res = await MusicRepository.instance.fetchYtmSyncStatus();
+    final st = res.status;
     final artists = st.connected
         ? await MusicRepository.instance.getYtmArtists()
         : const <YtmLibraryArtist>[];
@@ -63,6 +64,10 @@ class _YtmSyncSheetState extends State<YtmSyncSheet> {
       _status = st;
       _artists = artists;
       _loading = false;
+      if (res.error != null && res.error!.isNotEmpty) {
+        _bannerMessage = res.error;
+        _bannerIsError = true;
+      }
     });
   }
 

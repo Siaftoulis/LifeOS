@@ -146,15 +146,16 @@ class AuthService {
         }
         if (!kIsWeb && rememberMe) {
           await PreferencesService.setRememberMe(true);
-          await PreferencesService.setAuthToken(_token ?? '');
-          await PreferencesService.setRefreshToken(_refreshToken ?? '');
+          await PreferencesService.setTokens(
+            access: _token ?? '',
+            refresh: _refreshToken ?? '',
+          );
           await PreferencesService.setUserProfileJson(
             currentUser.value != null ? jsonEncode(currentUser.value!.toJson()) : '',
           );
         } else {
           await PreferencesService.setRememberMe(false);
-          await PreferencesService.setAuthToken('');
-          await PreferencesService.setRefreshToken('');
+          await PreferencesService.setTokens(access: '', refresh: '');
           await PreferencesService.setUserProfileJson('');
         }
         return true;
@@ -180,6 +181,10 @@ class AuthService {
       }
       return false;
     } catch (e) {
+      if (e is ApiHttpException && e.statusCode == 401) {
+        debugPrint('Session validation rejected (401): ${e.message}');
+        return false;
+      }
       debugPrint('Session validation network check failed: $e');
       // Keep an already-authenticated remembered session offline for cached read-only data;
       // never create a new session on network error.
@@ -239,10 +244,13 @@ class AuthService {
         }
         if (newRefresh.isNotEmpty) {
           _refreshToken = newRefresh;
+          PreferencesService.refreshToken.value = newRefresh;
         }
         if (!kIsWeb && PreferencesService.rememberMe.value) {
-          await PreferencesService.setAuthToken(_token ?? '');
-          await PreferencesService.setRefreshToken(_refreshToken ?? '');
+          await PreferencesService.setTokens(
+            access: _token ?? '',
+            refresh: _refreshToken ?? '',
+          );
         }
         if (res['user'] is Map) {
           currentUser.value = UserProfile.fromJson(Map<String, dynamic>.from(res['user']));
@@ -285,8 +293,7 @@ class AuthService {
     currentUser.value = null;
     oauthClearToken();
     await PreferencesService.setRememberMe(false);
-    await PreferencesService.setAuthToken('');
-    await PreferencesService.setRefreshToken('');
+    await PreferencesService.setTokens(access: '', refresh: '');
     await PreferencesService.setUserProfileJson('');
   }
 

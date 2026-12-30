@@ -69,6 +69,9 @@ func TestWithAuthGate(t *testing.T) {
 		if rec.Code != c.wantStatus {
 			t.Errorf("%s: got %d, want %d", c.name, rec.Code, c.wantStatus)
 		}
+		if c.wantStatus == http.StatusUnauthorized && rec.Header().Get("X-LifeOS-Auth-Error") != "invalid_session" {
+			t.Errorf("%s: missing X-LifeOS-Auth-Error header, got %q", c.name, rec.Header().Get("X-LifeOS-Auth-Error"))
+		}
 	}
 }
 
