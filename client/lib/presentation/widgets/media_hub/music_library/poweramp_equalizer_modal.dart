@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -55,6 +56,8 @@ class PowerampEqualizerModal extends StatefulWidget {
 class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
   final _dsp = AudioDspService.instance;
   final _faderScrollCtrl = ScrollController();
+  StreamSubscription<void>? _dspSub;
+  bool _isSyncingFromSelf = false;
 
   late int _eqMode; // 0 = EQ, 1 = Tone, 2 = Spatial
   late bool _eqEnabled;
@@ -105,12 +108,14 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
     _fineTuneBandNotifier = ValueNotifier(null);
     _viewportNotifier = ValueNotifier((start: 0.0, end: 1.0));
 
+    _dspSub = _dsp.onDspChanged.listen((_) => _pullFromDsp());
     _faderScrollCtrl.addListener(_onFaderScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) => _onFaderScroll());
   }
 
   @override
   void dispose() {
+    _dspSub?.cancel();
     _dsp.flush();
     _faderScrollCtrl.removeListener(_onFaderScroll);
     _faderScrollCtrl.dispose();
@@ -127,6 +132,55 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
     _fineTuneBandNotifier.dispose();
     _viewportNotifier.dispose();
     super.dispose();
+  }
+
+  void _pullFromDsp() {
+    if (!mounted || _isSyncingFromSelf) return;
+    final boolToggled = _eqEnabled != _dsp.enabled ||
+        _toneEnabled != _dsp.toneEnabled ||
+        _limiterEnabled != _dsp.limiterEnabled ||
+        _autoPreamp != _dsp.autoPreamp;
+    bool curveChanged = false;
+    for (int i = 0; i < 10; i++) {
+      final v = i < _dsp.bands.length ? _dsp.bands[i] : 0.0;
+      if ((_bands[i] - v).abs() > 0.001) {
+        _bands[i] = v;
+        _bandNotifiers[i].value = v;
+        curveChanged = true;
+      }
+    }
+    if ((_preampNotifier.value - _dsp.preamp).abs() > 0.001) {
+      _preampNotifier.value = _dsp.preamp;
+      curveChanged = true;
+    }
+    if ((_bassNotifier.value - _dsp.bassBoost).abs() > 0.001) {
+      _bassNotifier.value = _dsp.bassBoost;
+      curveChanged = true;
+    }
+    if ((_trebleNotifier.value - _dsp.trebleBoost).abs() > 0.001) {
+      _trebleNotifier.value = _dsp.trebleBoost;
+      curveChanged = true;
+    }
+    if ((_spatialNotifier.value - _dsp.spatial3d).abs() > 0.001) {
+      _spatialNotifier.value = _dsp.spatial3d;
+    }
+    if (curveChanged || boolToggled) {
+      _presetNotifier.value = _matchPreset(
+        _bands,
+        _preampNotifier.value,
+        _bassNotifier.value,
+        _trebleNotifier.value,
+      );
+      _curveRevision.value++;
+    }
+    if (boolToggled) {
+      setState(() {
+        _eqEnabled = _dsp.enabled;
+        _toneEnabled = _dsp.toneEnabled;
+        _limiterEnabled = _dsp.limiterEnabled;
+        _autoPreamp = _dsp.autoPreamp;
+      });
+    }
   }
 
   void _onFaderScroll() {
@@ -174,18 +228,23 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
   }
 
   void _syncDsp({bool deferIo = false}) {
-    _dsp.updateSettings(
-      enabled: _eqEnabled,
-      toneEnabled: _toneEnabled,
-      limiterEnabled: _limiterEnabled,
-      autoPreamp: _autoPreamp,
-      preamp: _preampNotifier.value,
-      bassBoost: _bassNotifier.value,
-      trebleBoost: _trebleNotifier.value,
-      spatial3d: _spatialNotifier.value,
-      bands: _bands,
-      deferIo: deferIo,
-    );
+    _isSyncingFromSelf = true;
+    try {
+      _dsp.updateSettings(
+        enabled: _eqEnabled,
+        toneEnabled: _toneEnabled,
+        limiterEnabled: _limiterEnabled,
+        autoPreamp: _autoPreamp,
+        preamp: _preampNotifier.value,
+        bassBoost: _bassNotifier.value,
+        trebleBoost: _trebleNotifier.value,
+        spatial3d: _spatialNotifier.value,
+        bands: _bands,
+        deferIo: deferIo,
+      );
+    } finally {
+      _isSyncingFromSelf = false;
+    }
   }
 
   void _setBandValue(int index, double raw, {bool deferIo = true}) {
@@ -1623,8 +1682,10 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                               final unavailable = st.attached && !st.dynamicsActive;
                               return Text(
                                 unavailable
-                                    ? 'Requires DynamicsProcessing (unavailable on 5-band fallback)'
-                                    : 'Prevents clipping & distortion at high EQ gains',
+                                    ? 'Unavailable on legacy 5-band fallback engine'
+                                    : (_limiterEnabled
+                                        ? 'Active (-0.5 dBFS peak guard, zero compression below threshold)'
+                                        : 'Bypassed — high boosts may clip loud tracks'),
                                 style: TextStyle(
                                   color: unavailable ? skin.orange : skin.textMuted,
                                   fontSize: 10.5,
@@ -1665,11 +1726,14 @@ class _PowerampEqualizerModalState extends State<PowerampEqualizerModal> {
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                          Text(
-                            _autoPreamp
-                                ? 'Offsetting peak boost (${_dsp.autoPreampOffset.toStringAsFixed(1)} dB)'
-                                : 'Automatically lowers preamp to avoid headroom loss',
-                            style: TextStyle(color: skin.textMuted, fontSize: 10.5),
+                          ValueListenableBuilder<int>(
+                            valueListenable: _curveRevision,
+                            builder: (_, __, ___) => Text(
+                              _autoPreamp
+                                  ? 'Offsetting peak boost (${_dsp.autoPreampOffset.toStringAsFixed(1)} dB)'
+                                  : 'Off — full manual preamp gain (no hidden ducking)',
+                              style: TextStyle(color: skin.textMuted, fontSize: 10.5),
+                            ),
                           ),
                         ],
                       ),
@@ -2513,12 +2577,12 @@ class _IsolatedToneKnobState extends State<_IsolatedToneKnob> {
                   ),
                 ),
                 Text(
-                  '${(val * 100).round()}%',
+                  '+${(val * 10.5).toStringAsFixed(1)} dB',
                   style: TextStyle(
                     color: _dragging || val > 0.01
                         ? widget.color
                         : skin.textMuted,
-                    fontSize: 11.5,
+                    fontSize: 11,
                     fontFamily: 'monospace',
                     fontWeight: FontWeight.w700,
                   ),

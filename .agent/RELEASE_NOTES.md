@@ -1,3 +1,27 @@
+## LifeOS v2.2.9-q (Build #122)
+
+### Seek Bounce, Rapid-Skip & Streaming Stability
+* **Fixed Seek Bounce & Stale Recovery Races (`playback_controller.dart`)**: Added monotonic `_seekGen`, `_activeRecoveryId`, and a bounded seek guard window (`resolveSeekGuardPosition`) so stale pre-seek position ticks (such as a `38s` echo arriving after seeking to `4s`) never overwrite `_lastKnownPosition` or `persistPlaybackPosition`. Seeking during an active mid-track recovery now cancels the stale recovery and restarts directly at the new user target, post-`setUrl` resume seeks verify `seekGenAtLoad == _seekGen`, and seeking while `idle` stores the target offset cleanly instead of failing.
+* **Serialized Rapid Scrubbing (`playback_engine_io.dart`)**: Added `_seekGen` and a single-flight coalesced seek loop (`_seekInFlight` + `_queuedSeekPosition`) so rapid back-to-back seeks execute sequentially and always land on the latest user target without overlapping ExoPlayer calls. Pending seeks are cleared automatically on `setUrl()`, `switchToStandbyIfPreloaded()`, and `stop()`.
+* **Hardened Chunked Stream Proxy (`direct_chunked_stream_proxy_io.dart`)**: Bounded non-200/206 upstream `res.drain<void>()` calls with a 1-second timeout and `req.abort()` fallback, and tracked `bytesSent` against `expectedBodyBytes` so incomplete upstream loops abort the socket via `detachSocket(writeHeaders: false).destroy()` instead of closing with a truncated HTTP 206 `Content-Length`.
+* **Zero-Flicker Waveform Scrubber (`waveform_seekbar.dart`)**: Switched deterministic waveform generation to a synchronous deduplicated static helper (`generateDeterministicWaveform`) to remove spinner flashes and async rebuilds on track switches, added an optimistic seek hold (`1200ms` / `1500ms` arrival tolerance) so the scrubber never snaps back while waiting for ExoPlayer, cached `Paint` objects in `_WaveformPainter`, and included active/inactive colors in `shouldRepaint`.
+
+### Equalizer, Tone & Reverb Improvements
+* **Cross-View DSP Synchronization (`poweramp_equalizer_modal.dart`, `poweramp_tone_reverb_view.dart`)**: Subscribed both the Equalizer modal/embedded tab and the Tone & Reverb view to `AudioDspService.instance.onDspChanged` (with `_isSyncingFromSelf` guards) so changes stay synchronized everywhere without drag jitter.
+* **Real Tone Controls & Accurate Reverb Behavior (`poweramp_tone_reverb_view.dart`, `audio_dsp_service.dart`)**: Added Bass (`90 Hz`) and Treble (`9.5 kHz`) shelf EQ controls with `On/Off` and `Flat` buttons directly on the `Tone` tab, fixed `_resetReverb()` to call `AudioDspService.resetReverb()` (turning reverb off at `0%` mix instead of loading `Small Room`), added per-dial `defaultValue` for double-tap resets, wired `reverbPreDelayMix` into the desktop FFmpeg `aecho` early-reflection taps, and replaced misleading convolution reverb wording with accurate desktop/Android status notes.
+* **Accurate Headroom & dB Readouts (`poweramp_equalizer_modal.dart`)**: Updated the Dynamic Limiter subtitle to reflect the active `-0.5 dBFS` peak guard on the 64-bit engine, updated the Auto-Preamp Compensation subtitle reactively while dragging EQ bands (explicitly showing zero hidden ducking when off), and displayed real `+X.X dB` shelf gain on the Bass and Treble rotary knobs.
+
+### Plain-Language Download Manager Redesign
+* **Fixed Lost Queue Fields & Added Helpers (`music_models.dart`, `music_repository.dart`)**: Preserved `qualityMode` and `stage` inside `DownloadQueueItem.copyWith` and `MusicRepository.loadDownloadQueue()`, added `quality_mode` to `DownloadQueueCreate`, and introduced `friendlyQualityLabel`, `friendlyStatusLabel`, and `friendlyErrorMessage`.
+* **Clearer Download Options (`download_quality_dialog.dart`)**: Removed technical jargon and emojis, reorganized choices into `Save on This Device` (`Save for Offline Listening`) and `Save to Home Server Library` (`Best Available Quality` and `Quick Save`), moved lossless source setup to `Advanced quality sources`, and added YouTube `hqdefault.jpg` artwork fallback.
+* **Upgraded Downloads Sheet (`download_queue_sheet.dart`)**: Added live summary counts, filter chips (`All`, `Active`, `Failed`, `Saved`), pull-to-refresh and manual refresh, plain stage and `%`/MB progress readouts, 1-tap `Retry` for failed/cancelled items, `Retry Failed` bulk action, honestly labeled `Clear History`, friendly error messages with expandable technical details, and YouTube `hqdefault.jpg` artwork fallback.
+
+### Tests
+* Added `resolveSeekGuardPosition` unit tests in `client/test/music_midtrack_recovery_test.dart`.
+* Added `client/test/download_queue_and_dsp_test.dart` covering `DownloadQueueItem` `copyWith` preservation and plain-language helpers, `DownloadQueueCreate` `quality_mode` serialization, `WaveformSeekbar.generateDeterministicWaveform`, and `AudioDspService` `reverbPreDelayMix` filter wiring and `resetReverb()`.
+
+---
+
 ## LifeOS v2.2.9-p (Build #121)
 
 ### Manual Track Switching Stability & Interruption Guards

@@ -532,6 +532,7 @@ class DirectChunkedStreamProxy {
         return;
       }
 
+      int? expectedBodyBytes;
       if (isRangeReq &&
           !isFullOriginFallback &&
           total > 0 &&
@@ -542,14 +543,17 @@ class DirectChunkedStreamProxy {
           HttpHeaders.contentRangeHeader,
           'bytes $reqStart-$effectiveEnd/$total',
         );
-        resp.contentLength = effectiveEnd - reqStart + 1;
+        expectedBodyBytes = effectiveEnd - reqStart + 1;
+        resp.contentLength = expectedBodyBytes;
       } else if (total > 0 && !isRangeReq) {
         resp.statusCode = HttpStatus.ok;
+        expectedBodyBytes = total;
         resp.contentLength = total;
       } else if (isFullOriginFallback) {
         resp.statusCode = HttpStatus.ok;
         if (firstChunk.bytes.isNotEmpty) {
-          resp.contentLength = firstChunk.bytes.length;
+          expectedBodyBytes = firstChunk.bytes.length;
+          resp.contentLength = expectedBodyBytes;
         }
       } else {
         resp.statusCode = isRangeReq ? HttpStatus.partialContent : HttpStatus.ok;
@@ -557,6 +561,7 @@ class DirectChunkedStreamProxy {
 
       // Write the already-buffered first chunk to downstream WITHOUT upstream timeout.
       int pos = reqStart;
+      int bytesSent = 0;
       final firstWritten = await _writeDownstream(
         resp,
         firstChunk.bytes,
@@ -565,6 +570,7 @@ class DirectChunkedStreamProxy {
       );
       if (firstWritten < 0 || cancel.cancelled) return;
       pos += firstWritten;
+      bytesSent += firstWritten;
 
       // If a non-query-range origin answered 200 OK with the complete payload, done.
       if (isFullOriginFallback) {
@@ -572,6 +578,7 @@ class DirectChunkedStreamProxy {
         return;
       }
 
+      bool truncated = false;
       // Loop remaining bounded 512 KB chunks until EOF or requested end.
       while (!cancel.cancelled) {
         if (effectiveEnd != null && pos > effectiveEnd) break;
@@ -593,6 +600,7 @@ class DirectChunkedStreamProxy {
             (chunk.statusCode != HttpStatus.partialContent &&
                 chunk.statusCode != HttpStatus.ok) ||
             chunk.bytes.isEmpty) {
+          truncated = expectedBodyBytes != null && bytesSent < expectedBodyBytes;
           break;
         }
 
@@ -604,6 +612,7 @@ class DirectChunkedStreamProxy {
         );
         if (written <= 0 || cancel.cancelled) return;
         pos += written;
+        bytesSent += written;
 
         // If upstream returned fewer bytes than requested on an unknown-total
         // stream, we hit natural EOF.
@@ -614,7 +623,18 @@ class DirectChunkedStreamProxy {
       }
 
       if (!cancel.cancelled) {
-        await resp.close();
+        if (truncated) {
+          try {
+            final sock = await resp.detachSocket(writeHeaders: false);
+            sock.destroy();
+          } catch (_) {
+            try {
+              await resp.close();
+            } catch (_) {}
+          }
+        } else {
+          await resp.close();
+        }
       }
     } catch (e) {
       debugPrint('DirectChunkedStreamProxy request note: $e');
@@ -797,7 +817,13 @@ class DirectChunkedStreamProxy {
       final cl = res.contentLength;
 
       if (status != HttpStatus.ok && status != HttpStatus.partialContent) {
-        await res.drain<void>().catchError((_) {});
+        try {
+          await res.drain<void>().timeout(const Duration(seconds: 1));
+        } catch (_) {
+          try {
+            req.abort();
+          } catch (_) {}
+        }
         return _ChunkFetchResult(
           statusCode: status,
           bytes: Uint8List(0),

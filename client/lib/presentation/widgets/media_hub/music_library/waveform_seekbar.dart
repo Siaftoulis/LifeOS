@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -38,7 +39,8 @@ class BoundedWaveformCache {
   void clear() => _cache.clear();
 }
 
-/// An interactive audio waveform seekbar with real FFT-based visualization.
+/// An interactive audio waveform seekbar with optimistic seek hold and cached
+/// deterministic bar rendering for zero-flicker scrubbing and track switches.
 class WaveformSeekbar extends StatefulWidget {
   final Duration position;
   final Duration duration;
@@ -52,146 +54,8 @@ class WaveformSeekbar extends StatefulWidget {
   static final BoundedWaveformCache waveformCache =
       BoundedWaveformCache(maxCapacity: 100);
 
-  const WaveformSeekbar({
-    super.key,
-    required this.position,
-    required this.duration,
-    required this.onSeek,
-    required this.trackId,
-    this.audioUrl,
-    this.height = 48,
-    this.activeColor,
-    this.inactiveColor = const Color(0x33FFFFFF),
-  });
-
-  @override
-  State<WaveformSeekbar> createState() => _WaveformSeekbarState();
-}
-
-class _WaveformSeekbarState extends State<WaveformSeekbar> {
-  bool _isDragging = false;
-  double _dragFraction = 0.0;
-  List<double> _waveformSamples = [];
-  bool _isLoading = true;
-  String? _lastAudioUrl;
-
-  @override
-  void initState() {
-    super.initState();
-    final cached = WaveformSeekbar.waveformCache.get(widget.trackId);
-    if (cached != null) {
-      _waveformSamples = cached;
-      _isLoading = false;
-      _lastAudioUrl = widget.audioUrl;
-    } else {
-      _generateWaveform();
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant WaveformSeekbar oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.trackId != widget.trackId ||
-        oldWidget.audioUrl != widget.audioUrl) {
-      final cached = WaveformSeekbar.waveformCache.get(widget.trackId);
-      if (cached != null) {
-        _waveformSamples = cached;
-        _isLoading = false;
-        _lastAudioUrl = widget.audioUrl;
-      } else {
-        _generateWaveform();
-      }
-    }
-  }
-
-  Future<void> _generateWaveform() async {
-    final cached = WaveformSeekbar.waveformCache.get(widget.trackId);
-    if (cached != null) {
-      if (mounted) {
-        setState(() {
-          _waveformSamples = cached;
-          _isLoading = false;
-          _lastAudioUrl = widget.audioUrl;
-        });
-      } else {
-        _waveformSamples = cached;
-        _isLoading = false;
-      }
-      return;
-    }
-
-    if (widget.audioUrl == null || widget.audioUrl!.isEmpty) {
-      _setFakeWaveform();
-      return;
-    }
-
-    // Only regenerate if URL changed
-    if (widget.audioUrl == _lastAudioUrl && _waveformSamples.isNotEmpty) {
-      _setLoading(false);
-      return;
-    }
-
-    _setLoading(true);
-    _lastAudioUrl = widget.audioUrl;
-
-    try {
-      final samples = await _computeRealWaveform(widget.audioUrl!);
-      WaveformSeekbar.waveformCache.put(widget.trackId, samples);
-      if (mounted) {
-        setState(() {
-          _waveformSamples = samples;
-          _isLoading = false;
-        });
-      }
-    } catch (e) {
-      debugPrint('Waveform generation failed: $e');
-      if (mounted) {
-        _setFakeWaveform();
-      }
-    }
-  }
-
-  void _setFakeWaveform() {
-    // Fallback deterministic waveform
-    final seed = widget.trackId.hashCode;
-    final random = math.Random(seed);
-    const int barCount = 70;
-    final samples = <double>[];
-
-    double prev = 0.4;
-    for (int i = 0; i < barCount; i++) {
-      final noise = (random.nextDouble() - 0.5) * 0.4;
-      final wave = math.sin(i / barCount * math.pi * 3) * 0.25;
-      double val =
-          (prev * 0.6 + (0.35 + wave + noise) * 0.4).clamp(0.12, 1.0);
-      if (i < 5) val *= (i + 1) / 6.0;
-      if (i > barCount - 6) val *= (barCount - i) / 6.0;
-      samples.add(val.clamp(0.1, 1.0));
-      prev = val;
-    }
-    WaveformSeekbar.waveformCache.put(widget.trackId, samples);
-    _setState(() {
-      _waveformSamples = samples;
-      _isLoading = false;
-    });
-  }
-
-  Future<List<double>> _computeRealWaveform(String audioUrl) async {
-    // For local files, we can try to decode and analyze
-    // For remote URLs, we fall back to deterministic generation
-    // since we can't easily decode remote streams in Flutter
-    
-    if (!audioUrl.startsWith('file:') && audioUrl.startsWith('http')) {
-      // Remote stream - use deterministic but seeded by trackId
-      return _generateDeterministicWaveform(widget.trackId);
-    }
-
-    // For local files, we could use audio_waveforms package
-    // but it requires native setup. For now, use deterministic.
-    return _generateDeterministicWaveform(widget.trackId);
-  }
-
-  List<double> _generateDeterministicWaveform(String trackId) {
+  /// Generates a deterministic 70-bar waveform seeded by [trackId].
+  static List<double> generateDeterministicWaveform(String trackId) {
     final seed = trackId.hashCode;
     final random = math.Random(seed);
     const int barCount = 70;
@@ -211,37 +75,114 @@ class _WaveformSeekbarState extends State<WaveformSeekbar> {
     return samples;
   }
 
-  void _setLoading(bool loading) {
-    if (mounted) {
-      setState(() => _isLoading = loading);
+  const WaveformSeekbar({
+    super.key,
+    required this.position,
+    required this.duration,
+    required this.onSeek,
+    required this.trackId,
+    this.audioUrl,
+    this.height = 48,
+    this.activeColor,
+    this.inactiveColor = const Color(0x33FFFFFF),
+  });
+
+  @override
+  State<WaveformSeekbar> createState() => _WaveformSeekbarState();
+}
+
+class _WaveformSeekbarState extends State<WaveformSeekbar> {
+  static const Duration _optimisticHoldDuration = Duration(milliseconds: 1200);
+  static const int _optimisticAckToleranceMs = 1500;
+
+  bool _isDragging = false;
+  double _dragFraction = 0.0;
+  int? _optimisticPositionMs;
+  Timer? _optimisticTimer;
+  List<double> _waveformSamples = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _waveformSamples = _loadOrCreateWaveform(widget.trackId);
+  }
+
+  @override
+  void didUpdateWidget(covariant WaveformSeekbar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.trackId != widget.trackId) {
+      _waveformSamples = _loadOrCreateWaveform(widget.trackId);
+      _clearOptimisticSeek();
+      return;
+    }
+    if (_optimisticPositionMs != null && !_isDragging) {
+      final diff = (widget.position.inMilliseconds - _optimisticPositionMs!).abs();
+      if (diff <= _optimisticAckToleranceMs) {
+        _clearOptimisticSeek();
+      }
     }
   }
 
-  void _setState(VoidCallback fn) {
-    if (mounted) setState(fn);
+  @override
+  void dispose() {
+    _optimisticTimer?.cancel();
+    super.dispose();
+  }
+
+  List<double> _loadOrCreateWaveform(String trackId) {
+    final cached = WaveformSeekbar.waveformCache.get(trackId);
+    if (cached != null) return cached;
+    final generated = WaveformSeekbar.generateDeterministicWaveform(trackId);
+    WaveformSeekbar.waveformCache.put(trackId, generated);
+    return generated;
+  }
+
+  void _clearOptimisticSeek() {
+    _optimisticTimer?.cancel();
+    _optimisticTimer = null;
+    _optimisticPositionMs = null;
+  }
+
+  void _commitSeek(int targetMs) {
+    final clamped = widget.duration.inMilliseconds > 0
+        ? targetMs.clamp(0, widget.duration.inMilliseconds)
+        : math.max(0, targetMs);
+    _optimisticTimer?.cancel();
+    setState(() {
+      _isDragging = false;
+      _optimisticPositionMs = clamped;
+    });
+    _optimisticTimer = Timer(_optimisticHoldDuration, () {
+      if (mounted && _optimisticPositionMs != null) {
+        setState(() => _optimisticPositionMs = null);
+      }
+    });
+    widget.onSeek(Duration(milliseconds: clamped));
   }
 
   void _handleSeek(double dx, double width) {
     if (widget.duration <= Duration.zero || width <= 0) return;
     final fraction = (dx / width).clamp(0.0, 1.0);
     final targetMs = (fraction * widget.duration.inMilliseconds).round();
-    widget.onSeek(Duration(milliseconds: targetMs));
+    _commitSeek(targetMs);
   }
 
   @override
   Widget build(BuildContext context) {
     final effectiveActive = widget.activeColor ?? context.skin.accent;
-    final currentMs = widget.duration.inMilliseconds > 0
+    final durMs = widget.duration.inMilliseconds;
+    final rawMs = _optimisticPositionMs ?? widget.position.inMilliseconds;
+    final currentMs = durMs > 0
         ? (_isDragging
-            ? (_dragFraction * widget.duration.inMilliseconds).round()
-            : widget.position.inMilliseconds.clamp(0, widget.duration.inMilliseconds))
+            ? (_dragFraction * durMs).round()
+            : rawMs.clamp(0, durMs))
         : 0;
 
-    final progressFraction = widget.duration.inMilliseconds > 0
-        ? (_isDragging ? _dragFraction : (currentMs / widget.duration.inMilliseconds)).clamp(0.0, 1.0)
+    final progressFraction = durMs > 0
+        ? (_isDragging ? _dragFraction : (currentMs / durMs)).clamp(0.0, 1.0)
         : 0.0;
 
-    final remaining = widget.duration - Duration(milliseconds: currentMs);
+    final remaining = Duration(milliseconds: math.max(0, durMs - currentMs));
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -251,25 +192,41 @@ class _WaveformSeekbarState extends State<WaveformSeekbar> {
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
               onHorizontalDragStart: (details) {
-                if (widget.duration <= Duration.zero || constraints.maxWidth <= 0) return;
+                if (widget.duration <= Duration.zero ||
+                    constraints.maxWidth <= 0) {
+                  return;
+                }
+                _optimisticTimer?.cancel();
                 setState(() {
                   _isDragging = true;
-                  _dragFraction = (details.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0);
+                  _optimisticPositionMs = null;
+                  _dragFraction = (details.localPosition.dx /
+                          constraints.maxWidth)
+                      .clamp(0.0, 1.0);
                 });
               },
               onHorizontalDragUpdate: (details) {
                 if (!_isDragging || constraints.maxWidth <= 0) return;
                 setState(() {
-                  _dragFraction = (details.localPosition.dx / constraints.maxWidth).clamp(0.0, 1.0);
+                  _dragFraction = (details.localPosition.dx /
+                          constraints.maxWidth)
+                      .clamp(0.0, 1.0);
                 });
               },
-              onHorizontalDragEnd: (details) {
+              onHorizontalDragEnd: (_) {
                 if (!_isDragging) return;
                 if (widget.duration > Duration.zero) {
-                  final targetMs = (_dragFraction * widget.duration.inMilliseconds).round();
-                  widget.onSeek(Duration(milliseconds: targetMs));
+                  final targetMs =
+                      (_dragFraction * widget.duration.inMilliseconds).round();
+                  _commitSeek(targetMs);
+                } else {
+                  setState(() => _isDragging = false);
                 }
-                setState(() => _isDragging = false);
+              },
+              onHorizontalDragCancel: () {
+                if (_isDragging) {
+                  setState(() => _isDragging = false);
+                }
               },
               onTapUp: (details) {
                 _handleSeek(details.localPosition.dx, constraints.maxWidth);
@@ -277,27 +234,16 @@ class _WaveformSeekbarState extends State<WaveformSeekbar> {
               child: SizedBox(
                 height: widget.height,
                 width: double.infinity,
-                child: _isLoading
-                    ? Center(
-                        child: SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: effectiveActive,
-                          ),
-                        ),
-                      )
-                    : CustomPaint(
-                        size: Size(double.infinity, widget.height),
-                        painter: _WaveformPainter(
-                          samples: _waveformSamples,
-                          progress: progressFraction,
-                          activeColor: effectiveActive,
-                          inactiveColor: widget.inactiveColor,
-                          isDragging: _isDragging,
-                        ),
-                      ),
+                child: CustomPaint(
+                  size: Size(double.infinity, widget.height),
+                  painter: _WaveformPainter(
+                    samples: _waveformSamples,
+                    progress: progressFraction,
+                    activeColor: effectiveActive,
+                    inactiveColor: widget.inactiveColor,
+                    isDragging: _isDragging,
+                  ),
+                ),
               ),
             );
           },
@@ -338,82 +284,77 @@ class _WaveformPainter extends CustomPainter {
   final Color inactiveColor;
   final bool isDragging;
 
+  final Paint _activePaint;
+  final Paint _inactivePaint;
+  final Paint _activeGlowPaint;
+  final Paint _haloPaint;
+  final Paint _ringPaint;
+  final Paint _playheadPaint;
+
   _WaveformPainter({
     required this.samples,
     required this.progress,
     required this.activeColor,
     required this.inactiveColor,
     required this.isDragging,
-  });
+  })  : _activePaint = Paint()
+          ..color = activeColor
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.fill,
+        _inactivePaint = Paint()
+          ..color = inactiveColor
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.fill,
+        _activeGlowPaint = Paint()
+          ..color = activeColor.withValues(alpha: 0.24)
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.fill,
+        _haloPaint = Paint()
+          ..color = activeColor.withValues(alpha: isDragging ? 0.30 : 0.20)
+          ..style = PaintingStyle.fill,
+        _ringPaint = Paint()
+          ..color = activeColor.withValues(alpha: 0.85)
+          ..style = PaintingStyle.fill,
+        _playheadPaint = Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.fill;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (samples.isEmpty) return;
+    if (samples.isEmpty || size.width <= 0 || size.height <= 0) return;
 
-    final barWidth = (size.width / samples.length) * 0.65;
-    final barSpacing = (size.width / samples.length) * 0.35;
-    final totalBarStep = barWidth + barSpacing;
-
+    final step = size.width / samples.length;
+    final barWidth = step * 0.65;
+    final halfBar = barWidth / 2;
     final centerY = size.height / 2;
     final currentProgressX = progress * size.width;
-
-    final activePaint = Paint()
-      ..color = activeColor
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.fill;
-
-    final inactivePaint = Paint()
-      ..color = inactiveColor
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.fill;
-
-    final activeGlowPaint = Paint()
-      ..color = activeColor.withValues(alpha: 0.24)
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.fill;
+    final radius = Radius.circular(halfBar);
 
     for (int i = 0; i < samples.length; i++) {
-      final x = i * totalBarStep + (barWidth / 2);
+      final x = i * step + halfBar;
       final height = samples[i] * (size.height * 0.9);
-      final top = centerY - (height / 2);
-      final bottom = centerY + (height / 2);
+      final halfH = height / 2;
 
       final rect = RRect.fromRectAndRadius(
-        Rect.fromLTRB(x - (barWidth / 2), top, x + (barWidth / 2), bottom),
-        Radius.circular(barWidth / 2),
+        Rect.fromLTRB(x - halfBar, centerY - halfH, x + halfBar, centerY + halfH),
+        radius,
       );
 
       if (x <= currentProgressX) {
         if (isDragging) {
-          canvas.drawRRect(rect.inflate(1.2), activeGlowPaint);
+          canvas.drawRRect(rect.inflate(1.2), _activeGlowPaint);
         }
-        canvas.drawRRect(rect, activePaint);
+        canvas.drawRRect(rect, _activePaint);
       } else {
-        canvas.drawRRect(rect, inactivePaint);
+        canvas.drawRRect(rect, _inactivePaint);
       }
     }
 
-    // Draw scrubber playhead indicator (zero blur)
     if (progress > 0) {
-      final playheadPaint = Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.fill;
-
-      canvas.drawCircle(
-        Offset(currentProgressX, centerY),
-        isDragging ? 10.5 : 7.0,
-        Paint()..color = activeColor.withValues(alpha: isDragging ? 0.30 : 0.20),
-      );
-      canvas.drawCircle(
-        Offset(currentProgressX, centerY),
-        isDragging ? 7.0 : 4.8,
-        Paint()..color = activeColor.withValues(alpha: 0.85),
-      );
-      canvas.drawCircle(
-        Offset(currentProgressX, centerY),
-        isDragging ? 4.8 : 3.0,
-        playheadPaint,
-      );
+      final center = Offset(currentProgressX, centerY);
+      canvas.drawCircle(center, isDragging ? 10.5 : 7.0, _haloPaint);
+      canvas.drawCircle(center, isDragging ? 7.0 : 4.8, _ringPaint);
+      canvas.drawCircle(center, isDragging ? 4.8 : 3.0, _playheadPaint);
     }
   }
 
@@ -421,6 +362,8 @@ class _WaveformPainter extends CustomPainter {
   bool shouldRepaint(covariant _WaveformPainter oldDelegate) {
     return oldDelegate.progress != progress ||
         oldDelegate.isDragging != isDragging ||
+        oldDelegate.activeColor != activeColor ||
+        oldDelegate.inactiveColor != inactiveColor ||
         oldDelegate.samples != samples;
   }
 }

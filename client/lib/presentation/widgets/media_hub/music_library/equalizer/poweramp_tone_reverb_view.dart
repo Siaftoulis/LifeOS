@@ -1,11 +1,13 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../../../core/audio_dsp_service.dart';
 import '../../../../../theme/app_skin_manager.dart';
 import 'eq_painters.dart';
 
-/// Smooth, skin-reactive Tone & Reverb view with throttled DSP updates and
-/// isolated RepaintBoundary rotary dials.
+/// Smooth, skin-reactive Tone (Bass/Treble Shelf EQ) & Room Reverb view with
+/// live AudioDspService synchronization and isolated RepaintBoundary dials.
 class PowerampToneReverbView extends StatefulWidget {
   const PowerampToneReverbView({super.key});
 
@@ -15,10 +17,16 @@ class PowerampToneReverbView extends StatefulWidget {
 
 class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
   final _dsp = AudioDspService.instance;
+  StreamSubscription<void>? _dspSub;
+  bool _isSyncingFromSelf = false;
 
+  late bool _eqEnabled;
+  late bool _toneEnabled;
   late bool _reverbEnabled;
   late String _preset;
 
+  late final ValueNotifier<double> _bass;
+  late final ValueNotifier<double> _treble;
   late final ValueNotifier<double> _damp;
   late final ValueNotifier<double> _filter;
   late final ValueNotifier<double> _fade;
@@ -31,8 +39,12 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
   @override
   void initState() {
     super.initState();
+    _eqEnabled = _dsp.enabled;
+    _toneEnabled = _dsp.toneEnabled;
     _reverbEnabled = _dsp.reverbEnabled;
     _preset = _dsp.reverbPreset;
+    _bass = ValueNotifier(_dsp.bassBoost);
+    _treble = ValueNotifier(_dsp.trebleBoost);
     _damp = ValueNotifier(_dsp.reverbDamp);
     _filter = ValueNotifier(_dsp.reverbFilter);
     _fade = ValueNotifier(_dsp.reverbFade);
@@ -41,11 +53,15 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
     _size = ValueNotifier(_dsp.reverbSize);
     _mix = ValueNotifier(_dsp.reverbMix);
     _presetLabel = ValueNotifier(_preset);
+    _dspSub = _dsp.onDspChanged.listen((_) => _pullFromDsp());
   }
 
   @override
   void dispose() {
+    _dspSub?.cancel();
     _dsp.flush();
+    _bass.dispose();
+    _treble.dispose();
     _damp.dispose();
     _filter.dispose();
     _fade.dispose();
@@ -57,19 +73,64 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
     super.dispose();
   }
 
+  void _pullFromDsp() {
+    if (!mounted || _isSyncingFromSelf) return;
+    final stateChanged = _eqEnabled != _dsp.enabled ||
+        _toneEnabled != _dsp.toneEnabled ||
+        _reverbEnabled != _dsp.reverbEnabled ||
+        _preset != _dsp.reverbPreset;
+    _bass.value = _dsp.bassBoost;
+    _treble.value = _dsp.trebleBoost;
+    _damp.value = _dsp.reverbDamp;
+    _filter.value = _dsp.reverbFilter;
+    _fade.value = _dsp.reverbFade;
+    _preDelay.value = _dsp.reverbPreDelay;
+    _preDelayMix.value = _dsp.reverbPreDelayMix;
+    _size.value = _dsp.reverbSize;
+    _mix.value = _dsp.reverbMix;
+    _presetLabel.value = _dsp.reverbPreset;
+    if (stateChanged) {
+      setState(() {
+        _eqEnabled = _dsp.enabled;
+        _toneEnabled = _dsp.toneEnabled;
+        _reverbEnabled = _dsp.reverbEnabled;
+        _preset = _dsp.reverbPreset;
+      });
+    }
+  }
+
+  void _syncTone({bool deferIo = false}) {
+    _isSyncingFromSelf = true;
+    try {
+      _dsp.updateSettings(
+        toneEnabled: _toneEnabled,
+        bassBoost: _bass.value,
+        trebleBoost: _treble.value,
+        deferIo: deferIo,
+      );
+    } finally {
+      _isSyncingFromSelf = false;
+    }
+  }
+
   void _syncFromNotifiers({bool deferIo = false}) {
-    _dsp.updateSettings(
-      reverbEnabled: _reverbEnabled,
-      reverbDamp: _damp.value,
-      reverbFilter: _filter.value,
-      reverbFade: _fade.value,
-      reverbPreDelay: _preDelay.value,
-      reverbPreDelayMix: _preDelayMix.value,
-      reverbSize: _size.value,
-      reverbMix: _mix.value,
-      reverbPreset: _preset,
-      deferIo: deferIo,
-    );
+    _isSyncingFromSelf = true;
+    try {
+      _dsp.updateSettings(
+        reverbEnabled: _reverbEnabled,
+        reverbDamp: _damp.value,
+        reverbFilter: _filter.value,
+        reverbFade: _fade.value,
+        reverbPreDelay: _preDelay.value,
+        reverbPreDelayMix: _preDelayMix.value,
+        reverbSize: _size.value,
+        reverbMix: _mix.value,
+        reverbPreset: _preset,
+        deferIo: deferIo,
+      );
+    } finally {
+      _isSyncingFromSelf = false;
+    }
   }
 
   void _markCustom() {
@@ -81,7 +142,12 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
 
   void _selectPreset(String name) {
     HapticFeedback.selectionClick();
-    _dsp.applyReverbPreset(name);
+    _isSyncingFromSelf = true;
+    try {
+      _dsp.applyReverbPreset(name);
+    } finally {
+      _isSyncingFromSelf = false;
+    }
     setState(() {
       _preset = name;
       _presetLabel.value = name;
@@ -95,7 +161,39 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
     });
   }
 
-  void _reset() => _selectPreset('Small Room');
+  void _resetReverb() {
+    HapticFeedback.mediumImpact();
+    _isSyncingFromSelf = true;
+    try {
+      _dsp.resetReverb();
+    } finally {
+      _isSyncingFromSelf = false;
+    }
+    setState(() {
+      _reverbEnabled = _dsp.reverbEnabled;
+      _preset = _dsp.reverbPreset;
+      _presetLabel.value = _preset;
+      _damp.value = _dsp.reverbDamp;
+      _filter.value = _dsp.reverbFilter;
+      _fade.value = _dsp.reverbFade;
+      _preDelay.value = _dsp.reverbPreDelay;
+      _preDelayMix.value = _dsp.reverbPreDelayMix;
+      _size.value = _dsp.reverbSize;
+      _mix.value = _dsp.reverbMix;
+    });
+  }
+
+  void _resetTone() {
+    HapticFeedback.mediumImpact();
+    _bass.value = 0.0;
+    _treble.value = 0.0;
+    _syncTone();
+  }
+
+  bool get _isDesktopReverbPlatform =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.linux);
 
   void _showPresetPicker(AppSkin skin) {
     showModalBottomSheet(
@@ -166,13 +264,147 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
+    final toneActive = _eqEnabled && _toneEnabled;
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // Real Bass & Treble Shelf Controls on the Tone tab
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+            decoration: BoxDecoration(
+              color: skin.bg1,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: toneActive
+                    ? skin.accent.withValues(alpha: 0.25)
+                    : skin.fg.withValues(alpha: 0.07),
+              ),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'TONE SHELF EQ',
+                            style: TextStyle(
+                              color: skin.fg,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                          Text(
+                            toneActive
+                                ? 'Bass 90 Hz · Treble 9.5 kHz (up to +10.5 dB)'
+                                : (_eqEnabled
+                                    ? 'Tone bypassed'
+                                    : 'Turn on main EQ to enable Tone'),
+                            style: TextStyle(color: skin.textMuted, fontSize: 10.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _buildPillButton(
+                      label: _toneEnabled ? 'On' : 'Off',
+                      isActive: toneActive,
+                      skin: skin,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _toneEnabled = !_toneEnabled);
+                        _syncTone();
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                    _buildPillButton(
+                      label: 'Flat',
+                      isActive: false,
+                      skin: skin,
+                      onTap: _resetTone,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Opacity(
+                  opacity: toneActive ? 1.0 : 0.40,
+                  child: IgnorePointer(
+                    ignoring: !toneActive,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _IsolatedReverbDial(
+                          label: 'Bass',
+                          notifier: _bass,
+                          skin: skin,
+                          accentColor: skin.aqua,
+                          size: 84,
+                          defaultValue: 0.0,
+                          valueFormatter: (v) => '+${(v * 10.5).toStringAsFixed(1)} dB',
+                          onChanged: (_) => _syncTone(deferIo: true),
+                          onChangeEnd: () => _dsp.flush(),
+                        ),
+                        _IsolatedReverbDial(
+                          label: 'Treble',
+                          notifier: _treble,
+                          skin: skin,
+                          accentColor: skin.yellow,
+                          size: 84,
+                          defaultValue: 0.0,
+                          valueFormatter: (v) => '+${(v * 10.5).toStringAsFixed(1)} dB',
+                          onChanged: (_) => _syncTone(deferIo: true),
+                          onChangeEnd: () => _dsp.flush(),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // Reverb header & controls
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'ROOM REVERB',
+                      style: TextStyle(
+                        color: skin.fg,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    Text(
+                      _isDesktopReverbPlatform
+                          ? 'Active on Desktop (libmpv multi-tap echo)'
+                          : 'Desktop only — not applied in Android audio chain',
+                      style: TextStyle(
+                        color: _isDesktopReverbPlatform
+                            ? skin.textMuted
+                            : skin.orange,
+                        fontSize: 10.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
           Container(
             padding: const EdgeInsets.fromLTRB(12, 18, 12, 18),
             decoration: BoxDecoration(
@@ -191,7 +423,8 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                         label: 'Damp',
                         notifier: _damp,
                         skin: skin,
-                        onChanged: (v) {
+                        defaultValue: 0.50,
+                        onChanged: (_) {
                           _markCustom();
                           _syncFromNotifiers(deferIo: true);
                         },
@@ -201,7 +434,8 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                         label: 'Filter',
                         notifier: _filter,
                         skin: skin,
-                        onChanged: (v) {
+                        defaultValue: 0.50,
+                        onChanged: (_) {
                           _markCustom();
                           _syncFromNotifiers(deferIo: true);
                         },
@@ -211,7 +445,8 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                         label: 'Fade',
                         notifier: _fade,
                         skin: skin,
-                        onChanged: (v) {
+                        defaultValue: 0.50,
+                        onChanged: (_) {
                           _markCustom();
                           _syncFromNotifiers(deferIo: true);
                         },
@@ -227,7 +462,8 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                         label: 'Pre-Delay',
                         notifier: _preDelay,
                         skin: skin,
-                        onChanged: (v) {
+                        defaultValue: 0.10,
+                        onChanged: (_) {
                           _markCustom();
                           _syncFromNotifiers(deferIo: true);
                         },
@@ -237,7 +473,8 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                         label: 'Delay Mix',
                         notifier: _preDelayMix,
                         skin: skin,
-                        onChanged: (v) {
+                        defaultValue: 0.30,
+                        onChanged: (_) {
                           _markCustom();
                           _syncFromNotifiers(deferIo: true);
                         },
@@ -247,7 +484,8 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                         label: 'Size',
                         notifier: _size,
                         skin: skin,
-                        onChanged: (v) {
+                        defaultValue: 0.50,
+                        onChanged: (_) {
                           _markCustom();
                           _syncFromNotifiers(deferIo: true);
                         },
@@ -260,16 +498,15 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
             ),
           ),
 
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
 
-          // Controls & Presets Row (Wrap prevents overflow on narrow screens)
           Wrap(
             spacing: 8,
             runSpacing: 8,
             alignment: WrapAlignment.center,
             children: [
               _buildPillButton(
-                label: 'Reverb',
+                label: _reverbEnabled ? 'Reverb On' : 'Reverb Off',
                 isActive: _reverbEnabled,
                 skin: skin,
                 onTap: () {
@@ -289,15 +526,15 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                 ),
               ),
               _buildPillButton(
-                label: 'Reset',
+                label: 'Reset Off',
                 isActive: false,
                 skin: skin,
-                onTap: _reset,
+                onTap: _resetReverb,
               ),
             ],
           ),
 
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
 
           // Large Mix dial card
           Container(
@@ -341,7 +578,7 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Double-tap to reset',
+                            'Double-tap dial to reset to 0%',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -358,9 +595,10 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
                     label: '',
                     showValue: false,
                     size: 92,
+                    defaultValue: 0.0,
                     notifier: _mix,
                     skin: skin,
-                    onChanged: (v) {
+                    onChanged: (_) {
                       _markCustom();
                       _syncFromNotifiers(deferIo: true);
                     },
@@ -373,11 +611,14 @@ class _PowerampToneReverbViewState extends State<PowerampToneReverbView> {
 
           const SizedBox(height: 12),
           Text(
-            'Note: full convolution reverb applies on desktop (libmpv).',
+            _isDesktopReverbPlatform
+                ? 'Room reverb uses multi-tap damped echo (aecho + lowpass) on desktop. Double-tap any dial to restore its default.'
+                : 'Android currently runs the 64-bit 10-band EQ, Bass/Treble shelves, Spatial 3D & Limiter for zero-artifact background playback.',
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: skin.textMuted.withValues(alpha: 0.75),
+              color: skin.textMuted.withValues(alpha: 0.78),
               fontSize: 10.5,
+              height: 1.35,
             ),
           ),
         ],
@@ -442,6 +683,9 @@ class _IsolatedReverbDial extends StatefulWidget {
   final VoidCallback onChangeEnd;
   final double size;
   final bool showValue;
+  final double defaultValue;
+  final Color? accentColor;
+  final String Function(double)? valueFormatter;
 
   const _IsolatedReverbDial({
     required this.label,
@@ -451,6 +695,9 @@ class _IsolatedReverbDial extends StatefulWidget {
     required this.onChangeEnd,
     this.size = 76,
     this.showValue = true,
+    this.defaultValue = 0.50,
+    this.accentColor,
+    this.valueFormatter,
   });
 
   @override
@@ -472,6 +719,7 @@ class _IsolatedReverbDialState extends State<_IsolatedReverbDial> {
   @override
   Widget build(BuildContext context) {
     final skin = widget.skin;
+    final color = widget.accentColor ?? skin.accent;
     return RepaintBoundary(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -487,8 +735,9 @@ class _IsolatedReverbDialState extends State<_IsolatedReverbDial> {
         },
         onDoubleTap: () {
           HapticFeedback.selectionClick();
-          widget.notifier.value = 0.50;
-          widget.onChanged(0.50);
+          final target = widget.defaultValue.clamp(0.0, 1.0);
+          widget.notifier.value = target;
+          widget.onChanged(target);
           widget.onChangeEnd();
         },
         child: ValueListenableBuilder<double>(
@@ -502,7 +751,7 @@ class _IsolatedReverbDialState extends State<_IsolatedReverbDial> {
                 child: CustomPaint(
                   painter: KnobDialPainter(
                     fraction: val,
-                    color: skin.accent,
+                    color: color,
                     backgroundColor: skin.isOled ? const Color(0xFF141414) : skin.bg2,
                     showTicks: false,
                     isDragging: _dragging,
@@ -514,7 +763,7 @@ class _IsolatedReverbDialState extends State<_IsolatedReverbDial> {
                 Text(
                   widget.label,
                   style: TextStyle(
-                    color: _dragging ? skin.accent : skin.fg,
+                    color: _dragging ? color : skin.fg,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -523,9 +772,9 @@ class _IsolatedReverbDialState extends State<_IsolatedReverbDial> {
               if (widget.showValue) ...[
                 const SizedBox(height: 2),
                 Text(
-                  '${(val * 100).round()}%',
+                  widget.valueFormatter?.call(val) ?? '${(val * 100).round()}%',
                   style: TextStyle(
-                    color: _dragging ? skin.accent : skin.textMuted,
+                    color: _dragging ? color : skin.textMuted,
                     fontSize: 10.5,
                     fontFamily: 'monospace',
                     fontWeight: FontWeight.w600,

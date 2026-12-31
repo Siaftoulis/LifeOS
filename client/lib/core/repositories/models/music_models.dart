@@ -553,6 +553,8 @@ class DownloadQueueItem {
     String? errorMessage,
     bool? wifiOnly,
     bool? chargingOnly,
+    String? qualityMode,
+    String? stage,
     int? createdAt,
     int? startedAt,
     int? completedAt,
@@ -573,6 +575,8 @@ class DownloadQueueItem {
       errorMessage: errorMessage ?? this.errorMessage,
       wifiOnly: wifiOnly ?? this.wifiOnly,
       chargingOnly: chargingOnly ?? this.chargingOnly,
+      qualityMode: qualityMode ?? this.qualityMode,
+      stage: stage ?? this.stage,
       createdAt: createdAt ?? this.createdAt,
       startedAt: startedAt ?? this.startedAt,
       completedAt: completedAt ?? this.completedAt,
@@ -580,6 +584,79 @@ class DownloadQueueItem {
       customArtist: customArtist ?? this.customArtist,
       customThumbnail: customThumbnail ?? this.customThumbnail,
     );
+  }
+
+  /// Plain-language quality label without emojis or technical jargon.
+  String get friendlyQualityLabel {
+    switch (qualityMode.trim().toLowerCase()) {
+      case 'fast':
+        return 'Quick Save';
+      case 'offline':
+        return 'Offline';
+      default:
+        return 'Best Quality';
+    }
+  }
+
+  /// Plain-language status and stage label for everyday users.
+  String get friendlyStatusLabel {
+    final s = status.trim().toUpperCase();
+    switch (s) {
+      case 'PENDING':
+        return 'Waiting in line';
+      case 'DOWNLOADING':
+        switch (stage.trim().toLowerCase()) {
+          case 'resolving':
+            return 'Finding song...';
+          case 'tagging':
+            return 'Adding cover & info...';
+          default:
+            final pct = progress != null ? ' ${(progress! * 100).round()}%' : '';
+            return 'Downloading$pct...';
+        }
+      case 'COMPLETED':
+        return 'Saved to Library';
+      case 'FAILED':
+        return "Couldn't download";
+      case 'CANCELLED':
+        return 'Cancelled';
+      default:
+        return 'Queued';
+    }
+  }
+
+  /// Translates raw backend/yt-dlp errors into a short plain-language message.
+  static String friendlyErrorMessage(String rawError) {
+    final msg = rawError.trim();
+    if (msg.isEmpty) {
+      return 'Something interrupted this download. Tap Retry to try again.';
+    }
+    final lower = msg.toLowerCase();
+    if (lower.contains('cancelled')) {
+      return 'Download was cancelled before finishing.';
+    }
+    if (lower.contains('403') || lower.contains('forbidden')) {
+      return 'The source blocked this request temporarily. Try again in a moment.';
+    }
+    if (lower.contains('429') || lower.contains('too many requests')) {
+      return 'Too many requests right now. Wait a few seconds and tap Retry.';
+    }
+    if (lower.contains('404') || lower.contains('unavailable') || lower.contains('private video')) {
+      return 'This song is no longer available from this source.';
+    }
+    if (lower.contains('timeout') || lower.contains('deadline exceeded')) {
+      return 'The download took too long to respond. Tap Retry to try again.';
+    }
+    if (lower.contains('no space') || lower.contains('disk full')) {
+      return 'Your home server is running low on storage space.';
+    }
+    if (lower.contains('connection') || lower.contains('socket') || lower.contains('dns') || lower.contains('network')) {
+      return 'Lost connection while downloading. Check internet and tap Retry.';
+    }
+    if (lower.contains('unexpected yt-dlp') || lower.contains('exit status')) {
+      return 'Could not extract audio for this track. Try Quick Save or Retry.';
+    }
+    return 'Download failed. Tap Retry, or expand details below.';
   }
 }
 
@@ -589,6 +666,7 @@ class DownloadQueueCreate {
   final int priority;
   final bool wifiOnly;
   final bool chargingOnly;
+  final String qualityMode;
 
   DownloadQueueCreate({
     required this.trackId,
@@ -596,6 +674,7 @@ class DownloadQueueCreate {
     this.priority = 0,
     this.wifiOnly = true,
     this.chargingOnly = false,
+    this.qualityMode = 'best',
   });
 
   Map<String, dynamic> toJson() => {
@@ -604,6 +683,7 @@ class DownloadQueueCreate {
     'priority': priority,
     'wifi_only': wifiOnly,
     'charging_only': chargingOnly,
+    'quality_mode': qualityMode,
   };
 }
 

@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../../../core/domain_repositories.dart';
+import '../../../../../core/music_playback/direct_youtube_stream_resolver.dart';
 import '../../../../../theme/app_skin_manager.dart';
 import '../music_formatters.dart';
+
+enum _QueueFilter { all, active, failed, saved }
 
 class DownloadQueueSheet extends StatefulWidget {
   const DownloadQueueSheet({super.key});
@@ -23,14 +26,15 @@ class DownloadQueueSheet extends StatefulWidget {
 class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
   Timer? _pollTimer;
   bool _isFetching = false;
+  bool _isRetryingAll = false;
   final Set<String> _expandedErrors = {};
+  final Set<String> _retryingIds = {};
+  _QueueFilter _filter = _QueueFilter.all;
 
   @override
   void initState() {
     super.initState();
-    MusicRepository.instance.loadDownloadQueue().then((_) {
-      if (mounted) _checkAndSchedulePolling();
-    });
+    _refreshQueue();
     MusicRepository.instance.downloadQueue.addListener(_onQueueUpdated);
   }
 
@@ -46,13 +50,25 @@ class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
     if (mounted) _checkAndSchedulePolling();
   }
 
+  Future<void> _refreshQueue() async {
+    await MusicRepository.instance.loadDownloadQueue();
+    if (mounted) _checkAndSchedulePolling();
+  }
+
+  bool _isActiveStatus(String status) {
+    final s = status.toUpperCase();
+    return s == 'PENDING' || s == 'DOWNLOADING';
+  }
+
+  bool _isRetryableStatus(String status) {
+    final s = status.toUpperCase();
+    return s == 'FAILED' || s == 'CANCELLED';
+  }
+
   void _checkAndSchedulePolling() {
     if (!mounted) return;
     final queue = MusicRepository.instance.downloadQueue.value;
-    final hasActive = queue.any((item) {
-      final s = item.status.toUpperCase();
-      return s == 'PENDING' || s == 'DOWNLOADING';
-    });
+    final hasActive = queue.any((item) => _isActiveStatus(item.status));
 
     if (!hasActive) {
       _pollTimer?.cancel();
@@ -62,16 +78,11 @@ class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
 
     if (_pollTimer == null || !_pollTimer!.isActive) {
       _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-        if (!mounted) return;
-        if (_isFetching) return;
+        if (!mounted || _isFetching) return;
         _isFetching = true;
         try {
-          final prevQueue = MusicRepository.instance.downloadQueue.value;
-          final prevActiveIds = prevQueue
-              .where((i) {
-                final s = i.status.toUpperCase();
-                return s == 'PENDING' || s == 'DOWNLOADING';
-              })
+          final prevActiveIds = MusicRepository.instance.downloadQueue.value
+              .where((i) => _isActiveStatus(i.status))
               .map((i) => i.id)
               .toSet();
 
@@ -79,7 +90,6 @@ class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
           if (!mounted) return;
 
           final newQueue = MusicRepository.instance.downloadQueue.value;
-          // Refresh library only if an item transitioned to completed
           final newlyCompleted = newQueue.any((i) =>
               prevActiveIds.contains(i.id) &&
               i.status.toUpperCase() == 'COMPLETED');
@@ -87,11 +97,7 @@ class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
             MusicRepository.instance.refresh();
           }
 
-          final stillActive = newQueue.any((i) {
-            final s = i.status.toUpperCase();
-            return s == 'PENDING' || s == 'DOWNLOADING';
-          });
-          if (!stillActive) {
+          if (!newQueue.any((i) => _isActiveStatus(i.status))) {
             _pollTimer?.cancel();
             _pollTimer = null;
           }
@@ -104,12 +110,66 @@ class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
     }
   }
 
+  Future<void> _retryItem(DownloadQueueItem item) async {
+    if (_retryingIds.contains(item.id)) return;
+    setState(() => _retryingIds.add(item.id));
+    final ok = await MusicRepository.instance.enqueueDownload(
+      DownloadQueueCreate(
+        trackId: item.trackId,
+        url: item.url,
+        priority: item.priority,
+        wifiOnly: item.wifiOnly,
+        chargingOnly: item.chargingOnly,
+        qualityMode: item.qualityMode.isNotEmpty ? item.qualityMode : 'best',
+      ),
+    );
+    await _refreshQueue();
+    if (!mounted) return;
+    setState(() => _retryingIds.remove(item.id));
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not retry download. Check connection.')),
+      );
+    }
+  }
+
+  Future<void> _retryAllFailed(List<DownloadQueueItem> items) async {
+    if (_isRetryingAll || items.isEmpty) return;
+    setState(() => _isRetryingAll = true);
+    int queued = 0;
+    for (final item in items) {
+      final ok = await MusicRepository.instance.enqueueDownload(
+        DownloadQueueCreate(
+          trackId: item.trackId,
+          url: item.url,
+          priority: item.priority,
+          wifiOnly: item.wifiOnly,
+          chargingOnly: item.chargingOnly,
+          qualityMode: item.qualityMode.isNotEmpty ? item.qualityMode : 'best',
+        ),
+      );
+      if (ok) queued++;
+    }
+    await _refreshQueue();
+    if (!mounted) return;
+    setState(() => _isRetryingAll = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          queued == 1
+              ? 'Queued 1 song to try again.'
+              : 'Queued $queued songs to try again.',
+        ),
+      ),
+    );
+  }
+
   Color _statusColor(String status, AppSkin skin) {
     switch (status.toUpperCase()) {
       case 'DOWNLOADING':
         return skin.aqua;
       case 'COMPLETED':
-        return skin.accent;
+        return skin.green;
       case 'FAILED':
         return skin.red;
       case 'CANCELLED':
@@ -119,330 +179,559 @@ class _DownloadQueueSheetState extends State<DownloadQueueSheet> {
     }
   }
 
-  String _stageText(DownloadQueueItem item) {
-    final s = item.status.toUpperCase();
-    if (s == 'DOWNLOADING') {
-      switch (item.stage.toLowerCase()) {
-        case 'resolving':
-          return 'RESOLVING SOURCE';
-        case 'tagging':
-          return 'TAGGING & ART';
-        default:
-          return 'DOWNLOADING';
-      }
+  String _formatBytesMb(int bytes) {
+    final mb = bytes / (1024 * 1024);
+    return '${mb.toStringAsFixed(mb >= 10 ? 0 : 1)} MB';
+  }
+
+  String _thumbFor(DownloadQueueItem item, Map<String, MusicTrack> metadata) {
+    final raw = item.displayThumbnail(metadata).trim();
+    if (raw.isNotEmpty) return raw;
+    if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.trackId)) {
+      return 'https://i.ytimg.com/vi/${item.trackId.trim()}/hqdefault.jpg';
     }
-    return s;
+    return '';
+  }
+
+  List<DownloadQueueItem> _applyFilter(List<DownloadQueueItem> queue) {
+    switch (_filter) {
+      case _QueueFilter.active:
+        return queue.where((i) => _isActiveStatus(i.status)).toList();
+      case _QueueFilter.failed:
+        return queue.where((i) => _isRetryableStatus(i.status)).toList();
+      case _QueueFilter.saved:
+        return queue
+            .where((i) => i.status.toUpperCase() == 'COMPLETED')
+            .toList();
+      case _QueueFilter.all:
+        return queue;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
     return Container(
-      height: MediaQuery.of(context).size.height * 0.7,
+      height: MediaQuery.of(context).size.height * 0.78,
       decoration: BoxDecoration(
         color: skin.bg0,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
         boxShadow: const [
           BoxShadow(
-            color: Colors.black87,
-            blurRadius: 40,
-            offset: Offset(0, -10),
+            color: Colors.black54,
+            blurRadius: 32,
+            offset: Offset(0, -8),
           )
         ],
       ),
-      child: Column(
-        children: [
-          const SizedBox(height: 12),
-          Center(
-            child: Container(
-              width: 44,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-            child: Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
+      child: ValueListenableBuilder<List<DownloadQueueItem>>(
+        valueListenable: MusicRepository.instance.downloadQueue,
+        builder: (context, queue, _) {
+          final activeCount =
+              queue.where((i) => _isActiveStatus(i.status)).length;
+          final failedItems =
+              queue.where((i) => i.status.toUpperCase() == 'FAILED').toList();
+          final failedOrCancelledCount =
+              queue.where((i) => _isRetryableStatus(i.status)).length;
+          final savedCount = queue
+              .where((i) => i.status.toUpperCase() == 'COMPLETED')
+              .length;
+          final historyCount = savedCount + failedOrCancelledCount;
+          final filtered = _applyFilter(queue);
+
+          final summaryParts = <String>[];
+          if (activeCount > 0) summaryParts.add('$activeCount active');
+          if (failedOrCancelledCount > 0) {
+            summaryParts.add('$failedOrCancelledCount need attention');
+          }
+          if (savedCount > 0) summaryParts.add('$savedCount saved');
+          final summaryText = summaryParts.isNotEmpty
+              ? summaryParts.join(' · ')
+              : 'No songs waiting right now';
+
+          return Column(
+            children: [
+              const SizedBox(height: 12),
+              Center(
+                child: Container(
+                  width: 44,
+                  height: 4,
                   decoration: BoxDecoration(
-                    color: skin.accent.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(Icons.download_rounded,
-                      color: skin.accent, size: 22),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'Download Manager',
-                    style: TextStyle(
-                      color: skin.fg,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
+                    color: skin.fg.withValues(alpha: 0.22),
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
-                TextButton.icon(
-                  icon: Icon(Icons.clear_all_rounded,
-                      color: skin.textMuted, size: 18),
-                  label: Text('Clear Done',
-                      style: TextStyle(color: skin.textMuted)),
-                  onPressed: () async {
-                    await MusicRepository.instance.clearCompletedDownloads();
-                    await MusicRepository.instance.loadDownloadQueue();
-                  },
-                ),
-              ],
-            ),
-          ),
-          Divider(color: skin.bg2, height: 1),
-          Expanded(
-            child: ValueListenableBuilder<List<DownloadQueueItem>>(
-              valueListenable: MusicRepository.instance.downloadQueue,
-              builder: (context, queue, _) {
-                if (queue.isEmpty) {
-                  return Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.cloud_done_rounded,
-                            color: skin.textMuted, size: 44),
-                        const SizedBox(height: 12),
-                        Text('Download queue is empty',
-                            style: TextStyle(
-                                color: skin.textMuted, fontSize: 15)),
-                      ],
-                    ),
-                  );
-                }
-
-                final metadata = MusicRepository.instance.knownTrackMetadata;
-
-                return ListView.separated(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 16, vertical: 12),
-                  itemCount: queue.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (context, i) {
-                    final item = queue[i];
-                    final color = _statusColor(item.status, skin);
-                    final isFailed = item.status.toUpperCase() == 'FAILED';
-                    final isPendingOrDownloading =
-                        item.status.toUpperCase() == 'PENDING' ||
-                            item.status.toUpperCase() == 'DOWNLOADING';
-                    final title = item.displayTitle(metadata);
-                    final artist = item.displayArtist(metadata);
-                    final thumb = item.displayThumbnail(metadata);
-                    final isExpanded = _expandedErrors.contains(item.id);
-
-                    return Container(
-                      padding: const EdgeInsets.all(14),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 10, 8),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: skin.bg1,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                            color: isFailed
-                                ? skin.red.withValues(alpha: 0.3)
-                                : Colors.white.withValues(alpha: 0.05)),
+                        color: skin.accent.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(10),
                       ),
+                      child: Icon(Icons.download_rounded,
+                          color: skin.accent, size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              if (thumb.isNotEmpty) ...[
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Image.network(
-                                    sanitizeMusicThumbnailUrl(thumb, maxSize: 96),
-                                    key: ValueKey('dlq_$thumb'),
-                                    width: 38,
-                                    height: 38,
-                                    cacheWidth: 96,
-                                    fit: BoxFit.cover,
-                                    gaplessPlayback: false,
-                                    errorBuilder: (_, __, ___) => Container(
-                                      width: 38,
-                                      height: 38,
-                                      color: skin.bg0,
-                                      child: Icon(
-                                          Icons.music_note_rounded,
-                                          color: skin.aqua,
-                                          size: 18),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                              ],
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: skin.fg,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 14,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      artist.isNotEmpty
-                                          ? artist
-                                          : 'LifeOS Library',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                          color: skin.textMuted,
-                                          fontSize: 12),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (item.qualityMode.isNotEmpty) ...[
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: (item.qualityMode == 'best' ? skin.accent : Colors.blueAccent).withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(5),
-                                  ),
-                                  child: Text(
-                                    item.qualityMode == 'best' ? '💎 BEST' : '⚡ FAST',
-                                    style: TextStyle(
-                                      color: item.qualityMode == 'best' ? skin.accent : Colors.blueAccent,
-                                      fontSize: 8.5,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                              ],
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: color.withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  _stageText(item),
-                                  style: TextStyle(
-                                    color: color,
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                              if (isPendingOrDownloading) ...[
-                                const SizedBox(width: 8),
-                                IconButton(
-                                  icon: Icon(Icons.close_rounded,
-                                      color: skin.textMuted, size: 18),
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(),
-                                  tooltip: 'Cancel',
-                                  onPressed: () async {
-                                    await MusicRepository.instance
-                                        .cancelDownload(item.id);
-                                    await MusicRepository.instance
-                                        .loadDownloadQueue();
-                                  },
-                                ),
-                              ],
-                            ],
+                          Text(
+                            'Downloads',
+                            style: TextStyle(
+                              color: skin.fg,
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
-                          if (item.status.toUpperCase() == 'DOWNLOADING') ...[
-                            const SizedBox(height: 8),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(4),
-                              child: LinearProgressIndicator(
-                                value: (item.progress != null &&
-                                        item.progress! > 0)
-                                    ? item.progress
-                                    : null,
-                                backgroundColor: skin.bg0,
-                                valueColor:
-                                    AlwaysStoppedAnimation<Color>(color),
-                                minHeight: 4,
-                              ),
+                          Text(
+                            summaryText,
+                            style: TextStyle(
+                              color: skin.textMuted,
+                              fontSize: 11.5,
                             ),
-                          ],
-                          if (isFailed && item.errorMessage.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            InkWell(
-                              onTap: () {
-                                setState(() {
-                                  if (isExpanded) {
-                                    _expandedErrors.remove(item.id);
-                                  } else {
-                                    _expandedErrors.add(item.id);
-                                  }
-                                });
-                              },
-                              borderRadius: BorderRadius.circular(8),
-                              child: Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: skin.red
-                                      .withValues(alpha: 0.1),
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                      color: skin.red
-                                          .withValues(alpha: 0.25)),
-                                ),
-                                child: Row(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.start,
-                                  children: [
-                                    Icon(Icons.error_outline_rounded,
-                                        color: skin.red,
-                                        size: 15),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        item.errorMessage,
-                                        maxLines: isExpanded ? null : 2,
-                                        overflow: isExpanded
-                                            ? null
-                                            : TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: skin.red,
-                                          fontSize: 11,
-                                          height: 1.3,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Icon(
-                                      isExpanded
-                                          ? Icons.expand_less_rounded
-                                          : Icons.expand_more_rounded,
-                                      color: skin.red,
-                                      size: 16,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
                         ],
                       ),
-                    );
-                  },
-                );
-              },
-            ),
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.refresh_rounded,
+                          color: skin.textMuted, size: 20),
+                      tooltip: 'Refresh',
+                      onPressed: _refreshQueue,
+                    ),
+                    if (historyCount > 0)
+                      TextButton(
+                        onPressed: () async {
+                          await MusicRepository.instance
+                              .clearCompletedDownloads();
+                          await _refreshQueue();
+                        },
+                        child: Text(
+                          'Clear History',
+                          style: TextStyle(
+                            color: skin.textMuted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+                child: Text(
+                  'Finished downloads are saved to your Home Server Library. To play without internet, choose "Save for Offline" on any song.',
+                  style: TextStyle(
+                    color: skin.textMuted.withValues(alpha: 0.85),
+                    fontSize: 11,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+              if (queue.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              _filterChip('All (${queue.length})',
+                                  _QueueFilter.all, skin),
+                              const SizedBox(width: 6),
+                              _filterChip('Active ($activeCount)',
+                                  _QueueFilter.active, skin),
+                              const SizedBox(width: 6),
+                              _filterChip('Failed ($failedOrCancelledCount)',
+                                  _QueueFilter.failed, skin),
+                              const SizedBox(width: 6),
+                              _filterChip('Saved ($savedCount)',
+                                  _QueueFilter.saved, skin),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (failedItems.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: skin.accent,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: _isRetryingAll
+                              ? null
+                              : () => _retryAllFailed(failedItems),
+                          icon: _isRetryingAll
+                              ? SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: skin.accent,
+                                  ),
+                                )
+                              : const Icon(Icons.replay_rounded, size: 15),
+                          label: const Text(
+                            'Retry Failed',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              Divider(color: skin.bg2, height: 1),
+              Expanded(
+                child: RefreshIndicator(
+                  color: skin.accent,
+                  onRefresh: _refreshQueue,
+                  child: filtered.isEmpty
+                      ? ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          children: [
+                            const SizedBox(height: 84),
+                            Icon(
+                              queue.isEmpty
+                                  ? Icons.cloud_done_rounded
+                                  : Icons.filter_list_off_rounded,
+                              color: skin.textMuted,
+                              size: 44,
+                            ),
+                            const SizedBox(height: 12),
+                            Center(
+                              child: Text(
+                                queue.isEmpty
+                                    ? 'Nothing downloading yet'
+                                    : 'No downloads in this filter',
+                                style: TextStyle(
+                                  color: skin.fg,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Center(
+                              child: Text(
+                                queue.isEmpty
+                                    ? 'Tap the download icon on any song to save it.'
+                                    : 'Switch to All to see the rest of your history.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: skin.textMuted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        )
+                      : ListView.separated(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 12),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 8),
+                          itemBuilder: (context, i) {
+                            return _buildQueueCard(filtered[i], skin);
+                          },
+                        ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _filterChip(String label, _QueueFilter value, AppSkin skin) {
+    final selected = _filter == value;
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: () => setState(() => _filter = value),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? skin.accent.withValues(alpha: 0.18) : skin.bg1,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selected
+                ? skin.accent.withValues(alpha: 0.65)
+                : skin.fg.withValues(alpha: 0.09),
           ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? skin.accent : skin.textMuted,
+            fontSize: 11,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQueueCard(DownloadQueueItem item, AppSkin skin) {
+    final metadata = MusicRepository.instance.knownTrackMetadata;
+    final color = _statusColor(item.status, skin);
+    final upper = item.status.toUpperCase();
+    final isFailed = upper == 'FAILED';
+    final isDownloading = upper == 'DOWNLOADING';
+    final isActive = _isActiveStatus(item.status);
+    final canRetry = _isRetryableStatus(item.status);
+    final isRetrying = _retryingIds.contains(item.id);
+    final title = item.displayTitle(metadata);
+    final artist = item.displayArtist(metadata);
+    final thumb = _thumbFor(item, metadata);
+    final isExpanded = _expandedErrors.contains(item.id);
+    final friendlyErr = DownloadQueueItem.friendlyErrorMessage(item.errorMessage);
+    final hasRawDetails = item.errorMessage.trim().isNotEmpty &&
+        item.errorMessage.trim() != friendlyErr;
+    final bytesInfo = (item.totalBytes != null && item.totalBytes! > 0)
+        ? '${_formatBytesMb(item.downloadedBytes)} / ${_formatBytesMb(item.totalBytes!)}'
+        : (item.downloadedBytes > 0 ? _formatBytesMb(item.downloadedBytes) : '');
+
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: skin.bg1,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isFailed
+              ? skin.red.withValues(alpha: 0.35)
+              : skin.fg.withValues(alpha: 0.06),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  width: 42,
+                  height: 42,
+                  color: skin.bg0,
+                  child: thumb.isNotEmpty
+                      ? Image.network(
+                          sanitizeMusicThumbnailUrl(thumb, maxSize: 96),
+                          key: ValueKey('dlq_${item.trackId}_$thumb'),
+                          width: 42,
+                          height: 42,
+                          cacheWidth: 96,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: false,
+                          errorBuilder: (_, __, ___) => Icon(
+                            Icons.music_note_rounded,
+                            color: skin.aqua,
+                            size: 18,
+                          ),
+                        )
+                      : Icon(
+                          Icons.music_note_rounded,
+                          color: skin.aqua,
+                          size: 18,
+                        ),
+                ),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: skin.fg,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${artist.isNotEmpty ? artist : "Unknown Artist"} · ${item.friendlyQualityLabel}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: skin.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (canRetry)
+                IconButton(
+                  icon: isRetrying
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: skin.accent,
+                          ),
+                        )
+                      : Icon(Icons.replay_rounded,
+                          color: skin.accent, size: 20),
+                  tooltip: 'Retry download',
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                  padding: EdgeInsets.zero,
+                  onPressed: isRetrying ? null : () => _retryItem(item),
+                ),
+              if (isActive)
+                IconButton(
+                  icon: Icon(Icons.close_rounded,
+                      color: skin.textMuted, size: 20),
+                  tooltip: 'Cancel download',
+                  constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                  padding: EdgeInsets.zero,
+                  onPressed: () async {
+                    await MusicRepository.instance.cancelDownload(item.id);
+                    await _refreshQueue();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: color,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  item.friendlyStatusLabel,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (bytesInfo.isNotEmpty)
+                Text(
+                  bytesInfo,
+                  style: TextStyle(
+                    color: skin.textMuted,
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+            ],
+          ),
+          if (isDownloading) ...[
+            const SizedBox(height: 7),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: (item.progress != null && item.progress! > 0)
+                    ? item.progress
+                    : null,
+                backgroundColor: skin.bg0,
+                valueColor: AlwaysStoppedAnimation<Color>(color),
+                minHeight: 4,
+              ),
+            ),
+          ],
+          if (isFailed) ...[
+            const SizedBox(height: 8),
+            InkWell(
+              onTap: hasRawDetails
+                  ? () {
+                      setState(() {
+                        if (isExpanded) {
+                          _expandedErrors.remove(item.id);
+                        } else {
+                          _expandedErrors.add(item.id);
+                        }
+                      });
+                    }
+                  : null,
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: skin.red.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: skin.red.withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.error_outline_rounded,
+                            color: skin.red, size: 15),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            friendlyErr,
+                            style: TextStyle(
+                              color: skin.fg,
+                              fontSize: 11.5,
+                              height: 1.3,
+                            ),
+                          ),
+                        ),
+                        if (hasRawDetails)
+                          Icon(
+                            isExpanded
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            color: skin.textMuted,
+                            size: 16,
+                          ),
+                      ],
+                    ),
+                    if (hasRawDetails && isExpanded) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Technical details: ${item.errorMessage.trim()}',
+                        style: TextStyle(
+                          color: skin.textMuted,
+                          fontSize: 10.5,
+                          fontFamily: 'monospace',
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

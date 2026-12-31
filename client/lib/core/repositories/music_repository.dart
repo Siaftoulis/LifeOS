@@ -943,22 +943,7 @@ class MusicRepository extends DaemonRepository {
               final item = DownloadQueueItem.fromJson(Map<String, dynamic>.from(m));
               final meta = getTrackMetadata(item.trackId);
               if (meta != null && (item.customTitle == null || item.customTitle!.isEmpty)) {
-                return DownloadQueueItem(
-                  id: item.id,
-                  trackId: item.trackId,
-                  url: item.url,
-                  destinationPath: item.destinationPath,
-                  status: item.status,
-                  priority: item.priority,
-                  retryCount: item.retryCount,
-                  totalBytes: item.totalBytes,
-                  downloadedBytes: item.downloadedBytes,
-                  errorMessage: item.errorMessage,
-                  wifiOnly: item.wifiOnly,
-                  chargingOnly: item.chargingOnly,
-                  createdAt: item.createdAt,
-                  startedAt: item.startedAt,
-                  completedAt: item.completedAt,
+                return item.copyWith(
                   customTitle: meta.title,
                   customArtist: meta.artist,
                   customThumbnail: meta.thumbnail,

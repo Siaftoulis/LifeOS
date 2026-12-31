@@ -36,6 +36,9 @@ class PlaybackEngine {
   int _crossfadeGen = 0;
   int _preloadGen = 0;
   int _setUrlGen = 0;
+  int _seekGen = 0;
+  bool _seekInFlight = false;
+  Duration? _queuedSeekPosition;
 
   String? _preloadedUrl;
   String? _preloadedTrackId;
@@ -385,6 +388,8 @@ class PlaybackEngine {
     final p = activePlayer;
     if (p == null) return;
     final gen = ++_setUrlGen;
+    _seekGen++;
+    _queuedSeekPosition = null;
     _preloadGen++;
     _clearStandbyMetadata();
     await _applyPlayerSettings(p);
@@ -619,6 +624,8 @@ class PlaybackEngine {
     AudioDspService.instance.clearTransitionFilters();
     try {
       _setUrlGen++;
+      _seekGen++;
+      _queuedSeekPosition = null;
       unawaited(outgoing?.stop().catchError((_) {}));
       _activeIsA = !_activeIsA;
       _preloadGen++;
@@ -996,6 +1003,8 @@ class PlaybackEngine {
 
   Future<void> stop() async {
     _setUrlGen++;
+    _seekGen++;
+    _queuedSeekPosition = null;
     _cancelCrossfade();
     _preloadGen++;
     _clearStandbyMetadata();
@@ -1028,13 +1037,37 @@ class PlaybackEngine {
     }
     final p = activePlayer;
     if (p == null) return;
+
+    final myGen = ++_seekGen;
+    _queuedSeekPosition = position;
+    if (_seekInFlight) {
+      // Another seek is already running; once it completes it will immediately
+      // execute the latest _queuedSeekPosition without overlapping ExoPlayer.
+      return;
+    }
+
+    _seekInFlight = true;
     try {
-      await p.seek(position);
-    } catch (e) {
-      if (!isInterruptedLoadError(e)) {
-        debugPrint('PlaybackEngine seek error: $e');
+      while (!_disposed) {
+        final next = _queuedSeekPosition;
+        final targetGen = _seekGen;
+        if (next == null) break;
+        _queuedSeekPosition = null;
+        final active = activePlayer;
+        if (active == null) break;
+        try {
+          await active.seek(next);
+        } catch (e) {
+          // Only surface an error for the newest seek if it wasn't superseded.
+          if (targetGen == _seekGen && !isInterruptedLoadError(e)) {
+            debugPrint('PlaybackEngine seek error: $e');
+            if (myGen == _seekGen) rethrow;
+          }
+        }
+        if (_queuedSeekPosition == null && targetGen == _seekGen) break;
       }
-      rethrow;
+    } finally {
+      _seekInFlight = false;
     }
   }
 

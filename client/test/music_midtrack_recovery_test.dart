@@ -114,5 +114,50 @@ void main() {
       }) fn = PlaybackEngine().setUrl;
       expect(fn, isNotNull);
     });
+
+    test('resolveSeekGuardPosition suppresses stale 38s echoes after seeking to 4s', () {
+      final now = DateTime(2026, 12, 31, 12, 0, 0);
+      final guardUntil = now.add(const Duration(milliseconds: 1600));
+
+      // Stale 38s tick arriving right after seeking to 4s must be ignored.
+      final stale = PlaybackController.resolveSeekGuardPosition(
+        incomingPosition: const Duration(seconds: 38),
+        guardTarget: const Duration(seconds: 4),
+        guardUntil: guardUntil,
+        now: now.add(const Duration(milliseconds: 200)),
+      );
+      expect(stale.accepted, isFalse);
+      expect(stale.clearGuard, isFalse);
+
+      // Tick landing near 4s clears the guard and updates position.
+      final landed = PlaybackController.resolveSeekGuardPosition(
+        incomingPosition: const Duration(milliseconds: 4600),
+        guardTarget: const Duration(seconds: 4),
+        guardUntil: guardUntil,
+        now: now.add(const Duration(milliseconds: 400)),
+      );
+      expect(landed.accepted, isTrue);
+      expect(landed.clearGuard, isTrue);
+
+      // Expired guard always accepts and clears.
+      final expired = PlaybackController.resolveSeekGuardPosition(
+        incomingPosition: const Duration(seconds: 12),
+        guardTarget: const Duration(seconds: 4),
+        guardUntil: guardUntil,
+        now: guardUntil.add(const Duration(milliseconds: 1)),
+      );
+      expect(expired.accepted, isTrue);
+      expect(expired.clearGuard, isTrue);
+
+      // Unguarded playback accepts normally.
+      final unguarded = PlaybackController.resolveSeekGuardPosition(
+        incomingPosition: const Duration(seconds: 19),
+        guardTarget: null,
+        guardUntil: null,
+        now: now,
+      );
+      expect(unguarded.accepted, isTrue);
+      expect(unguarded.clearGuard, isFalse);
+    });
   });
 }

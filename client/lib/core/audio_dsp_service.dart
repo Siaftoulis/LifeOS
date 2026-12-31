@@ -748,17 +748,22 @@ class AudioDspService {
     if (_reverbEnabled && _reverbMix > 0.01) {
       final sizeScale = 0.6 + (_reverbSize * 1.8);
       final preMs = (_reverbPreDelay * 45.0).round();
+      final earlyScale = (0.35 + _reverbPreDelayMix * 0.90).clamp(0.35, 1.25);
       final d1 = (17 * sizeScale + preMs).round().clamp(8, 220);
       final d2 = (29 * sizeScale + preMs).round().clamp(14, 340);
       final d3 = (47 * sizeScale + preMs).round().clamp(24, 480);
       final d4 = (73 * sizeScale + preMs).round().clamp(38, 680);
-      final baseDecay = (_reverbMix * (0.28 + _reverbFade * 0.28)).clamp(0.06, 0.50);
+      final baseDecay = (_reverbMix * (0.28 + _reverbFade * 0.28)).clamp(0.06, 0.48);
       final dampFactor = (1.0 - _reverbDamp * 0.45).clamp(0.45, 0.95);
-      final c1 = (baseDecay).toStringAsFixed(2);
-      final c2 = (baseDecay * dampFactor * 0.85).toStringAsFixed(2);
-      final c3 = (baseDecay * dampFactor * dampFactor * 0.68).toStringAsFixed(2);
-      final c4 = (baseDecay * dampFactor * dampFactor * dampFactor * 0.52).toStringAsFixed(2);
-      final outGain = (0.72 + _reverbMix * 0.22).clamp(0.5, 0.95).toStringAsFixed(2);
+      final c1 = (baseDecay * earlyScale).clamp(0.04, 0.58).toStringAsFixed(2);
+      final c2 = (baseDecay * dampFactor * 0.85 * (0.65 + _reverbPreDelayMix * 0.50))
+          .clamp(0.03, 0.52)
+          .toStringAsFixed(2);
+      final c3 = (baseDecay * dampFactor * dampFactor * 0.68).clamp(0.02, 0.45).toStringAsFixed(2);
+      final c4 = (baseDecay * dampFactor * dampFactor * dampFactor * 0.52)
+          .clamp(0.02, 0.40)
+          .toStringAsFixed(2);
+      final outGain = (0.72 + _reverbMix * 0.18).clamp(0.5, 0.90).toStringAsFixed(2);
       filters.add('aecho=0.92:$outGain:$d1|$d2|$d3|$d4:$c1|$c2|$c3|$c4');
       final lpHz = (2400 + _reverbFilter * 11600).round().clamp(2000, 16000);
       if (_reverbDamp > 0.15) {

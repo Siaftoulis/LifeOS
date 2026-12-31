@@ -109,7 +109,10 @@ class PlaybackController extends ChangeNotifier {
     final item = currentItem;
     final p = player;
     if (item == null || p == null) return;
-    final posMs = p.position.inMilliseconds;
+    final posMs = (_lastKnownPositionTrackId == item.id &&
+            _lastKnownPosition > Duration.zero)
+        ? _lastKnownPosition.inMilliseconds
+        : p.position.inMilliseconds;
     if (!force && (posMs - _lastPositionPersistMs).abs() < 5000) return;
     _lastPositionPersistMs = posMs;
     SharedPreferences.getInstance().then((prefs) {
@@ -320,6 +323,10 @@ class PlaybackController extends ChangeNotifier {
 
   Duration? _pendingSeekTarget;
   DateTime? _pendingSeekAt;
+  Duration? _seekGuardTarget;
+  DateTime? _seekGuardUntil;
+  int _seekGen = 0;
+  int _activeRecoveryId = 0;
   Duration _lastKnownPosition = Duration.zero;
   String? _lastKnownPositionTrackId;
   int _seekRecoveryCountForTrack = 0;
@@ -825,6 +832,32 @@ class PlaybackController extends ChangeNotifier {
     return RecoveryAction.stop;
   }
 
+  /// Pure helper deciding whether an incoming stream position tick is fresh or a
+  /// stale pre-seek echo (e.g. a 38s tick arriving right after seeking to 4s).
+  /// Returns `(accepted: false, clearGuard: false)` when the tick should be ignored,
+  /// `(accepted: true, clearGuard: true)` once the player arrives near [guardTarget]
+  /// or the guard expires, and `(accepted: true, clearGuard: false)` when unguarded.
+  @visibleForTesting
+  static ({bool accepted, bool clearGuard}) resolveSeekGuardPosition({
+    required Duration incomingPosition,
+    required Duration? guardTarget,
+    required DateTime? guardUntil,
+    required DateTime now,
+    int toleranceMs = 1500,
+  }) {
+    if (guardTarget == null || guardUntil == null) {
+      return (accepted: true, clearGuard: false);
+    }
+    if (!now.isBefore(guardUntil)) {
+      return (accepted: true, clearGuard: true);
+    }
+    final diffMs = (incomingPosition.inMilliseconds - guardTarget.inMilliseconds).abs();
+    if (diffMs <= toleranceMs) {
+      return (accepted: true, clearGuard: true);
+    }
+    return (accepted: false, clearGuard: false);
+  }
+
   Future<bool> _handleMidTrackPlaybackError(Object error) async {
     if (kIsWeb || !_userWantsPlay || _isLoadingTrack || _isRecoveringSeek || _isCrossfadingTrack) {
       return false;
@@ -869,6 +902,7 @@ class PlaybackController extends ChangeNotifier {
 
     final token = _playToken;
     final session = _queueSessionToken;
+    final myRecoveryId = ++_activeRecoveryId;
     _lastErrorSignature = sig;
     _lastErrorHandledAt = now;
     _isRecoveringSeek = true;
@@ -912,7 +946,9 @@ class PlaybackController extends ChangeNotifier {
       debugPrint('Music seek recovery failed: $e');
       return false;
     } finally {
-      _isRecoveringSeek = false;
+      if (_activeRecoveryId == myRecoveryId) {
+        _isRecoveringSeek = false;
+      }
     }
   }
 
@@ -960,11 +996,23 @@ class PlaybackController extends ChangeNotifier {
     });
     _positionSub = p.positionStream.listen((pos) {
       final dur = p.duration;
-      if (pos > Duration.zero) {
-        _lastKnownPosition = pos;
-        _lastKnownPositionTrackId = currentItem?.id;
+      final guard = resolveSeekGuardPosition(
+        incomingPosition: pos,
+        guardTarget: _seekGuardTarget,
+        guardUntil: _seekGuardUntil,
+        now: DateTime.now(),
+      );
+      if (guard.clearGuard) {
+        _seekGuardTarget = null;
+        _seekGuardUntil = null;
       }
-      if (p.playing && pos.inMilliseconds > 1000) {
+      if (guard.accepted && pos >= Duration.zero) {
+        if (pos > Duration.zero || _seekGuardTarget == null && _lastKnownPosition == Duration.zero) {
+          _lastKnownPosition = pos;
+          _lastKnownPositionTrackId = currentItem?.id;
+        }
+      }
+      if (p.playing && guard.accepted && pos.inMilliseconds > 1000) {
         persistPlaybackPosition(force: false);
       }
       // Early lookahead: wait until 18s or 45% so quick skips save data
@@ -1284,6 +1332,9 @@ class PlaybackController extends ChangeNotifier {
       _peekedShuffleNextIndex = null;
       _pendingSeekTarget = null;
       _pendingSeekAt = null;
+      _seekGuardTarget = null;
+      _seekGuardUntil = null;
+      _seekGen++;
       _lastKnownPosition = Duration.zero;
       _lastKnownPositionTrackId = item.id;
       _seekRecoveryCountForTrack = 0;
@@ -1513,6 +1564,7 @@ class PlaybackController extends ChangeNotifier {
       }
     }
 
+    final seekGenAtLoad = _seekGen;
     final resumeTarget =
         (_pendingResumeTrackId == item.id && _pendingResumePositionMs > 500)
             ? Duration(milliseconds: _pendingResumePositionMs)
@@ -1545,7 +1597,8 @@ class PlaybackController extends ChangeNotifier {
           _pendingResumeTrackId = null;
           _pendingResumePositionMs = 0;
           final curPos = player?.position ?? Duration.zero;
-          if ((curPos - resumeTarget).abs() > const Duration(seconds: 2)) {
+          if (seekGenAtLoad == _seekGen &&
+              (curPos - resumeTarget).abs() > const Duration(seconds: 2)) {
             try {
               await playbackEngine.seek(resumeTarget);
             } catch (e) {
@@ -1963,6 +2016,9 @@ class PlaybackController extends ChangeNotifier {
             _peekedShuffleNextIndex = null;
             _pendingSeekTarget = null;
             _pendingSeekAt = null;
+            _seekGuardTarget = null;
+            _seekGuardUntil = null;
+            _seekGen++;
             _lastKnownPosition = Duration.zero;
             _lastKnownPositionTrackId = nextItem.id;
             _seekRecoveryCountForTrack = 0;
@@ -2625,10 +2681,65 @@ class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> seek(Duration position) async {
-    _pendingSeekTarget = position;
-    _pendingSeekAt = DateTime.now();
+    final p = player;
+    final dur = p?.duration;
+    Duration clamped = position < Duration.zero ? Duration.zero : position;
+    if (dur != null && dur > Duration.zero && clamped > dur) {
+      clamped = dur;
+    }
+
+    final now = DateTime.now();
+    final item = currentItem;
+    final idx = _state.currentIndex;
+    _seekGen++;
+    _pendingSeekTarget = clamped;
+    _pendingSeekAt = now;
+    _seekGuardTarget = clamped;
+    _seekGuardUntil = now.add(const Duration(milliseconds: 1600));
+    if (item != null) {
+      _lastKnownPosition = clamped;
+      _lastKnownPositionTrackId = item.id;
+      if (_pendingResumeTrackId == item.id) {
+        _pendingResumePositionMs = clamped.inMilliseconds;
+      }
+    }
+
+    // If a mid-track recovery is already reloading an older timestamp (e.g. 38s
+    // while user just scrubbed back to 4s), cancel the stale recovery and
+    // restart recovery directly at the new user target.
+    if (_isRecoveringSeek && item != null && idx >= 0 && idx < _state.queue.length) {
+      _playToken++;
+      _activeRecoveryId++;
+      _isRecoveringSeek = false;
+      _pendingResumeTrackId = item.id;
+      _pendingResumePositionMs = clamped.inMilliseconds;
+      unawaited(_playAt(
+        idx,
+        isSeekRecovery: true,
+        preferServer: _serverPreferredTrackIds.contains(item.id),
+      ));
+      return;
+    }
+
+    if (p == null || p.processingState == ProcessingState.idle) {
+      if (item != null) {
+        _pendingResumeTrackId = item.id;
+        _pendingResumePositionMs = clamped.inMilliseconds;
+        if (_userWantsPlay &&
+            !_isLoadingTrack &&
+            idx >= 0 &&
+            idx < _state.queue.length) {
+          unawaited(_playAt(
+            idx,
+            preferServer: _serverPreferredTrackIds.contains(item.id),
+          ));
+        }
+      }
+      return;
+    }
+
     try {
-      await playbackEngine.seek(position);
+      await playbackEngine.seek(clamped);
     } catch (e) {
       if (!PlaybackEngine.isInterruptedLoadError(e)) {
         debugPrint('Music seek note: $e');
