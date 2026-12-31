@@ -97,6 +97,122 @@ for sdir in scan_dirs:
                     except Exception as e:
                         print(f"  [ERROR] {p}: {e}")
 
+        if "just_audio" in root and "AudioPlayer.java" in files:
+            p = os.path.join(root, "AudioPlayer.java")
+            if os.path.sep + "com" + os.path.sep + "ryanheise" + os.path.sep + "just_audio" in p:
+                try:
+                    c = open(p, encoding="utf-8").read()
+                    if "ExternalAudioHook" not in c:
+                        orig = c
+                        # 1. Media3 AudioProcessor / AudioSink imports
+                        c = c.replace(
+                            "import androidx.media3.common.AudioAttributes;\n",
+                            "import androidx.media3.common.AudioAttributes;\n"
+                            "import androidx.media3.common.audio.AudioProcessor;\n"
+                            "import androidx.media3.exoplayer.audio.AudioSink;\n"
+                            "import androidx.media3.exoplayer.audio.DefaultAudioSink;\n",
+                            1,
+                        )
+                        # 2. Static hook + per-player processor handle
+                        c = c.replace(
+                            "    private static Random random = new Random();\n",
+                            "    private static Random random = new Random();\n\n"
+                            "    public interface ExternalAudioHook {\n"
+                            "        AudioProcessor createProcessor();\n"
+                            "        void bindSession(AudioProcessor processor, int audioSessionId);\n"
+                            "        void releaseProcessor(AudioProcessor processor);\n"
+                            "    }\n"
+                            "    public static volatile ExternalAudioHook externalAudioHook = null;\n"
+                            "    private AudioProcessor externalAudioProcessor = null;\n",
+                            1,
+                        )
+                        # 3. Notify hook when audioSessionId is assigned/changed
+                        c = c.replace(
+                            "        clearAudioEffects();\n        if (this.audioSessionId != null) {\n",
+                            "        if (this.audioSessionId != null && externalAudioProcessor != null && externalAudioHook != null) {\n"
+                            "            try {\n"
+                            "                externalAudioHook.bindSession(externalAudioProcessor, this.audioSessionId);\n"
+                            "            } catch (Throwable ignored) {}\n"
+                            "        }\n"
+                            "        clearAudioEffects();\n        if (this.audioSessionId != null) {\n",
+                            1,
+                        )
+                        # 4. Inject AudioProcessor into DefaultAudioSink + enable WAKE_MODE_NETWORK
+                        old_factory = (
+                            "            RenderersFactory renderersFactory = (eventHandler, videoListener, audioListener, textOutput, metadataOutput) -> {\n"
+                            "                Renderer[] defaultRenderers = new DefaultRenderersFactory(context)\n"
+                            "                    .createRenderers(eventHandler, videoListener, audioListener, textOutput, metadataOutput);\n"
+                            "                Renderer[] allRenderers = Arrays.copyOf(defaultRenderers, defaultRenderers.length + 1);\n"
+                            "                allRenderers[defaultRenderers.length] = new ObserverRenderer();\n"
+                            "                return allRenderers;\n"
+                            "            };\n"
+                        )
+                        new_factory = (
+                            "            RenderersFactory renderersFactory = (eventHandler, videoListener, audioListener, textOutput, metadataOutput) -> {\n"
+                            "                DefaultRenderersFactory baseFactory = new DefaultRenderersFactory(context) {\n"
+                            "                    @Override\n"
+                            "                    protected AudioSink buildAudioSink(\n"
+                            "                        Context ctx,\n"
+                            "                        boolean enableFloatOutput,\n"
+                            "                        boolean enableAudioTrackPlaybackParams\n"
+                            "                    ) {\n"
+                            "                        ExternalAudioHook hook = externalAudioHook;\n"
+                            "                        if (hook != null) {\n"
+                            "                            try {\n"
+                            "                                AudioProcessor proc = hook.createProcessor();\n"
+                            "                                if (proc != null) {\n"
+                            "                                    externalAudioProcessor = proc;\n"
+                            "                                    return new DefaultAudioSink.Builder(ctx)\n"
+                            "                                        .setEnableFloatOutput(enableFloatOutput)\n"
+                            "                                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)\n"
+                            "                                        .setAudioProcessors(new AudioProcessor[] { proc })\n"
+                            "                                        .build();\n"
+                            "                                }\n"
+                            "                            } catch (Throwable t) {\n"
+                            "                                Log.w(TAG, \"ExternalAudioHook createProcessor failed: \" + t.getMessage());\n"
+                            "                            }\n"
+                            "                        }\n"
+                            "                        return super.buildAudioSink(ctx, enableFloatOutput, enableAudioTrackPlaybackParams);\n"
+                            "                    }\n"
+                            "                };\n"
+                            "                Renderer[] defaultRenderers = baseFactory\n"
+                            "                    .createRenderers(eventHandler, videoListener, audioListener, textOutput, metadataOutput);\n"
+                            "                Renderer[] allRenderers = Arrays.copyOf(defaultRenderers, defaultRenderers.length + 1);\n"
+                            "                allRenderers[defaultRenderers.length] = new ObserverRenderer();\n"
+                            "                return allRenderers;\n"
+                            "            };\n"
+                        )
+                        c = c.replace(old_factory, new_factory, 1)
+                        c = c.replace(
+                            "            builder.setUseLazyPreparation(useLazyPreparation);\n",
+                            "            builder.setUseLazyPreparation(useLazyPreparation);\n"
+                            "            builder.setWakeMode(C.WAKE_MODE_NETWORK);\n",
+                            1,
+                        )
+                        # 5. Release external processor on dispose()
+                        c = c.replace(
+                            "        if (player != null) {\n            player.release();\n",
+                            "        if (externalAudioProcessor != null) {\n"
+                            "            ExternalAudioHook hook = externalAudioHook;\n"
+                            "            if (hook != null) {\n"
+                            "                try {\n"
+                            "                    hook.releaseProcessor(externalAudioProcessor);\n"
+                            "                } catch (Throwable ignored) {}\n"
+                            "            }\n"
+                            "            externalAudioProcessor = null;\n"
+                            "        }\n"
+                            "        if (player != null) {\n            player.release();\n",
+                            1,
+                        )
+                        if c != orig and "buildAudioSink" in c and "WAKE_MODE_NETWORK" in c and "releaseProcessor(externalAudioProcessor)" in c:
+                            open(p, "w", encoding="utf-8").write(c)
+                            print(f"  [PATCHED] {p} (ExternalAudioHook + WAKE_MODE_NETWORK)")
+                            patched += 1
+                        else:
+                            print(f"  [WARN] Could not apply full patch to {p}")
+                except Exception as e:
+                    print(f"  [ERROR] {p}: {e}")
+
 # Patch Windows CMake to make plugin loading robust
 cmake_file = os.path.join(client_dir, "windows", "flutter", "generated_plugins.cmake")
 if os.path.exists(cmake_file):

@@ -1,3 +1,20 @@
+## LifeOS v2.2.9-o (Build #120)
+
+### Background & Screen-Off Playback Stability
+* **CPU & Wi-Fi Wake Locks (`MediaPlaybackService.kt`)**: Added `WAKE_LOCK` and `ACCESS_WIFI_STATE` permissions in `AndroidManifest.xml`, and acquired non-reference-counted `PowerManager.PARTIAL_WAKE_LOCK` (4-hour bounded timeout) plus `WifiManager.WifiLock` (`WIFI_MODE_FULL_LOW_LATENCY` on API 29+, `WIFI_MODE_FULL_HIGH_PERF` on older APIs) in `MediaPlaybackService` during active playback, releasing them on pause, stop, and `onDestroy()`.
+* **ExoPlayer Network Wake Mode & Deeper Buffers**: Patched `just_audio` `AudioPlayer.java` via `client/tool/patch_appflowy.py` to set `builder.setWakeMode(C.WAKE_MODE_NETWORK)`. Added `audioLoadConfiguration` (`30s` min buffer, `60s` max buffer, `1200ms` playback start, `2500ms` after rebuffer, `prioritizeTimeOverSizeThresholds: true`) across all three `AudioPlayer` decks in `playback_engine_io.dart`.
+
+### Universal 64-Bit Poweramp-Class Android Equalizer
+* **In-Process 64-Bit Biquad DSP Engine (`PowerampAudioProcessor.kt`)**: Added a pure Kotlin `BaseAudioProcessor` executing 64-bit `Double` RBJ Direct Form II Transposed biquads directly inside ExoPlayer's `DefaultAudioSink` (injected via `ExternalAudioHook` in `patch_appflowy.py`, wired in `MainActivity.kt`, with `androidx.media3:media3-{common,exoplayer}:1.4.1` in `build.gradle.kts`). Delivers identical sound across Android 8-17 devices with zero FFT overlap-add artifacts, zero vendor AudioFX HAL bugs, and negligible screen-off CPU load.
+* **Signal Chain & Open Dynamics**: Implemented smoothly ramped Preamp (`-18..+12 dB`, `8ms` ramp, zero hidden ducking), 10-band ISO peaking EQ (`31.25..16000 Hz`, `Q=1.414`, `-15..+15 dB`), Bass low-shelf (`90 Hz`, `+10.5 dB`) & Treble high-shelf (`9500 Hz`, `+10.5 dB`), per-deck 3-band DJ Isolator, clean Mid/Side StereoX widener (no comb-filter delay), and an open peak limiter (`-0.5 dBFS` / `0.944`, `0.5ms` attack, `180ms` release + C1 `tanh` soft-knee above `0.94`). Remains bit-transparent pass-through when unbound from music decks (protecting voice messages).
+* **Prioritized Engine & Softened Fallback (`AndroidDspBridge.kt`)**: Prioritized `PowerampAudioProcessor` (releasing OEM `DynamicsProcessing`/`Virtualizer` effects to prevent double-EQ) and surfaced `Poweramp 64-Bit Biquad Engine` in `engineName`. Softened fallback `DynamicsProcessing` to `4:1` / `-0.5 dBFS` / `2ms` attack / `160ms` release with `+10.5 dB` tone shelves and `MAX_VIRTUALIZER_STRENGTH = 450f`.
+
+### Desktop Parity & Tests
+* **Desktop `mpv` & Legacy 5-Band Parity (`audio_dsp_service.dart`)**: Matched `+10.5 dB` Bass (`90 Hz`) and Treble (`9500 Hz`) shelves, clean M/S `stereotools` (removed comb-filter `delay=`), open `alimiter=limit=0.94:attack=2:release=140:level=disabled`, and legacy 5-band Android fallback mapping (`+10.5 dB`, `-15..15 dB` clamp). Updated `effectivePreamp` Auto-Preamp calculation for `+10.5 dB` shelves.
+* **Updated Tests**: Updated `client/test/poweramp_dsp_and_metadata_test.dart` assertions for `+10.5 dB` shelves (`bass=g=5.3:f=90:w=0.7`, `treble=g=5.3:f=9500:w=0.7`), clean M/S width (`slev=1.34`), open `alimiter`, and `-11.25 dB` Auto-Preamp compensation.
+
+---
+
 ## LifeOS v2.2.9-n (Build #119)
 
 ### Session Token Persistence & Google Account 401 Clarity

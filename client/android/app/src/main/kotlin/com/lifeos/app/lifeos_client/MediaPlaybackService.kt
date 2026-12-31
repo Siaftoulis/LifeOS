@@ -5,13 +5,16 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 
 /**
- * Keeps the LifeOS process alive while audio is actively playing in the background,
- * preventing Android from stopping playback on app exit or memory pressure.
+ * Keeps the LifeOS process, CPU, and Wi-Fi radio awake while audio is actively
+ * playing in the background or with the screen off, preventing Android/MIUI
+ * Doze throttling, dropped chunks, and adaptive bitrate degradation.
  */
 class MediaPlaybackService : Service() {
     companion object {
@@ -50,11 +53,64 @@ class MediaPlaybackService : Service() {
         }
     }
 
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    private fun acquirePlaybackLocks() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "LifeOS:MediaPlaybackWakeLock",
+                )?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                // Bounded safety timeout (4h) refreshed on track/play state updates
+                wakeLock?.acquire(4 * 60 * 60 * 1000L)
+            }
+        }.onFailure {
+            android.util.Log.w("MediaPlaybackService", "WakeLock acquire note: ${it.message}")
+        }
+
+        runCatching {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "LifeOS:MediaPlaybackWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }.onFailure {
+            android.util.Log.w("MediaPlaybackService", "WifiLock acquire note: ${it.message}")
+        }
+    }
+
+    private fun releasePlaybackLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                releasePlaybackLocks()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                 } else {
@@ -66,6 +122,7 @@ class MediaPlaybackService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
+                releasePlaybackLocks()
                 if (isForegroundRunning) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         stopForeground(STOP_FOREGROUND_DETACH)
@@ -78,6 +135,7 @@ class MediaPlaybackService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START_OR_UPDATE, null -> {
+                acquirePlaybackLocks()
                 val notification = pendingNotification
                 if (notification != null) {
                     try {
@@ -102,6 +160,7 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        releasePlaybackLocks()
         isForegroundRunning = false
         super.onDestroy()
     }

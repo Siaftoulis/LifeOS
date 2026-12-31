@@ -13,6 +13,7 @@ import android.view.WindowManager
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.lifeos.app.LifeOSWidgetProvider
+import com.ryanheise.just_audio.AudioPlayer
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -56,6 +57,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         activityInstance = this
+        AudioPlayer.externalAudioHook = dspBridge.createAudioHook()
         poTokenBridge.attachActivity(this)
         installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -115,6 +117,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (activityInstance == this) {
+            AudioPlayer.externalAudioHook = null
+        }
         dspBridge.releaseAll()
         poTokenBridge.detachActivity(this)
         poTokenBridge.release()
@@ -160,6 +165,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        if (AudioPlayer.externalAudioHook == null) {
+            AudioPlayer.externalAudioHook = dspBridge.createAudioHook()
+        }
         dspBridge.register(flutterEngine.dartExecutor.binaryMessenger)
         poTokenBridge.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
 

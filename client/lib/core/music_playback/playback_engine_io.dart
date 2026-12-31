@@ -103,18 +103,29 @@ class PlaybackEngine {
   }) async {
     final useProxy = defaultTargetPlatform == TargetPlatform.iOS ||
         defaultTargetPlatform == TargetPlatform.macOS;
+    const loadConfig = AudioLoadConfiguration(
+      androidLoadControl: AndroidLoadControl(
+        minBufferDuration: Duration(seconds: 30),
+        maxBufferDuration: Duration(seconds: 60),
+        bufferForPlaybackDuration: Duration(milliseconds: 1200),
+        bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 2500),
+        prioritizeTimeOverSizeThresholds: true,
+      ),
+    );
     AudioPlayer p;
     try {
       if (withPipeline) {
         p = AudioPlayer(
           audioPipeline:
               AudioDspService.instance.buildAudioPipeline(deckKey: deckKey),
+          audioLoadConfiguration: loadConfig,
           androidApplyAudioAttributes: true,
           handleInterruptions: true,
           useProxyForRequestHeaders: useProxy,
         );
       } else {
         p = AudioPlayer(
+          audioLoadConfiguration: loadConfig,
           androidApplyAudioAttributes: true,
           handleInterruptions: true,
           useProxyForRequestHeaders: useProxy,
@@ -123,6 +134,7 @@ class PlaybackEngine {
     } catch (e) {
       debugPrint('PlaybackEngine _createPlayer error: $e, falling back to plain player');
       p = AudioPlayer(
+        audioLoadConfiguration: loadConfig,
         androidApplyAudioAttributes: true,
         handleInterruptions: true,
         useProxyForRequestHeaders: useProxy,
