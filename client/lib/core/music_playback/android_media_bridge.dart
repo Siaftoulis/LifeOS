@@ -18,10 +18,23 @@ class AndroidMediaBridge {
   bool _initialized = false;
   String _lastTitle = '';
   String _lastArtist = '';
+  String _lastAlbum = '';
   String _lastThumb = '';
   bool _lastPlaying = false;
   bool _lastLiked = false;
   Timer? _positionTimer;
+
+  static final RegExp _ytIdRegex = RegExp(r'^[A-Za-z0-9_-]{11}$');
+
+  String _effectiveThumbFor(String id, String thumbnail, String filePath) {
+    if (thumbnail.trim().isNotEmpty) return thumbnail.trim();
+    if (filePath.trim().isNotEmpty) return filePath.trim();
+    if (id.startsWith('phone_')) return id;
+    if (_ytIdRegex.hasMatch(id.trim())) {
+      return 'https://i.ytimg.com/vi/${id.trim()}/hqdefault.jpg';
+    }
+    return '';
+  }
 
   void init() {
     if (_initialized) return;
@@ -86,7 +99,7 @@ class AndroidMediaBridge {
               title: item.title,
               artist: item.artist,
               album: item.album,
-              thumbnail: item.thumbnail,
+              thumbnail: _effectiveThumbFor(item.id, item.thumbnail, item.filePath),
               duration: 0,
             );
             await MusicRepository.instance.toggleLike(track);
@@ -114,11 +127,7 @@ class AndroidMediaBridge {
     final posMs = controller.player?.position.inMilliseconds ?? 0;
     final durMs = controller.player?.duration?.inMilliseconds ?? 0;
     final isLiked = MusicRepository.instance.likedTrackIds.value.contains(item.id);
-    final thumb = item.thumbnail.isNotEmpty
-        ? item.thumbnail
-        : (item.filePath.isNotEmpty
-            ? item.filePath
-            : (item.id.startsWith('phone_') ? item.id : ''));
+    final thumb = _effectiveThumbFor(item.id, item.thumbnail, item.filePath);
 
     _channel.invokeMethod('updatePlaybackState', {
       'title': item.title,
@@ -143,6 +152,7 @@ class AndroidMediaBridge {
       if (_lastTitle.isNotEmpty) {
         _lastTitle = '';
         _lastArtist = '';
+        _lastAlbum = '';
         _lastThumb = '';
         _lastPlaying = false;
         _lastLiked = false;
@@ -153,20 +163,19 @@ class AndroidMediaBridge {
 
     final title = item.title;
     final artist = item.artist;
-    final thumb = item.thumbnail.isNotEmpty
-        ? item.thumbnail
-        : (item.filePath.isNotEmpty
-            ? item.filePath
-            : (item.id.startsWith('phone_') ? item.id : ''));
+    final album = item.album;
+    final thumb = _effectiveThumbFor(item.id, item.thumbnail, item.filePath);
     final isLiked = MusicRepository.instance.likedTrackIds.value.contains(item.id);
 
     if (title != _lastTitle ||
         artist != _lastArtist ||
+        album != _lastAlbum ||
         thumb != _lastThumb ||
         isPlaying != _lastPlaying ||
         isLiked != _lastLiked) {
       _lastTitle = title;
       _lastArtist = artist;
+      _lastAlbum = album;
       _lastThumb = thumb;
       _lastPlaying = isPlaying;
       _lastLiked = isLiked;
@@ -177,7 +186,7 @@ class AndroidMediaBridge {
       _channel.invokeMethod('updatePlaybackState', {
         'title': title,
         'artist': artist,
-        'album': item.album,
+        'album': album,
         'thumbnail': thumb,
         'isPlaying': isPlaying,
         'positionMs': posMs,

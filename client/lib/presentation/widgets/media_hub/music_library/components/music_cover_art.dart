@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
+import '../../../../../core/music_playback/direct_youtube_stream_resolver.dart';
 import '../../../../../core/music_playback/playback_controller.dart';
 import '../../../../../core/services/local_audio_metadata_service.dart';
 import '../../../../../theme/app_skin_manager.dart';
@@ -175,9 +176,15 @@ class MusicCoverArt extends StatelessWidget {
       }
     }
 
-    // 3. HTTP / HTTPS Network URL
+    // 3. HTTP / HTTPS Network URL (with hqdefault.jpg fallback for YouTube IDs)
+    final isYtId = DirectYouTubeStreamResolver.isYouTubeVideoId(trackId);
+    final ytFallbackUrl =
+        isYtId ? 'https://i.ytimg.com/vi/$trackId/hqdefault.jpg' : '';
     if (pathOrUrl.startsWith('http://') || pathOrUrl.startsWith('https://')) {
       final sanitized = sanitizeMusicThumbnailUrl(pathOrUrl, maxSize: decodePx);
+      final canFallbackYt = isYtId &&
+          !sanitized.toLowerCase().contains('/hqdefault.') &&
+          !sanitized.toLowerCase().contains('/default.');
       final img = Image.network(
         sanitized,
         key: ValueKey('cov_${trackId}_$sanitized'),
@@ -187,7 +194,27 @@ class MusicCoverArt extends StatelessWidget {
         fit: fit,
         filterQuality: FilterQuality.medium,
         gaplessPlayback: false,
-        errorBuilder: (_, __, ___) => _buildFallback(skin),
+        errorBuilder: (_, __, ___) {
+          if (canFallbackYt) {
+            return ClipRect(
+              child: Transform.scale(
+                scale: 1.34,
+                child: Image.network(
+                  ytFallbackUrl,
+                  key: ValueKey('cov_ytfb_$trackId'),
+                  width: size,
+                  height: size,
+                  cacheWidth: decodePx,
+                  fit: fit,
+                  filterQuality: FilterQuality.medium,
+                  gaplessPlayback: false,
+                  errorBuilder: (_, __, ___) => _buildFallback(skin),
+                ),
+              ),
+            );
+          }
+          return _buildFallback(skin);
+        },
       );
       if (isLetterboxedYouTubeThumb(sanitized)) {
         return ClipRect(child: Transform.scale(scale: 1.34, child: img));
@@ -272,6 +299,25 @@ class MusicCoverArt extends StatelessWidget {
           );
         } catch (_) {}
       }
+    }
+
+    if (ytFallbackUrl.isNotEmpty) {
+      return ClipRect(
+        child: Transform.scale(
+          scale: 1.34,
+          child: Image.network(
+            ytFallbackUrl,
+            key: ValueKey('cov_ytempty_$trackId'),
+            width: size,
+            height: size,
+            cacheWidth: decodePx,
+            fit: fit,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: false,
+            errorBuilder: (_, __, ___) => _buildFallback(skin),
+          ),
+        ),
+      );
     }
 
     return _buildFallback(skin);

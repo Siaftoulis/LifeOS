@@ -308,6 +308,7 @@ class PlaybackController extends ChangeNotifier {
   bool _hasPrecachedEightyPercent = false;
   bool _standbyPreloadAttempted = false;
   bool _isCrossfadingTrack = false;
+  int? _crossfadeTargetIndex;
 
   // Deterministic shuffle lookahead + singleflight radio + seek-error recovery
   int? _peekedShuffleNextIndex;
@@ -1062,9 +1063,11 @@ class PlaybackController extends ChangeNotifier {
       _bindPlayerStreams();
       notifyListeners();
     };
+    playbackEngine.shouldAutoPlay = () => _userWantsPlay;
     playbackEngine.onCrossfadeChanged = (active) {
       if (!active) {
         _isCrossfadingTrack = false;
+        _crossfadeTargetIndex = null;
         _crossfadeProgress = 0.0;
         _activeAutomixPlan = null;
         mixTelemetry.value = const MixTelemetry();
@@ -1276,6 +1279,7 @@ class PlaybackController extends ChangeNotifier {
     _hasPrecachedEightyPercent = false;
     _standbyPreloadAttempted = false;
     _isCrossfadingTrack = false;
+    _crossfadeTargetIndex = null;
     if (!isSeekRecovery) {
       _peekedShuffleNextIndex = null;
       _pendingSeekTarget = null;
@@ -1303,6 +1307,12 @@ class PlaybackController extends ChangeNotifier {
     _persistLastTrackMeta(item, resetPosition: shouldResetSavedPos);
     _updateActiveStreamMetadataForItem(item);
 
+    // Apply any already-cached metadata/cover immediately on frame 0
+    _applyMetadataHeal(
+      i,
+      token,
+      meta: DirectYouTubeStreamResolver.instance.getCachedMetadata(item.id),
+    );
     notifyListeners();
 
     // Ensure infinite radio expands immediately on any single-track or near-end playback
@@ -1335,6 +1345,12 @@ class PlaybackController extends ChangeNotifier {
               _directPendingServerCacheIds.add(item.id);
             }
           }
+          _applyMetadataHeal(
+            i,
+            token,
+            direct: directCached,
+            meta: DirectYouTubeStreamResolver.instance.getCachedMetadata(item.id),
+          );
           _isLoadingTrack = false;
           _optimisticPlaying = null;
           _playbackError = null;
@@ -1342,9 +1358,8 @@ class PlaybackController extends ChangeNotifier {
           _flushDeferredPrecache();
           notifyListeners();
           _precacheNext(i);
-          if (!usedDirect) {
-            _enrichTrackMetadata(item, i, token);
-          }
+          final latest = (i >= 0 && i < _state.queue.length) ? _state.queue[i] : item;
+          _enrichTrackMetadata(latest, i, token);
           return;
         }
       }
@@ -1396,6 +1411,12 @@ class PlaybackController extends ChangeNotifier {
             forcePoRefresh: true,
           );
           if (token != _playToken) return;
+          _applyMetadataHeal(
+            i,
+            token,
+            direct: direct,
+            meta: DirectYouTubeStreamResolver.instance.getCachedMetadata(item.id),
+          );
           if (direct != null) {
             activeDirectStream = direct;
             final prepared = await _prepareDirectStream(item, direct);
@@ -1483,10 +1504,11 @@ class PlaybackController extends ChangeNotifier {
           notifyListeners();
         }
       }
-      // If placeholder title/artist remain after stream selection, heal in background.
+      // If placeholder title/artist OR empty cover remain after stream selection, heal in background.
       final latestItem = (i >= 0 && i < _state.queue.length) ? _state.queue[i] : item;
       if (DirectYouTubeStreamResolver.isPlaceholderTitle(latestItem.title, latestItem.id) ||
-          DirectYouTubeStreamResolver.isPlaceholderArtist(latestItem.artist)) {
+          DirectYouTubeStreamResolver.isPlaceholderArtist(latestItem.artist) ||
+          latestItem.thumbnail.trim().isEmpty) {
         unawaited(_healPlaceholderMetadata(latestItem, i, token));
       }
     }
@@ -1535,9 +1557,11 @@ class PlaybackController extends ChangeNotifier {
           _pendingResumePositionMs = 0;
         }
         if (_userWantsPlay) {
+          final latestItem =
+              (i >= 0 && i < _state.queue.length) ? _state.queue[i] : item;
+          _enrichTrackMetadata(latestItem, i, token);
           if (!usingDirectStream) {
             _precacheNext(i);
-            _enrichTrackMetadata(item, i, token);
           } else if (_infiniteRadio &&
               i >= _state.queue.length - (_lookaheadWindow + 1)) {
             unawaited(_fetchAndAppendRadio());
@@ -1546,6 +1570,11 @@ class PlaybackController extends ChangeNotifier {
         break;
       } catch (e) {
         _watchdogTimer?.cancel();
+        if (token != _playToken ||
+            !_userWantsPlay ||
+            PlaybackEngine.isInterruptedLoadError(e)) {
+          return;
+        }
         lastError = e;
         debugPrint(
             'Music playback setUrl attempt ${attempt + 1}/$maxAttempts (direct=$usingDirectStream, mpd=$usedDirectMpd) failed: $e');
@@ -1694,7 +1723,8 @@ class PlaybackController extends ChangeNotifier {
     );
     final current = (i >= 0 && i < _state.queue.length) ? _state.queue[i] : item;
     if (!DirectYouTubeStreamResolver.isPlaceholderTitle(current.title, current.id) &&
-        !DirectYouTubeStreamResolver.isPlaceholderArtist(current.artist)) {
+        !DirectYouTubeStreamResolver.isPlaceholderArtist(current.artist) &&
+        current.thumbnail.trim().isNotEmpty) {
       return;
     }
     final meta = await DirectYouTubeStreamResolver.instance.fetchMetadata(item.id);
@@ -1745,6 +1775,7 @@ class PlaybackController extends ChangeNotifier {
     _watchdogTimer?.cancel();
     _isLoadingTrack = false;
     _isCrossfadingTrack = false;
+    _crossfadeTargetIndex = null;
     _optimisticPlaying = null;
 
     try {
@@ -1780,6 +1811,17 @@ class PlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Returns a guaranteed display thumbnail for [item], synthesizing YouTube's
+  /// `hqdefault.jpg` URL whenever a YouTube track arrives with an empty thumbnail.
+  static String fallbackThumbnailForItem(PlaybackItem item) {
+    final trimmed = item.thumbnail.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+    if (DirectYouTubeStreamResolver.isYouTubeVideoId(item.id)) {
+      return 'https://i.ytimg.com/vi/${item.id.trim()}/hqdefault.jpg';
+    }
+    return '';
+  }
+
   static bool _isLowResCoverUrl(String url) {
     final trimmed = url.trim().toLowerCase();
     if (trimmed.isEmpty) return true;
@@ -1795,12 +1837,13 @@ class PlaybackController extends ChangeNotifier {
   Future<void> _enrichTrackMetadata(PlaybackItem item, int i, int token) async {
     if (kIsWeb || !ApiClient.hasInstance) return;
     if (_isDeviceLocalItem(item)) return;
+    final missingCover = item.thumbnail.trim().isEmpty;
     final needsCover = _isLowResCoverUrl(item.thumbnail);
     final needsAlbum = item.album.trim().isEmpty;
     final needsGenre = item.genre.trim().isEmpty;
     final needsYear = item.year <= 0;
     if (!needsCover && !needsAlbum && !needsGenre && !needsYear) return;
-    if (_dataSaver && !needsAlbum && !needsGenre) return;
+    if (_dataSaver && !missingCover && !needsAlbum && !needsGenre) return;
 
     try {
       final albumParam = item.album.trim().isNotEmpty
@@ -1844,14 +1887,31 @@ class PlaybackController extends ChangeNotifier {
             nextAlbum != current.album ||
             nextGenre != current.genre ||
             nextYear != current.year) {
-          final newQ = List<PlaybackItem>.from(_state.queue);
-          newQ[i] = current.copyWith(
+          final updated = current.copyWith(
             thumbnail: nextThumb,
             album: nextAlbum,
             genre: nextGenre,
             year: nextYear,
           );
+          final newQ = List<PlaybackItem>.from(_state.queue);
+          newQ[i] = updated;
           _state = _state.copyWith(queue: newQ);
+          MusicRepository.instance.rememberTrack(
+            MusicTrack(
+              id: updated.id,
+              title: updated.title,
+              artist: updated.artist,
+              album: updated.album,
+              thumbnail: updated.thumbnail,
+              thumbnailUrl: updated.thumbnail,
+              genre: updated.genre,
+              year: updated.year > 0 ? updated.year : null,
+              duration: (player?.duration?.inSeconds ?? 0).toDouble(),
+            ),
+          );
+          if (i == _state.currentIndex) {
+            _persistLastTrackMeta(updated, resetPosition: false);
+          }
           notifyListeners();
         }
       }
@@ -1868,9 +1928,11 @@ class PlaybackController extends ChangeNotifier {
   }) async {
     if (nextIdx < 0 || nextIdx >= _state.queue.length) {
       _isCrossfadingTrack = false;
+      _crossfadeTargetIndex = null;
       return;
     }
     final transitionToken = ++_playToken;
+    _crossfadeTargetIndex = nextIdx;
     final nextItem = _state.queue[nextIdx];
     _recordCurrentTrackTelemetry(skipped: false);
 
@@ -1896,6 +1958,7 @@ class PlaybackController extends ChangeNotifier {
           onSwapped: () {
             if (transitionToken != _playToken) return;
             if (nextIdx < 0 || nextIdx >= _state.queue.length) return;
+            _crossfadeTargetIndex = null;
             _state = _state.copyWith(currentIndex: nextIdx);
             _peekedShuffleNextIndex = null;
             _pendingSeekTarget = null;
@@ -1922,11 +1985,18 @@ class PlaybackController extends ChangeNotifier {
               _activeDirectClientName = null;
               _updateActiveStreamMetadataForItem(nextItem);
             }
-            _persistLastTrackMeta(nextItem, resetPosition: true);
+            _applyMetadataHeal(
+              nextIdx,
+              transitionToken,
+              direct: directCached,
+              meta: DirectYouTubeStreamResolver.instance.getCachedMetadata(nextItem.id),
+            );
+            final latest = (nextIdx >= 0 && nextIdx < _state.queue.length)
+                ? _state.queue[nextIdx]
+                : nextItem;
+            _persistLastTrackMeta(latest, resetPosition: true);
             _precacheNext(nextIdx);
-            if (!usedDirect) {
-              _enrichTrackMetadata(nextItem, nextIdx, transitionToken);
-            }
+            _enrichTrackMetadata(latest, nextIdx, transitionToken);
             notifyListeners();
           },
         );
@@ -1938,6 +2008,7 @@ class PlaybackController extends ChangeNotifier {
     }
 
     _isCrossfadingTrack = false;
+    _crossfadeTargetIndex = null;
     if (transitionToken == _playToken) {
       await playAt(nextIdx);
     }
@@ -2025,13 +2096,19 @@ class PlaybackController extends ChangeNotifier {
               : (daemonBase.isNotEmpty
                   ? '$daemonBase/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(r.id)}&proxy=true'
                   : '/api/v1/music/ytstream/stream?id=${Uri.encodeComponent(r.id)}&proxy=true');
+          final rawThumb = r.thumbnail.trim().isNotEmpty ? r.thumbnail.trim() : r.thumbnailUrl.trim();
+          final thumbUrl = rawThumb.isNotEmpty
+              ? rawThumb
+              : (DirectYouTubeStreamResolver.isYouTubeVideoId(r.id)
+                  ? 'https://i.ytimg.com/vi/${r.id.trim()}/hqdefault.jpg'
+                  : '');
           toAppend.add(PlaybackItem(
             id: r.id,
             url: streamUrl,
             title: r.title,
             artist: r.artist,
             artistId: r.artistId,
-            thumbnail: r.thumbnail.isNotEmpty ? r.thumbnail : r.thumbnailUrl,
+            thumbnail: thumbUrl,
             album: r.album,
             albumId: r.albumId,
             genre: r.genre,
@@ -2252,8 +2329,12 @@ class PlaybackController extends ChangeNotifier {
     notifyListeners(); // Immediate 0ms UI reaction!
 
     if (!target) {
+      if (_isLoadingTrack) {
+        _playToken++;
+      }
       _isLoadingTrack = false;
       _isCrossfadingTrack = false;
+      _crossfadeTargetIndex = null;
       _watchdogTimer?.cancel();
       persistPlaybackPosition();
       try {
@@ -2284,10 +2365,10 @@ class PlaybackController extends ChangeNotifier {
     }
   }
 
-  int? computeNextIndex() {
+  int? computeNextIndex({int? fromIndex}) {
     if (_state.queue.isEmpty) return null;
     final q = _state.queue;
-    final idx = _state.currentIndex;
+    final idx = fromIndex ?? _state.currentIndex;
     if (_state.shuffle && q.length > 1) {
       final peeked = _peekedShuffleNextIndex;
       if (peeked != null && peeked >= 0 && peeked < q.length && peeked != idx) {
@@ -2310,10 +2391,10 @@ class PlaybackController extends ChangeNotifier {
     return null;
   }
 
-  int? computePreviousIndex() {
+  int? computePreviousIndex({int? fromIndex}) {
     if (_state.queue.isEmpty) return null;
     final q = _state.queue;
-    final idx = _state.currentIndex;
+    final idx = fromIndex ?? _state.currentIndex;
     if (_state.shuffle && q.length > 1) {
       return _rng.nextInt(q.length);
     } else if (idx > 0) {
@@ -2353,22 +2434,25 @@ class PlaybackController extends ChangeNotifier {
     if (!isAvailable || _state.queue.isEmpty) return;
     _lastSkipDirection = 1;
     final wasPlaying = isPlaying;
+    final wasCrossfading = _isCrossfadingTrack || playbackEngine.isCrossfading;
+    final baseIdx = _crossfadeTargetIndex ?? _state.currentIndex;
     if (userInitiated) {
       _consecutiveFailures = 0;
       _playbackError = null;
       _recordCurrentTrackTelemetry(skipped: true);
     }
-    final target = computeNextIndex();
+    final target = computeNextIndex(fromIndex: baseIdx);
 
     if (target == null) {
       _isCrossfadingTrack = false;
+      _crossfadeTargetIndex = null;
       playbackEngine.cancelCrossfade();
       if (_infiniteRadio) {
         final mySkip = ++_skipToken;
         final mySession = _queueSessionToken;
         await _fetchAndAppendRadio();
         if (mySkip != _skipToken || mySession != _queueSessionToken) return;
-        final nextIdx = computeNextIndex();
+        final nextIdx = computeNextIndex(fromIndex: _crossfadeTargetIndex ?? _state.currentIndex);
         if (nextIdx != null &&
             nextIdx < _state.queue.length &&
             nextIdx != _state.currentIndex) {
@@ -2380,14 +2464,17 @@ class PlaybackController extends ChangeNotifier {
       return;
     }
 
-    // Crisp 2.2s DJ bass-swap blend on manual skip when enabled and standby deck is already primed.
+    // Crisp 2.2s DJ bass-swap blend on manual skip only when NOT already
+    // crossfading/rapid-skipping and standby deck is already primed.
     if (!kIsWeb &&
         userInitiated &&
         wasPlaying &&
+        !wasCrossfading &&
         _djTransitions &&
         _transitionMode != PlaybackTransitionMode.gapless &&
         target < _state.queue.length) {
       if (_isStandbyReadyFor(_state.queue[target])) {
+        _skipToken++;
         final curItem = currentItem;
         final skipPlan = AutomixPlanner.build(
           outgoing: curItem != null ? _audioFeaturesCache[curItem.id] : null,
@@ -2407,6 +2494,7 @@ class PlaybackController extends ChangeNotifier {
           label: 'Quick DJ Mix · 2.2s',
         );
         _isCrossfadingTrack = true;
+        _crossfadeTargetIndex = target;
         _activeAutomixPlan = planned;
         await _performCrossfadeTransition(
           target,
@@ -2418,8 +2506,9 @@ class PlaybackController extends ChangeNotifier {
     }
 
     _isCrossfadingTrack = false;
+    _crossfadeTargetIndex = null;
     playbackEngine.cancelCrossfade();
-    // Instant switch when standby isn't primed or DJ skip blend is disabled
+    // Instant switch when standby isn't primed, rapid-skipping, or DJ skip blend is disabled
     await playAt(target);
   }
 
@@ -2511,17 +2600,26 @@ class PlaybackController extends ChangeNotifier {
     if (!isAvailable || _state.queue.isEmpty) return;
     _lastSkipDirection = -1;
     _skipToken++;
+    final baseIdx = _crossfadeTargetIndex ?? _state.currentIndex;
     _isCrossfadingTrack = false;
+    _crossfadeTargetIndex = null;
     _consecutiveFailures = 0;
+    final hadError = _playbackError != null;
     _playbackError = null;
     playbackEngine.cancelCrossfade();
     final p = player;
-    if (p != null && p.position > const Duration(seconds: 3)) {
+    if (p != null &&
+        !hadError &&
+        p.processingState != ProcessingState.idle &&
+        p.position > const Duration(seconds: 3)) {
       await seek(Duration.zero);
       return;
     }
-    final target = computePreviousIndex();
+    final target = computePreviousIndex(fromIndex: baseIdx);
     if (target != null) {
+      _pendingResumeTrackId = null;
+      _pendingResumePositionMs = 0;
+      _lastKnownPosition = Duration.zero;
       await playAt(target);
     }
   }
@@ -2529,7 +2627,13 @@ class PlaybackController extends ChangeNotifier {
   Future<void> seek(Duration position) async {
     _pendingSeekTarget = position;
     _pendingSeekAt = DateTime.now();
-    await playbackEngine.seek(position);
+    try {
+      await playbackEngine.seek(position);
+    } catch (e) {
+      if (!PlaybackEngine.isInterruptedLoadError(e)) {
+        debugPrint('Music seek note: $e');
+      }
+    }
   }
 
   Future<void> setMasterVolume(double vol) async {
@@ -2678,6 +2782,7 @@ class PlaybackController extends ChangeNotifier {
     _userWantsPlay = false;
     _isLoadingTrack = false;
     _isCrossfadingTrack = false;
+    _crossfadeTargetIndex = null;
     _activeAutomixPlan = null;
     _optimisticPlaying = null;
     _playbackError = null;

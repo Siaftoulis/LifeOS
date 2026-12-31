@@ -73,6 +73,8 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
         const val KEY_WIDGET_TYPE = "widget_type"
         const val ACTION_OPEN_TAB = "com.lifeos.app.ACTION_OPEN_TAB"
 
+        private val widgetLock = Any()
+        @Volatile private var renderGen: Long = 0L
         private var lastRenderedTitle: String = ""
         private var lastRenderedArtist: String = ""
         private var lastRenderedThumbnail: String = ""
@@ -88,12 +90,14 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
             isPlaying: Boolean
         ) {
             // Guard against redundant redraws when called on periodic position ticks
-            if (title == lastRenderedTitle &&
-                artist == lastRenderedArtist &&
-                thumbnail == lastRenderedThumbnail &&
-                isPlaying == lastRenderedIsPlaying
-            ) {
-                return
+            synchronized(widgetLock) {
+                if (title == lastRenderedTitle &&
+                    artist == lastRenderedArtist &&
+                    thumbnail == lastRenderedThumbnail &&
+                    isPlaying == lastRenderedIsPlaying
+                ) {
+                    return
+                }
             }
 
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -248,44 +252,72 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_btn_next, pNext)
 
-            val isSameThumbnail = (thumbnail == lastRenderedThumbnail)
-            lastRenderedTitle = title
-            lastRenderedArtist = artist
-            lastRenderedThumbnail = thumbnail
-            lastRenderedIsPlaying = isPlaying
+            val isSameThumbnail: Boolean
+            val myGen: Long
+            val initialRounded: Bitmap?
+            synchronized(widgetLock) {
+                isSameThumbnail = (thumbnail == lastRenderedThumbnail)
+                val stateChanged = (title != lastRenderedTitle ||
+                    artist != lastRenderedArtist ||
+                    !isSameThumbnail ||
+                    isPlaying != lastRenderedIsPlaying)
+                myGen = if (stateChanged) ++renderGen else renderGen
+                lastRenderedTitle = title
+                lastRenderedArtist = artist
+                lastRenderedThumbnail = thumbnail
+                lastRenderedIsPlaying = isPlaying
+                if (!isSameThumbnail) {
+                    cachedBitmap = null
+                    cachedRoundedBitmap = null
+                }
+                initialRounded = if (isSameThumbnail && cachedRoundedBitmap != null && !cachedRoundedBitmap!!.isRecycled) {
+                    cachedRoundedBitmap
+                } else {
+                    null
+                }
+            }
 
             // Initial synchronous update for instant text & control feedback
             if (!showArtwork) {
                 views.setViewVisibility(R.id.widget_album_art, View.GONE)
             } else {
                 views.setViewVisibility(R.id.widget_album_art, View.VISIBLE)
-                if (isSameThumbnail && cachedRoundedBitmap != null && !cachedRoundedBitmap!!.isRecycled) {
-                    views.setImageViewBitmap(R.id.widget_album_art, cachedRoundedBitmap)
-                } else if (thumbnail.isEmpty()) {
+                if (initialRounded != null) {
+                    views.setImageViewBitmap(R.id.widget_album_art, initialRounded)
+                } else {
                     views.setImageViewResource(R.id.widget_album_art, R.drawable.ic_music_play)
                 }
             }
             manager.updateAppWidget(widgetId, views)
 
             // Asynchronous album artwork decoding with downsampling (Binder limit safe)
-            if (showArtwork && thumbnail.isNotEmpty() && (!isSameThumbnail || cachedRoundedBitmap == null || cachedRoundedBitmap!!.isRecycled)) {
+            if (showArtwork && thumbnail.isNotEmpty() && initialRounded == null) {
+                val appCtx = context.applicationContext
                 Thread {
                     try {
-                        val bmp = decodeAndScaleBitmap(context, thumbnail, 256)
-                        if (bmp != null) {
-                            val rounded = getRoundedCornerBitmap(bmp, 16)
-                            cachedBitmap = bmp
-                            cachedRoundedBitmap = rounded
-                            views.setImageViewBitmap(R.id.widget_album_art, rounded)
-                        } else {
+                        val bmp = decodeAndScaleBitmap(appCtx, thumbnail, 256)
+                        val rounded = if (bmp != null && !bmp.isRecycled) getRoundedCornerBitmap(bmp, 16) else null
+                        synchronized(widgetLock) {
+                            if (myGen != renderGen) return@Thread
+                            if (rounded != null && !rounded.isRecycled) {
+                                cachedBitmap = bmp
+                                cachedRoundedBitmap = rounded
+                                views.setImageViewBitmap(R.id.widget_album_art, rounded)
+                            } else {
+                                cachedBitmap = null
+                                cachedRoundedBitmap = null
+                                views.setImageViewResource(R.id.widget_album_art, R.drawable.ic_music_play)
+                            }
+                            manager.updateAppWidget(widgetId, views)
+                        }
+                    } catch (_: Throwable) {
+                        synchronized(widgetLock) {
+                            if (myGen != renderGen) return@Thread
+                            cachedBitmap = null
                             cachedRoundedBitmap = null
                             views.setImageViewResource(R.id.widget_album_art, R.drawable.ic_music_play)
+                            runCatching { manager.updateAppWidget(widgetId, views) }
                         }
-                        manager.updateAppWidget(widgetId, views)
-                    } catch (_: Exception) {
-                        cachedRoundedBitmap = null
-                        views.setImageViewResource(R.id.widget_album_art, R.drawable.ic_music_play)
-                        manager.updateAppWidget(widgetId, views)
                     }
                 }.start()
             }

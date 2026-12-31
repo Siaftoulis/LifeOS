@@ -59,5 +59,53 @@ void main() {
       final resolved = pc.resolvePlaybackUrlForTest(item);
       expect(resolved, isNot(contains('stream.m4a')));
     });
+
+    test('PlaybackEngine.isInterruptedLoadError detects benign rapid-skip cancellations', () {
+      expect(
+        PlaybackEngine.isInterruptedLoadError(
+          Exception('PlayerInterruptedException: Loading interrupted'),
+        ),
+        isTrue,
+      );
+      expect(
+        PlaybackEngine.isInterruptedLoadError(
+          Exception('Connection refused'),
+        ),
+        isFalse,
+      );
+    });
+
+    test('PlaybackController.fallbackThumbnailForItem synthesizes YouTube hqdefault cover only when empty', () {
+      const ytMissing = PlaybackItem(
+        id: 'dQw4w9WgXcQ',
+        url: '',
+        title: 'Test YT',
+        artist: 'Artist',
+      );
+      expect(
+        PlaybackController.fallbackThumbnailForItem(ytMissing),
+        'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      );
+
+      const ytExisting = PlaybackItem(
+        id: 'dQw4w9WgXcQ',
+        url: '',
+        title: 'Test YT',
+        artist: 'Artist',
+        thumbnail: 'https://lh3.googleusercontent.com/custom=w544-h544',
+      );
+      expect(
+        PlaybackController.fallbackThumbnailForItem(ytExisting),
+        'https://lh3.googleusercontent.com/custom=w544-h544',
+      );
+
+      const localMissing = PlaybackItem(
+        id: 'phone_12345',
+        url: '',
+        title: 'Local',
+        artist: 'Artist',
+      );
+      expect(PlaybackController.fallbackThumbnailForItem(localMissing), isEmpty);
+    });
   });
 }

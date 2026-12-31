@@ -23,6 +23,8 @@ object MediaNotificationManager {
     private const val CHANNEL_ID = "lifeos_playback_channel"
     internal const val NOTIFICATION_ID = 4040
     private var mediaSession: MediaSessionCompat? = null
+    private val stateLock = Any()
+    @Volatile private var updateGen: Long = 0L
     private var lastTitle: String = ""
     private var lastArtist: String = ""
     private var lastAlbum: String = ""
@@ -132,24 +134,36 @@ object MediaNotificationManager {
 
         // Check if track metadata or playback/like state actually changed.
         // On periodic 1-second position ticks, only positionMs changes, so we do NOT rebuild or re-post the notification!
-        val metadataChanged = (title != lastTitle ||
-            artist != lastArtist ||
-            album != lastAlbum ||
-            thumbnail != lastThumbnail ||
-            isPlaying != lastIsPlaying ||
-            isLiked != lastIsLiked)
-
-        if (!metadataChanged) {
-            return
+        val isSameThumbnail: Boolean
+        val myGen: Long
+        val initialBitmap: Bitmap?
+        synchronized(stateLock) {
+            val metadataChanged = (title != lastTitle ||
+                artist != lastArtist ||
+                album != lastAlbum ||
+                thumbnail != lastThumbnail ||
+                isPlaying != lastIsPlaying ||
+                isLiked != lastIsLiked)
+            if (!metadataChanged) {
+                return
+            }
+            isSameThumbnail = (thumbnail == lastThumbnail)
+            myGen = ++updateGen
+            lastTitle = title
+            lastArtist = artist
+            lastAlbum = album
+            lastThumbnail = thumbnail
+            lastIsPlaying = isPlaying
+            lastIsLiked = isLiked
+            if (!isSameThumbnail) {
+                cachedBitmap = null
+            }
+            initialBitmap = if (isSameThumbnail && cachedBitmap != null && !cachedBitmap!!.isRecycled) {
+                cachedBitmap
+            } else {
+                null
+            }
         }
-
-        val isSameThumbnail = (thumbnail == lastThumbnail)
-        lastTitle = title
-        lastArtist = artist
-        lastAlbum = album
-        lastThumbnail = thumbnail
-        lastIsPlaying = isPlaying
-        lastIsLiked = isLiked
 
         // 2. Pending Intents
         val contentIntent = Intent(context, MainActivity::class.java).apply {
@@ -207,84 +221,102 @@ object MediaNotificationManager {
         val playPauseIcon = if (isPlaying) R.drawable.ic_music_pause else R.drawable.ic_music_play
         val playPauseBtnTitle = if (isPlaying) "Pause" else "Play"
 
-        fun updateNotificationAndMetadata(largeIcon: Bitmap? = null) {
-            // Update MediaMetadata on session so Android 13+ quick settings card shows title, artist, duration & blurred artwork
-            val metaBuilder = MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, if (artist.isNotEmpty()) artist else "LifeOS Music")
-                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album)
-                .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
-                .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
-                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
+        fun updateNotificationAndMetadata(largeIcon: Bitmap? = null, allowServiceUpdate: Boolean = true) {
+            synchronized(stateLock) {
+                if (myGen != updateGen) return
+                // Update MediaMetadata on session so Android 13+ quick settings card shows title, artist, duration & blurred artwork
+                val metaBuilder = MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, if (artist.isNotEmpty()) artist else "LifeOS Music")
+                    .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album)
+                    .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
+                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs)
 
-            if (largeIcon != null) {
-                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, largeIcon)
-                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, largeIcon)
-                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, largeIcon)
+                if (largeIcon != null && !largeIcon.isRecycled) {
+                    metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, largeIcon)
+                    metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, largeIcon)
+                    metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, largeIcon)
+                }
+                session.setMetadata(metaBuilder.build())
+
+                val mediaStyle = androidx.media.app.NotificationCompat.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2)
+
+                val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_music_play)
+                    .setContentTitle(title)
+                    .setContentText(if (artist.isNotEmpty()) artist else "LifeOS Music")
+                    .setSubText(album.ifEmpty { "LifeOS" })
+                    .setContentIntent(pContent)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .setOnlyAlertOnce(true)
+                    .setOngoing(isPlaying)
+                    .addAction(R.drawable.ic_music_prev, "Previous", pPrev)
+                    .addAction(playPauseIcon, playPauseBtnTitle, pPlayPause)
+                    .addAction(R.drawable.ic_music_next, "Next", pNext)
+                    .addAction(likeIcon, likeTitle, pLike)
+                    .setStyle(mediaStyle)
+
+                if (largeIcon != null && !largeIcon.isRecycled) {
+                    builder.setLargeIcon(largeIcon)
+                }
+
+                val notificationManager =
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val builtNotification = builder.build()
+                try {
+                    notificationManager.notify(NOTIFICATION_ID, builtNotification)
+                } catch (e: Throwable) {
+                    android.util.Log.w("MediaNotificationMgr", "Failed to post media notification: ${e.message}")
+                }
+                if (allowServiceUpdate) {
+                    MediaPlaybackService.startOrUpdate(context.applicationContext, builtNotification, isPlaying)
+                } else {
+                    MediaPlaybackService.pendingNotification = builtNotification
+                }
             }
-            session.setMetadata(metaBuilder.build())
-
-            val mediaStyle = androidx.media.app.NotificationCompat.MediaStyle()
-                .setMediaSession(session.sessionToken)
-                .setShowActionsInCompactView(0, 1, 2)
-
-            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_music_play)
-                .setContentTitle(title)
-                .setContentText(if (artist.isNotEmpty()) artist else "LifeOS Music")
-                .setSubText(album.ifEmpty { "LifeOS" })
-                .setContentIntent(pContent)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setOnlyAlertOnce(true)
-                .setOngoing(isPlaying)
-                .addAction(R.drawable.ic_music_prev, "Previous", pPrev)
-                .addAction(playPauseIcon, playPauseBtnTitle, pPlayPause)
-                .addAction(R.drawable.ic_music_next, "Next", pNext)
-                .addAction(likeIcon, likeTitle, pLike)
-                .setStyle(mediaStyle)
-
-            if (largeIcon != null) {
-                builder.setLargeIcon(largeIcon)
-            }
-
-            val notificationManager =
-                context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val builtNotification = builder.build()
-            try {
-                notificationManager.notify(NOTIFICATION_ID, builtNotification)
-            } catch (e: Throwable) {
-                android.util.Log.w("MediaNotificationMgr", "Failed to post media notification: ${e.message}")
-            }
-            MediaPlaybackService.startOrUpdate(context.applicationContext, builtNotification, isPlaying)
         }
 
-        // Post immediately with cached bitmap if same thumbnail to avoid any flickering to placeholder/smallIcon
-        val initialBitmap = if (isSameThumbnail) cachedBitmap else null
-        updateNotificationAndMetadata(initialBitmap)
+        // Post immediately with cached bitmap only when it matches the current thumbnail
+        updateNotificationAndMetadata(initialBitmap, allowServiceUpdate = true)
 
         // Load thumbnail asynchronously with embedded ID3 & MediaStore support if new thumbnail
-        if (thumbnail.isNotEmpty() && (!isSameThumbnail || cachedBitmap == null || cachedBitmap!!.isRecycled)) {
-            thread {
+        if (thumbnail.isNotEmpty() && initialBitmap == null) {
+            thread(name = "LifeOS-MediaArt-$myGen") {
                 try {
-                    val bmp = LifeOSWidgetProvider.decodeAndScaleBitmap(context, thumbnail, 384)
-                    if (bmp != null) {
-                        cachedBitmap = bmp
-                        updateNotificationAndMetadata(bmp)
+                    val bmp = LifeOSWidgetProvider.decodeAndScaleBitmap(context.applicationContext, thumbnail, 384)
+                    if (bmp != null && !bmp.isRecycled) {
+                        val stillCurrent = synchronized(stateLock) {
+                            if (myGen == updateGen) {
+                                cachedBitmap = bmp
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (stillCurrent) {
+                            updateNotificationAndMetadata(bmp, allowServiceUpdate = false)
+                        }
                     }
-                } catch (_: Exception) {}
+                } catch (_: Throwable) {}
             }
         }
     }
 
     fun cancelNotification(context: Context) {
-        lastTitle = ""
-        lastArtist = ""
-        lastAlbum = ""
-        lastThumbnail = ""
-        lastIsPlaying = null
-        lastIsLiked = null
-        cachedBitmap = null
+        synchronized(stateLock) {
+            updateGen++
+            lastTitle = ""
+            lastArtist = ""
+            lastAlbum = ""
+            lastThumbnail = ""
+            lastIsPlaying = null
+            lastIsLiked = null
+            cachedBitmap = null
+        }
 
         mediaSession?.let {
             val state = PlaybackStateCompat.Builder()

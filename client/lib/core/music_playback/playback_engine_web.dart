@@ -16,6 +16,7 @@ class PlaybackEngine {
   bool _repeatOne = false;
 
   void Function(AudioPlayer)? onPlayerChanged;
+  bool Function()? shouldAutoPlay;
   void Function(bool isCrossfading)? onCrossfadeChanged;
   void Function(double progress)? onCrossfadeProgress;
   void Function(
@@ -31,6 +32,15 @@ class PlaybackEngine {
   double get masterVolume => _masterVolume;
   bool get repeatOne => _repeatOne;
   AudioPlayer? get player => _player;
+
+  /// True for benign load cancellations raised by `just_audio` when a newer
+  /// track supersedes an in-flight `setUrl()` call.
+  static bool isInterruptedLoadError(Object error) {
+    if (error is PlayerInterruptedException) return true;
+    final lower = error.toString().toLowerCase();
+    return lower.contains('loading interrupted') ||
+        lower.contains('playerinterruptedexception');
+  }
 
   /// Lazily creates the single dedicated web player instance.
   Future<void> init({bool withPipeline = false}) async {

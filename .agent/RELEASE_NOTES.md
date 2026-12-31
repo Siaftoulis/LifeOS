@@ -1,3 +1,21 @@
+## LifeOS v2.2.9-p (Build #121)
+
+### Manual Track Switching Stability & Interruption Guards
+* **Prevented Interrupted Rapid Skips from Stopping or Disposing Active `AudioPlayer` (`playback_engine_io.dart`, `playback_engine_web.dart`, `playback_engine.dart`)**: Added `_setUrlGen`, `shouldAutoPlay`, and `PlaybackEngine.isInterruptedLoadError(...)` (exported conditionally from `playback_engine.dart`). Superseded `setUrl()` calls raising `PlayerInterruptedException` no longer invoke `_recoverActiveDeckAfterFailure()` (`stop()` / `dispose()`) on the active deck. Incremented `_setUrlGen` on `pause()`, `stop()`, `switchToStandbyIfPreloaded()`, and `startCrossfade()` swaps, and wrapped `pause()`, `stop()`, and `seek()` defensively against interrupted or disposed player errors.
+* **Safe Pause, Rapid Next/Prev & Restart Handling (`playback_controller.dart`)**: Cancelled in-flight `_playToken` when pausing during track load, tracked `_crossfadeTargetIndex` so rapid manual `next()` / `previous()` calls advance from the right index instead of stacking crossfades or sticking on the old track, reloaded cleanly from `00:00` in `previous()` when the player is `idle` or errored instead of calling `seek(Duration.zero)`, and caught interruption errors in `seek()`.
+
+### Album Cover & Metadata Sync Reliability
+* **Fixed Stuck Now Playing Cover Carousel (`poweramp_now_playing_sheet.dart`)**: Added bounded post-frame retries (up to 6 frames) in `_scheduleCoverPageSync` when the `PageController` is transiently unattached instead of prematurely poisoning `_lastSyncedQueueIndex`, verified actual `ctrl.page` drift in `_onPlaybackChanged`, tracked queue signature changes (`_lastNotifiedQueueSignature`) to recreate the controller cleanly when a queue is replaced, ignored `onPageChanged` callbacks from retiring `PageController` instances inside `AnimatedSwitcher`, and added repository metadata / `hqdefault.jpg` fallbacks in the carousel builder.
+* **Guaranteed Enrichment & YouTube Fallback Covers (`playback_controller.dart`, `music_cover_art.dart`, `android_media_bridge.dart`)**: Ran `_applyMetadataHeal` and `_enrichTrackMetadata` across all playback paths (frame-0 cache, server hit, standby swap, direct YouTube streams, and Automix crossfades), allowed fetching missing empty covers even under Data Saver, persisted enriched metadata via `rememberTrack` and `_persistLastTrackMeta`, synthesized `https://i.ytimg.com/vi/<id>/hqdefault.jpg` when empty in `fallbackThumbnailForItem()`, radio appends, and `AndroidMediaBridge._effectiveThumbFor()` (also tracking `album` changes), and added `hqdefault.jpg` fallback with `1.34x` crop in `MusicCoverArt` when a YouTube image URL is empty or fails to load.
+
+### Android Notification & Home Widget Thread Safety
+* **Eliminated Stale Async Metadata Overwrites (`MediaNotificationManager.kt`, `LifeOSWidgetProvider.kt`)**: Added `stateLock` + `@Volatile updateGen` in `MediaNotificationManager` (setting `allowServiceUpdate = false` on async bitmap completion) so late thumbnail threads from skipped tracks never overwrite `MediaSession`, notification metadata, `cachedBitmap`, or trigger stale `startForegroundService` calls. Added `widgetLock` + shared `renderGen` per state change in `LifeOSWidgetProvider` (supporting multiple widgets) and cleared stale album bitmaps immediately when switching tracks.
+
+### Tests
+* Added `PlaybackEngine.isInterruptedLoadError` and `PlaybackController.fallbackThumbnailForItem` unit tests in `client/test/music_playback_hardening_test.dart`.
+
+---
+
 ## LifeOS v2.2.9-o (Build #120)
 
 ### Background & Screen-Off Playback Stability

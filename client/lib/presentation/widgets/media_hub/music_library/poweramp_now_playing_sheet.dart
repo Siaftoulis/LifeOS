@@ -211,6 +211,12 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   bool _lastNotifiedCrossfading = false;
   String _lastNotifiedStreamType = '';
   int _lastNotifiedQueueLen = -1;
+  String _lastNotifiedQueueSignature = '';
+
+  String _computeQueueSignature(List<PlaybackItem> q) {
+    if (q.isEmpty) return '';
+    return '${q.length}:${q.first.id}:${q.last.id}';
+  }
 
   List<PlaybackItem> get _effectiveQueue {
     final pcQueue = PlaybackController.instance.queue;
@@ -316,34 +322,46 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     });
   }
 
-  void _scheduleCoverPageSync(int requestedIdx, {bool forceJump = false}) {
+  void _scheduleCoverPageSync(
+    int requestedIdx, {
+    bool forceJump = false,
+    int retryCount = 0,
+  }) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _cardMode != NowPlayingCardMode.artwork) return;
       final qLen = _effectiveQueue.length;
       final idx = _effectiveQueueIndex;
       if (qLen <= 1 || idx < 0 || idx >= qLen) return;
-      if (!_coverPageController.hasClients ||
-          _coverPageController.positions.length != 1) {
+      final ctrl = _coverPageController;
+      if (!ctrl.hasClients || ctrl.positions.length != 1) {
+        if (retryCount < 6) {
+          _scheduleCoverPageSync(
+            requestedIdx,
+            forceJump: forceJump,
+            retryCount: retryCount + 1,
+          );
+        }
         return;
       }
-      final curPage = (_coverPageController.page ??
-              _coverPageController.initialPage.toDouble())
-          .round();
-      _lastSyncedQueueIndex = idx;
-      if (curPage == idx) return;
+      final curPage = (ctrl.page ?? ctrl.initialPage.toDouble()).round();
+      if (curPage == idx) {
+        _lastSyncedQueueIndex = idx;
+        return;
+      }
 
       final gen = ++_coverSyncGen;
       _isSyncingCoverPage = true;
+      _lastSyncedQueueIndex = idx;
       if (forceJump || (curPage - idx).abs() > 2) {
-        _coverPageController.jumpToPage(idx);
+        ctrl.jumpToPage(idx);
         if (gen == _coverSyncGen) {
           _isSyncingCoverPage = false;
         }
       } else {
-        _coverPageController
+        ctrl
             .animateToPage(
               idx,
-              duration: const Duration(milliseconds: 300),
+              duration: const Duration(milliseconds: 280),
               curve: Curves.easeOutCubic,
             )
             .whenComplete(() {
@@ -396,6 +414,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     _lastNotifiedCrossfading = PlaybackController.instance.isCrossfading;
     _lastNotifiedStreamType = PlaybackController.instance.activeStreamType;
     _lastNotifiedQueueLen = _effectiveQueue.length;
+    _lastNotifiedQueueSignature = _computeQueueSignature(_effectiveQueue);
     _rebindPlayerStream();
     PlaybackController.instance.addListener(_onPlaybackChanged);
     MusicRepository.instance.tracks.addListener(_onTracksChanged);
@@ -422,13 +441,35 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     }
     _updateVisualizerTicker(playingOverride: isPlaying);
 
+    final q = _effectiveQueue;
     final idx = _effectiveQueueIndex;
-    final qLen = _effectiveQueue.length;
+    final qLen = q.length;
+    final qSig = _computeQueueSignature(q);
     final crossedCarouselBoundary =
         (_lastNotifiedQueueLen <= 1 && qLen > 1) ||
             (_lastNotifiedQueueLen > 1 && qLen <= 1);
-    final needsPageSync =
-        qLen > 1 && idx >= 0 && idx < qLen && idx != _lastSyncedQueueIndex;
+    final queueFirstChanged =
+        qLen > 1 &&
+        _lastNotifiedQueueLen > 1 &&
+        _lastNotifiedQueueSignature.isNotEmpty &&
+        qSig != _lastNotifiedQueueSignature &&
+        _lastNotifiedQueueSignature.split(':').elementAtOrNull(1) !=
+            qSig.split(':').elementAtOrNull(1);
+
+    int? attachedPage;
+    if (_cardMode == NowPlayingCardMode.artwork &&
+        _coverPageController.hasClients &&
+        _coverPageController.positions.length == 1) {
+      attachedPage = (_coverPageController.page ??
+              _coverPageController.initialPage.toDouble())
+          .round();
+    }
+    final pageDrifted =
+        attachedPage != null && attachedPage != idx && !_isSyncingCoverPage;
+    final needsPageSync = qLen > 1 &&
+        idx >= 0 &&
+        idx < qLen &&
+        (idx != _lastSyncedQueueIndex || pageDrifted);
 
     final nextTrackId = _activeTrackId;
     final nextThumbnail = _activeThumbnail;
@@ -446,9 +487,13 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
         isCrossfading != _lastNotifiedCrossfading ||
         streamType != _lastNotifiedStreamType ||
         qLen != _lastNotifiedQueueLen ||
+        qSig != _lastNotifiedQueueSignature ||
         nextShuffle != _isShuffle ||
         nextRepeat != _repeat ||
         playerSwapped;
+
+    final shouldRecreateController =
+        (crossedCarouselBoundary && qLen > 1) || queueFirstChanged;
 
     if (changed) {
       _lastNotifiedTrackId = nextTrackId;
@@ -461,17 +506,18 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       _lastNotifiedCrossfading = isCrossfading;
       _lastNotifiedStreamType = streamType;
       _lastNotifiedQueueLen = qLen;
+      _lastNotifiedQueueSignature = qSig;
       setState(() {
         _isShuffle = nextShuffle;
         _repeat = nextRepeat;
-        if (crossedCarouselBoundary && qLen > 1) {
+        if (shouldRecreateController) {
           _recreateCoverPageController(idx);
         }
       });
     }
 
-    if (needsPageSync && !crossedCarouselBoundary) {
-      _scheduleCoverPageSync(idx);
+    if (needsPageSync && !shouldRecreateController) {
+      _scheduleCoverPageSync(idx, forceJump: queueFirstChanged);
     }
   }
 
@@ -1845,6 +1891,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             physics: const BouncingScrollPhysics(parent: PageScrollPhysics()),
             itemCount: queue.length,
             onPageChanged: (idx) {
+              if (!mounted || !identical(ctrl, _coverPageController)) return;
               if (_isSyncingCoverPage || idx == _effectiveQueueIndex) return;
               _lastSyncedQueueIndex = idx;
               if (widget.onPlayIndex != null) {
@@ -1855,8 +1902,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             },
             itemBuilder: (context, idx) {
               final item = queue[idx];
+              final repoThumb = item.thumbnail.trim().isNotEmpty
+                  ? item.thumbnail
+                  : (MusicRepository.instance.getTrackMetadata(item.id)?.thumbnail ?? '');
+              final effectiveThumb = repoThumb.trim().isNotEmpty
+                  ? repoThumb
+                  : PlaybackController.fallbackThumbnailForItem(item);
               return AnimatedBuilder(
-                key: ValueKey('cover_page_${item.id}_${item.thumbnail}_$idx'),
+                key: ValueKey('cover_page_${item.id}_${effectiveThumb}_$idx'),
                 animation: ctrl,
                 builder: (context, child) {
                   double page = ctrl.initialPage.toDouble();
@@ -1882,8 +1935,8 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                   width: cardSize,
                   height: cardSize,
                   child: MusicCoverArt(
-                    key: ValueKey('cover_art_${item.id}_${item.thumbnail}'),
-                    url: item.thumbnail,
+                    key: ValueKey('cover_art_${item.id}_$effectiveThumb'),
+                    url: effectiveThumb,
                     trackId: item.id,
                     filePath: item.filePath.isNotEmpty
                         ? item.filePath

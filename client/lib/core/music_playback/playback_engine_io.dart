@@ -35,6 +35,7 @@ class PlaybackEngine {
   StreamSubscription<int?>? _sessionSubB;
   int _crossfadeGen = 0;
   int _preloadGen = 0;
+  int _setUrlGen = 0;
 
   String? _preloadedUrl;
   String? _preloadedTrackId;
@@ -46,6 +47,15 @@ class PlaybackEngine {
   String? get preloadedUrl => _preloadedUrl;
   String? get preloadedTrackId => _preloadedTrackId;
   bool get repeatOne => _repeatOne;
+
+  /// True for benign load cancellations raised by `just_audio` when a newer
+  /// track supersedes an in-flight `setUrl()` call on the same deck.
+  static bool isInterruptedLoadError(Object error) {
+    if (error is PlayerInterruptedException) return true;
+    final lower = error.toString().toLowerCase();
+    return lower.contains('loading interrupted') ||
+        lower.contains('playerinterruptedexception');
+  }
 
   /// True only when the standby player has confirmed a loaded, playable source
   /// matching [url] and is not actively fading out.
@@ -75,6 +85,7 @@ class PlaybackEngine {
   }
 
   void Function(AudioPlayer)? onPlayerChanged;
+  bool Function()? shouldAutoPlay;
   void Function(bool isCrossfading)? onCrossfadeChanged;
   void Function(double progress)? onCrossfadeProgress;
   void Function(
@@ -373,9 +384,11 @@ class PlaybackEngine {
     _cancelCrossfade(silenceStandby: true);
     final p = activePlayer;
     if (p == null) return;
+    final gen = ++_setUrlGen;
     _preloadGen++;
     _clearStandbyMetadata();
     await _applyPlayerSettings(p);
+    if (gen != _setUrlGen || !identical(p, activePlayer) || _disposed) return;
 
     try {
       await _loadSourceForDeck(
@@ -385,13 +398,22 @@ class PlaybackEngine {
         initialPosition: initialPosition,
       ).timeout(timeout);
     } catch (e) {
+      if (gen != _setUrlGen ||
+          !identical(p, activePlayer) ||
+          _disposed ||
+          isInterruptedLoadError(e)) {
+        debugPrint('PlaybackEngine setUrl superseded/interrupted: $e');
+        rethrow;
+      }
       debugPrint('PlaybackEngine setUrl error: $e');
-      await _recoverActiveDeckAfterFailure(p);
+      await _recoverActiveDeckAfterFailure(p, expectedSetUrlGen: gen);
       rethrow;
     }
+    if (gen != _setUrlGen || !identical(p, activePlayer) || _disposed) return;
     await _applyPlayerSettings(p);
+    if (gen != _setUrlGen || !identical(p, activePlayer) || _disposed) return;
     AudioDspService.instance.reapply();
-    if (autoPlay) {
+    if (autoPlay && (shouldAutoPlay?.call() ?? true)) {
       _startNonBlockingPlay(p, context: 'setUrl play');
     }
   }
@@ -399,7 +421,11 @@ class PlaybackEngine {
   /// Stops a failed/timed-out player with a short bound; if the native player
   /// stays wedged (e.g. ExoPlayer stuck in `prepare()`), replaces the deck
   /// instance so subsequent track taps play cleanly.
-  Future<void> _recoverActiveDeckAfterFailure(AudioPlayer failed) async {
+  Future<void> _recoverActiveDeckAfterFailure(
+    AudioPlayer failed, {
+    int? expectedSetUrlGen,
+  }) async {
+    if (expectedSetUrlGen != null && expectedSetUrlGen != _setUrlGen) return;
     try {
       await failed.stop().timeout(const Duration(milliseconds: 1200));
       return;
@@ -407,6 +433,8 @@ class PlaybackEngine {
       debugPrint('PlaybackEngine deck stop hung/failed ($e); recreating deck');
     }
     if (_disposed) return;
+    if (expectedSetUrlGen != null && expectedSetUrlGen != _setUrlGen) return;
+    if (!identical(failed, activePlayer)) return;
     final wasA = identical(failed, _playerA);
     final wasB = identical(failed, _playerB);
     if (!wasA && !wasB) return;
@@ -590,6 +618,7 @@ class PlaybackEngine {
     _cancelCrossfade(silenceStandby: false);
     AudioDspService.instance.clearTransitionFilters();
     try {
+      _setUrlGen++;
       unawaited(outgoing?.stop().catchError((_) {}));
       _activeIsA = !_activeIsA;
       _preloadGen++;
@@ -860,6 +889,7 @@ class PlaybackEngine {
         // `_fadingOutPlayer` continues protecting `outgoing` until the blend finishes.
         if (!hasSwappedActive && currentStep >= 1) {
           hasSwappedActive = true;
+          _setUrlGen++;
           _activeIsA = !_activeIsA;
           final newActive = activePlayer!;
           unawaited(newActive.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off).catchError((_) {}));
@@ -952,32 +982,60 @@ class PlaybackEngine {
   }
 
   Future<void> pause() async {
+    _setUrlGen++;
     _cancelCrossfade();
-    await _playerA?.pause();
-    await _playerB?.pause();
+    try {
+      await _playerA?.pause();
+    } catch (_) {}
+    try {
+      await _playerB?.pause();
+    } catch (_) {}
     unawaited(_playerA?.setSpeed(1.0).catchError((_) {}));
     unawaited(_playerB?.setSpeed(1.0).catchError((_) {}));
   }
 
   Future<void> stop() async {
+    _setUrlGen++;
     _cancelCrossfade();
     _preloadGen++;
     _clearStandbyMetadata();
-    await _playerA?.stop();
-    await _playerB?.stop();
+    try {
+      await _playerA?.stop();
+    } catch (_) {}
+    try {
+      await _playerB?.stop();
+    } catch (_) {}
     unawaited(_playerA?.setSpeed(1.0).catchError((_) {}));
     unawaited(_playerB?.setSpeed(1.0).catchError((_) {}));
-    await _playerA?.setVolume(_masterVolume);
-    await _playerB?.setVolume(_masterVolume);
+    try {
+      await _playerA?.setVolume(_masterVolume);
+    } catch (_) {}
+    try {
+      await _playerB?.setVolume(_masterVolume);
+    } catch (_) {}
   }
 
   Future<void> seek(Duration position) async {
+    if (_disposed) return;
     if (_isCrossfading) {
       _cancelCrossfade();
-      await standbyPlayer?.stop();
-      await activePlayer?.setVolume(_masterVolume);
+      try {
+        await standbyPlayer?.stop();
+      } catch (_) {}
+      try {
+        await activePlayer?.setVolume(_masterVolume);
+      } catch (_) {}
     }
-    await activePlayer?.seek(position);
+    final p = activePlayer;
+    if (p == null) return;
+    try {
+      await p.seek(position);
+    } catch (e) {
+      if (!isInterruptedLoadError(e)) {
+        debugPrint('PlaybackEngine seek error: $e');
+      }
+      rethrow;
+    }
   }
 
   Future<void> setRepeatOne(bool one) async {
