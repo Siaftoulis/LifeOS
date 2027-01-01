@@ -12,6 +12,10 @@ class YoutubeVideo {
     this.published = '',
     this.live = false,
     this.isShort = false,
+    this.isMix = false,
+    this.isMembersOnly = false,
+    this.isUpcoming = false,
+    this.isWatched = false,
   });
 
   factory YoutubeVideo.fromJson(Map<String, dynamic> json) => YoutubeVideo(
@@ -27,6 +31,10 @@ class YoutubeVideo {
         published: json['published']?.toString() ?? '',
         live: json['live'] == true,
         isShort: json['is_short'] == true,
+        isMix: json['is_mix'] == true,
+        isMembersOnly: json['is_members_only'] == true,
+        isUpcoming: json['is_upcoming'] == true,
+        isWatched: json['is_watched'] == true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -42,6 +50,10 @@ class YoutubeVideo {
         'published': published,
         'live': live,
         'is_short': isShort,
+        'is_mix': isMix,
+        'is_members_only': isMembersOnly,
+        'is_upcoming': isUpcoming,
+        'is_watched': isWatched,
       };
 
   final String id;
@@ -56,6 +68,31 @@ class YoutubeVideo {
   final String published;
   final bool live;
   final bool isShort;
+  final bool isMix;
+  final bool isMembersOnly;
+  final bool isUpcoming;
+  final bool isWatched;
+}
+
+class DeArrowData {
+  const DeArrowData({
+    required this.id,
+    this.title = '',
+    this.thumbnail = '',
+    this.unavailable = false,
+  });
+
+  factory DeArrowData.fromJson(Map<String, dynamic> json) => DeArrowData(
+        id: json['id']?.toString() ?? '',
+        title: json['title']?.toString() ?? '',
+        thumbnail: json['thumbnail']?.toString() ?? '',
+        unavailable: json['unavailable'] == true,
+      );
+
+  final String id;
+  final String title;
+  final String thumbnail;
+  final bool unavailable;
 }
 
 class YoutubeFeedChip {
@@ -116,16 +153,20 @@ class YoutubeAccountStatus {
 class YoutubeFeedResult {
   const YoutubeFeedResult({
     this.items = const [],
+    this.shorts = const [],
     this.authenticated = false,
     this.authRequired = false,
+    this.fallback = false,
     this.error,
     this.continuation = '',
     this.chips = const [],
   });
 
   final List<YoutubeVideo> items;
+  final List<YoutubeVideo> shorts;
   final bool authenticated;
   final bool authRequired;
+  final bool fallback;
   final String? error;
   final String continuation;
   final List<YoutubeFeedChip> chips;

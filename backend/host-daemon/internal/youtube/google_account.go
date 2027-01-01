@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +81,10 @@ type ytFeedItem struct {
 	Published     string `json:"published,omitempty"`
 	Live          bool   `json:"live"`
 	IsShort       bool   `json:"is_short,omitempty"`
+	IsMix         bool   `json:"is_mix,omitempty"`
+	IsMembersOnly bool   `json:"is_members_only,omitempty"`
+	IsUpcoming    bool   `json:"is_upcoming,omitempty"`
+	IsWatched     bool   `json:"is_watched,omitempty"`
 }
 
 type ytFeedChip struct {
@@ -201,6 +206,10 @@ func innerTubeWebSearchFiltered(ctx context.Context, query, filter string) ([]se
 			Published:     it.Published,
 			Live:          it.Live,
 			IsShort:       it.IsShort,
+			IsMix:         it.IsMix,
+			IsMembersOnly: it.IsMembersOnly,
+			IsUpcoming:    it.IsUpcoming,
+			IsWatched:     it.IsWatched,
 		})
 	}
 	return out, nil
@@ -269,6 +278,7 @@ func handleFeed(w http.ResponseWriter, r *http.Request) {
 			"error":         "Google account required for this feed",
 			"auth_required": true,
 			"items":         []ytFeedItem{},
+			"shorts":        []ytFeedItem{},
 		})
 		return
 	}
@@ -296,20 +306,50 @@ func handleFeed(w http.ResponseWriter, r *http.Request) {
 			"error":         err.Error(),
 			"auth_required": authReq,
 			"items":         []ytFeedItem{},
+			"shorts":        []ytFeedItem{},
 		})
 		return
 	}
 
-	items := extractYTFeedItems(root)
+	items, shorts := extractYTFeedAndShorts(root)
+	nextCont := extractYTContinuationToken(root)
+	chips := extractYTFeedChips(root)
+	usedFallback := false
+
+	// If Home returned empty (e.g., signed-out session or unsupported chip continuation),
+	// retry main FEwhat_to_watch or fall back to live popular tech/general feed so the UI is never blank.
+	if tab == "home" && len(items) == 0 && len(shorts) == 0 {
+		if continuation != "" {
+			if homeRoot, hErr := ytWebPostFn(ctx, "browse", map[string]any{"browseId": "FEwhat_to_watch"}, connected && authValid); hErr == nil {
+				items, shorts = extractYTFeedAndShorts(homeRoot)
+				nextCont = extractYTContinuationToken(homeRoot)
+				if len(chips) == 0 {
+					chips = extractYTFeedChips(homeRoot)
+				}
+			}
+		}
+		if len(items) == 0 && len(shorts) == 0 {
+			if sRoot, sErr := ytWebPostFn(ctx, "search", map[string]any{"query": "popular videos today", "params": "EgIQAQ%3D%3D"}, false); sErr == nil {
+				items, shorts = extractYTFeedAndShorts(sRoot)
+				usedFallback = len(items) > 0 || len(shorts) > 0
+			}
+		}
+	}
+
 	if items == nil {
 		items = []ytFeedItem{}
 	}
-	nextCont := extractYTContinuationToken(root)
-	chips := extractYTFeedChips(root)
+	if shorts == nil {
+		shorts = []ytFeedItem{}
+	}
 	resp := map[string]any{
 		"tab":           tab,
 		"authenticated": connected && authValid,
 		"items":         items,
+		"shorts":        shorts,
+	}
+	if usedFallback {
+		resp["fallback"] = true
 	}
 	if nextCont != "" {
 		resp["continuation"] = nextCont
@@ -367,49 +407,146 @@ func handleSubscriptions(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"channels": channels})
 }
 
+var ytAdNodeKeys = map[string]bool{
+	"adSlotRenderer":              true,
+	"promotedSparklesWebRenderer": true,
+	"inFeedAdLayoutRenderer":      true,
+	"displayAdRenderer":           true,
+	"bannerPromoRenderer":         true,
+	"searchPyvRenderer":           true,
+	"statementBannerRenderer":     true,
+	"brandVideoSingletonRenderer": true,
+	"promotedVideoRenderer":       true,
+	"sparkleAdRenderer":           true,
+}
+
+var ytPriorityWalkKeys = []string{
+	"contents",
+	"onResponseReceivedActions",
+	"appendContinuationItemsAction",
+	"continuationItems",
+	"twoColumnBrowseResultsRenderer",
+	"twoColumnSearchResultsRenderer",
+	"primaryContents",
+	"secondaryResults",
+	"sectionListRenderer",
+	"tabs",
+	"tabRenderer",
+	"richGridRenderer",
+	"itemSectionRenderer",
+	"richItemRenderer",
+	"richSectionRenderer",
+	"richShelfRenderer",
+	"reelShelfRenderer",
+	"shelfRenderer",
+	"horizontalListRenderer",
+	"gridRenderer",
+	"content",
+	"items",
+	"item",
+}
+
+func isAdOrPromoNode(m map[string]any) bool {
+	for k := range m {
+		if ytAdNodeKeys[k] {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedRemainingKeys(m map[string]any, visited map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		if !visited[k] {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// extractYTFeedItems returns combined ordered items (videos first, then Shorts)
+// for legacy callers such as search/related/channel tabs.
 func extractYTFeedItems(root map[string]any) []ytFeedItem {
-	var out []ytFeedItem
-	seen := make(map[string]bool)
+	videos, shorts := extractYTFeedAndShorts(root)
+	out := make([]ytFeedItem, 0, len(videos)+len(shorts))
+	out = append(out, videos...)
+	out = append(out, shorts...)
+	return out
+}
+
+// extractYTFeedAndShorts walks YouTube InnerTube JSON deterministically
+// (preserving exact array order instead of random Go map iteration), strips ad
+// and promo slots, and separates regular 16:9 videos from 9:16 Shorts.
+func extractYTFeedAndShorts(root map[string]any) (videos []ytFeedItem, shorts []ytFeedItem) {
+	seenVideos := make(map[string]bool)
+	seenShorts := make(map[string]bool)
+
+	addItem := func(item ytFeedItem) {
+		if item.IsShort {
+			if len(shorts) < 30 && !seenShorts[item.ID] && !seenVideos[item.ID] {
+				seenShorts[item.ID] = true
+				shorts = append(shorts, item)
+			}
+			return
+		}
+		if len(videos) < 60 && !seenVideos[item.ID] {
+			seenVideos[item.ID] = true
+			videos = append(videos, item)
+		}
+	}
 
 	var walk func(v any)
 	walk = func(v any) {
-		if len(out) >= 60 {
+		if len(videos) >= 60 && len(shorts) >= 30 {
 			return
 		}
 		switch node := v.(type) {
 		case map[string]any:
-			for _, key := range []string{"videoRenderer", "compactVideoRenderer", "playlistVideoRenderer", "gridVideoRenderer"} {
+			if isAdOrPromoNode(node) {
+				return
+			}
+			for _, key := range []string{"videoRenderer", "videoWithContextRenderer", "compactVideoRenderer", "playlistVideoRenderer", "gridVideoRenderer"} {
 				if vr, ok := node[key].(map[string]any); ok {
-					if item, ok := parseYTVideoRenderer(vr); ok && !seen[item.ID] {
-						seen[item.ID] = true
-						out = append(out, item)
+					if item, ok := parseYTVideoRenderer(vr); ok {
+						addItem(item)
 					}
 					return
 				}
 			}
 			if lvm, ok := node["lockupViewModel"].(map[string]any); ok {
-				if item, ok := parseYTLockupViewModel(lvm); ok && !seen[item.ID] {
-					seen[item.ID] = true
-					out = append(out, item)
+				if item, ok := parseYTLockupViewModel(lvm); ok {
+					addItem(item)
 				}
 				return
 			}
 			if slvm, ok := node["shortsLockupViewModel"].(map[string]any); ok {
-				if item, ok := parseYTShortsLockup(slvm); ok && !seen[item.ID] {
-					seen[item.ID] = true
-					out = append(out, item)
+				if item, ok := parseYTShortsLockup(slvm); ok {
+					addItem(item)
 				}
 				return
 			}
 			if rir, ok := node["reelItemRenderer"].(map[string]any); ok {
-				if item, ok := parseYTReelItem(rir); ok && !seen[item.ID] {
-					seen[item.ID] = true
-					out = append(out, item)
+				if item, ok := parseYTReelItem(rir); ok {
+					addItem(item)
 				}
 				return
 			}
-			for _, child := range node {
-				walk(child)
+			// Walk known layout container keys in fixed YouTube display order,
+			// then any remaining keys alphabetically for 100% deterministic output.
+			visited := make(map[string]bool)
+			for _, pk := range ytPriorityWalkKeys {
+				if child, exists := node[pk]; exists {
+					visited[pk] = true
+					walk(child)
+				}
+			}
+			for _, rk := range sortedRemainingKeys(node, visited) {
+				if rk == "trackingParams" || rk == "loggingDirectives" || rk == "responseContext" || rk == "topbar" || rk == "header" || rk == "microformat" {
+					continue
+				}
+				walk(node[rk])
 			}
 		case []any:
 			for _, child := range node {
@@ -418,42 +555,166 @@ func extractYTFeedItems(root map[string]any) []ytFeedItem {
 		}
 	}
 	walk(root)
-	return out
+	return videos, shorts
+}
+
+func extractBestPortraitSourceThumbnail(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	arr, ok := m["sources"].([]any)
+	if !ok || len(arr) == 0 {
+		return ""
+	}
+	var best string
+	bestScore := -1.0
+	for _, entry := range arr {
+		tm, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		u, _ := tm["url"].(string)
+		if u == "" {
+			continue
+		}
+		w, _ := tm["width"].(float64)
+		h, _ := tm["height"].(float64)
+		// Strongly prefer true portrait (9:16) Short thumbnails over letterboxed landscape frames.
+		score := h
+		if h > w && w > 0 {
+			score += 10000
+		}
+		if strings.Contains(u, "sardefault") || strings.Contains(u, "oar2") || strings.Contains(u, "frame0") {
+			score += 2000
+		}
+		if score >= bestScore || best == "" {
+			best = u
+			bestScore = score
+		}
+	}
+	if strings.HasPrefix(best, "//") {
+		best = "https:" + best
+	}
+	return best
+}
+
+func parseYTShortsAccessibility(acc string) (title, views, published string) {
+	clean := strings.TrimSpace(acc)
+	clean = strings.TrimSuffix(clean, " - play Short")
+	clean = strings.TrimSuffix(clean, " - play short")
+	parts := strings.Split(clean, ",")
+	if len(parts) == 0 {
+		return "", "", ""
+	}
+	// Work backwards for views / ago segments when present
+	idx := len(parts) - 1
+	for idx > 0 {
+		p := strings.TrimSpace(parts[idx])
+		low := strings.ToLower(p)
+		if published == "" && strings.Contains(low, "ago") {
+			published = p
+			idx--
+			continue
+		}
+		if views == "" && (strings.Contains(low, "view") || strings.Contains(low, "no views")) {
+			views = p
+			idx--
+			continue
+		}
+		break
+	}
+	title = strings.TrimSpace(strings.Join(parts[:idx+1], ","))
+	return title, views, published
 }
 
 func parseYTShortsLockup(slvm map[string]any) (ytFeedItem, bool) {
-	var id string
+	var id, rweThumb string
 	if onTap, ok := slvm["onTap"].(map[string]any); ok {
 		if cmd, ok := onTap["innertubeCommand"].(map[string]any); ok {
 			if rwe, ok := cmd["reelWatchEndpoint"].(map[string]any); ok {
 				id, _ = rwe["videoId"].(string)
+				rweThumb = extractYTBestThumbnail(rwe["thumbnail"])
 			}
+		}
+	}
+	if id == "" {
+		if ent, ok := slvm["entityId"].(string); ok {
+			id = strings.TrimPrefix(strings.TrimPrefix(ent, "shorts-shelf-item-"), "shorts-grid-item-")
 		}
 	}
 	id = strings.TrimSpace(id)
 	if !isValidYouTubeID(id) {
 		return ytFeedItem{}, false
 	}
-	var title, views string
+
+	var title, views, published string
 	if ov, ok := slvm["overlayMetadata"].(map[string]any); ok {
 		title = extractYTViewModelText(ov["primaryText"])
-		views = extractYTViewModelText(ov["secondaryText"])
+		// YouTube 2026/2027 puts views/published in overlayMetadata.secondRow.metadataParts
+		if sr, ok := ov["secondRow"].(map[string]any); ok {
+			if parts, ok := sr["metadataParts"].([]any); ok {
+				for _, p := range parts {
+					if pm, ok := p.(map[string]any); ok {
+						txt := extractYTViewModelText(pm["text"])
+						if txt == "" {
+							continue
+						}
+						if views == "" {
+							views = txt
+						} else if published == "" {
+							published = txt
+						}
+					}
+				}
+			}
+		}
+		if views == "" {
+			views = extractYTViewModelText(ov["secondaryText"])
+		}
 	}
-	if title == "" {
-		title, _ = slvm["accessibilityText"].(string)
+	if acc, ok := slvm["accessibilityText"].(string); ok && strings.TrimSpace(acc) != "" {
+		accTitle, accViews, accPub := parseYTShortsAccessibility(acc)
+		if title == "" {
+			title = accTitle
+		}
+		if views == "" {
+			views = accViews
+		}
+		if published == "" {
+			published = accPub
+		}
 	}
 	if title == "" {
 		return ytFeedItem{}, false
 	}
-	thumb := extractYTBestSourceThumbnail(slvm["thumbnail"])
-	if thumb == "" {
-		thumb = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
+
+	// Real 2026/2027 Shorts thumbnail lives at thumbnailViewModel.thumbnailViewModel.image.sources
+	thumb := ""
+	if outer, ok := slvm["thumbnailViewModel"].(map[string]any); ok {
+		if inner, ok := outer["thumbnailViewModel"].(map[string]any); ok {
+			thumb = extractBestPortraitSourceThumbnail(inner["image"])
+		}
+		if thumb == "" {
+			thumb = extractBestPortraitSourceThumbnail(outer["image"])
+		}
 	}
+	if thumb == "" && rweThumb != "" {
+		thumb = rweThumb
+	}
+	if thumb == "" {
+		thumb = extractBestPortraitSourceThumbnail(slvm["thumbnail"])
+	}
+	if thumb == "" {
+		thumb = "https://i.ytimg.com/vi/" + id + "/oar2.jpg"
+	}
+
 	return ytFeedItem{
 		ID:        id,
 		Title:     title,
 		Thumbnail: thumb,
 		Views:     views,
+		Published: published,
 		IsShort:   true,
 	}, true
 }
@@ -470,7 +731,7 @@ func parseYTReelItem(rir map[string]any) (ytFeedItem, bool) {
 	}
 	thumb := extractYTBestThumbnail(rir["thumbnail"])
 	if thumb == "" {
-		thumb = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
+		thumb = "https://i.ytimg.com/vi/" + id + "/oar2.jpg"
 	}
 	views := extractYTText(rir["viewCountText"])
 	return ytFeedItem{
@@ -501,8 +762,9 @@ func extractYTContinuationToken(root map[string]any) string {
 					}
 				}
 			}
-			for _, child := range node {
-				walk(child)
+			keys := sortedRemainingKeys(node, nil)
+			for _, k := range keys {
+				walk(node[k])
 			}
 		case []any:
 			for _, child := range node {
@@ -514,34 +776,55 @@ func extractYTContinuationToken(root map[string]any) string {
 	return found
 }
 
+// extractYTFeedChips returns clean Home topic filter chips:
+// - Always places "All" first.
+// - Drops broken/unsupported "Custom feed" / "For you" chips or empty-token chips.
 func extractYTFeedChips(root map[string]any) []ytFeedChip {
-	var out []ytFeedChip
+	var chips []ytFeedChip
+	hasAll := false
 	seen := make(map[string]bool)
+
 	var walk func(v any)
 	walk = func(v any) {
-		if len(out) >= 16 {
+		if len(chips) >= 18 {
 			return
 		}
 		switch node := v.(type) {
 		case map[string]any:
 			if ccr, ok := node["chipCloudChipRenderer"].(map[string]any); ok {
-				label := extractYTText(ccr["text"])
+				label := strings.TrimSpace(extractYTText(ccr["text"]))
+				low := strings.ToLower(label)
+				if label == "" || seen[low] {
+					return
+				}
 				var tok string
 				if nav, ok := ccr["navigationEndpoint"].(map[string]any); ok {
 					if cc, ok := nav["continuationCommand"].(map[string]any); ok {
-						tok, _ = cc["token"].(string)
+						tok = strings.TrimSpace(fmt.Sprint(cc["token"]))
+						if tok == "<nil>" {
+							tok = ""
+						}
 					}
 				}
-				label = strings.TrimSpace(label)
-				tok = strings.TrimSpace(tok)
-				if label != "" && !seen[label] {
-					seen[label] = true
-					out = append(out, ytFeedChip{Label: label, Token: tok})
+				// Skip YouTube's empty/experimental "Custom feed" chip that yields blank results.
+				if low == "custom feed" || low == "your feed" || low == "new to you" && tok == "" {
+					return
 				}
+				if low == "all" {
+					seen[low] = true
+					hasAll = true
+					return
+				}
+				if tok == "" {
+					return
+				}
+				seen[low] = true
+				chips = append(chips, ytFeedChip{Label: label, Token: tok})
 				return
 			}
-			for _, child := range node {
-				walk(child)
+			keys := sortedRemainingKeys(node, nil)
+			for _, k := range keys {
+				walk(node[k])
 			}
 		case []any:
 			for _, child := range node {
@@ -550,7 +833,13 @@ func extractYTFeedChips(root map[string]any) []ytFeedChip {
 		}
 	}
 	walk(root)
-	return out
+	if hasAll || len(chips) > 0 {
+		out := make([]ytFeedChip, 0, len(chips)+1)
+		out = append(out, ytFeedChip{Label: "All", Token: ""})
+		out = append(out, chips...)
+		return out
+	}
+	return nil
 }
 
 func extractYTAvatarImageFromDecorated(v any) string {
@@ -558,26 +847,41 @@ func extractYTAvatarImageFromDecorated(v any) string {
 	if !ok {
 		return ""
 	}
-	dav, ok := m["decoratedAvatarViewModel"].(map[string]any)
-	if !ok {
-		return ""
+	if dav, ok := m["decoratedAvatarViewModel"].(map[string]any); ok {
+		if av, ok := dav["avatar"].(map[string]any); ok {
+			if avm, ok := av["avatarViewModel"].(map[string]any); ok {
+				if url := extractYTBestSourceThumbnail(avm["image"]); url != "" {
+					return url
+				}
+			}
+		}
 	}
-	av, ok := dav["avatar"].(map[string]any)
-	if !ok {
-		return ""
+	// Collaboration videos use avatarStackViewModel
+	if stack, ok := m["avatarStackViewModel"].(map[string]any); ok {
+		if avatars, ok := stack["avatars"].([]any); ok && len(avatars) > 0 {
+			if a0, ok := avatars[0].(map[string]any); ok {
+				if avm, ok := a0["avatarViewModel"].(map[string]any); ok {
+					if url := extractYTBestSourceThumbnail(avm["image"]); url != "" {
+						return url
+					}
+				}
+			}
+		}
 	}
-	avm, ok := av["avatarViewModel"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	return extractYTBestSourceThumbnail(avm["image"])
+	return ""
 }
 
 // parseYTLockupViewModel extracts feed videos from YouTube's newer WEB
 // lockupViewModel format (used by Home, Subscriptions, History & Liked feeds).
 func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 	contentType, _ := lvm["contentType"].(string)
-	if contentType != "" && contentType != "LOCKUP_CONTENT_TYPE_VIDEO" {
+	isMix := false
+	switch contentType {
+	case "", "LOCKUP_CONTENT_TYPE_VIDEO":
+	case "LOCKUP_CONTENT_TYPE_PLAYLIST":
+		// Keep mixes labeled cleanly only if contentId is a valid RD mix? Skip non-11-char playlists.
+		isMix = true
+	default:
 		return ytFeedItem{}, false
 	}
 	id, _ := lvm["contentId"].(string)
@@ -597,6 +901,8 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 	}
 
 	var uploader, channelID, views, published string
+	isMembersOnly := false
+	isUpcoming := false
 	if cmeta, ok := lmm["metadata"].(map[string]any); ok {
 		if cmvm, ok := cmeta["contentMetadataViewModel"].(map[string]any); ok {
 			if rows, ok := cmvm["metadataRows"].([]any); ok {
@@ -615,20 +921,29 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 						if txt == "" {
 							continue
 						}
-						if rowIdx == 0 && partIdx == 0 {
+						lower := strings.ToLower(txt)
+						if strings.Contains(lower, "members only") {
+							isMembersOnly = true
+							continue
+						}
+						if strings.Contains(lower, "upcoming") || strings.Contains(lower, "premieres") {
+							isUpcoming = true
+						}
+						if rowIdx == 0 && partIdx == 0 && !strings.Contains(lower, "view") && !strings.Contains(lower, "watching") && !strings.Contains(lower, "ago") {
 							uploader = txt
 							if channelID == "" {
 								channelID = extractYTChannelIDFromCommandRuns(pm["text"])
 							}
 							continue
 						}
-						lower := strings.ToLower(txt)
 						if strings.Contains(lower, "view") || strings.Contains(lower, "watching") {
 							if views == "" {
 								views = txt
 							}
 						} else if published == "" && (strings.Contains(lower, "ago") || strings.Contains(lower, "streamed") || strings.Contains(lower, "premiered") || rowIdx > 0) {
 							published = txt
+						} else if uploader == "" {
+							uploader = txt
 						}
 					}
 				}
@@ -643,10 +958,27 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 	thumb := ""
 	var duration int64
 	var live bool
+	var isShort bool
 	if ci, ok := lvm["contentImage"].(map[string]any); ok {
 		if tvm, ok := ci["thumbnailViewModel"].(map[string]any); ok {
 			thumb = extractYTBestSourceThumbnail(tvm["image"])
 			duration, live = extractYTLockupOverlayDuration(tvm["overlays"])
+		}
+	}
+	if rc, ok := lvm["rendererContext"].(map[string]any); ok {
+		if cc, ok := rc["commandContext"].(map[string]any); ok {
+			if ot, ok := cc["onTap"].(map[string]any); ok {
+				if cmd, ok := ot["innertubeCommand"].(map[string]any); ok {
+					if cmd["reelWatchEndpoint"] != nil {
+						isShort = true
+					}
+					if we, ok := cmd["watchEndpoint"].(map[string]any); ok {
+						if pl, _ := we["playlistId"].(string); strings.HasPrefix(pl, "RD") {
+							isMix = true
+						}
+					}
+				}
+			}
 		}
 	}
 	if thumb == "" {
@@ -664,6 +996,10 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 		Views:         views,
 		Published:     published,
 		Live:          live,
+		IsShort:       isShort,
+		IsMix:         isMix,
+		IsMembersOnly: isMembersOnly,
+		IsUpcoming:    isUpcoming,
 	}, true
 }
 
@@ -800,6 +1136,26 @@ func extractYTLockupOverlayDuration(v any) (int64, bool) {
 	return 0, false
 }
 
+func hasBadgeLabel(v any, needle string) bool {
+	arr, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	n := strings.ToLower(needle)
+	for _, item := range arr {
+		if m, ok := item.(map[string]any); ok {
+			if br, ok := m["metadataBadgeRenderer"].(map[string]any); ok {
+				lbl, _ := br["label"].(string)
+				style, _ := br["style"].(string)
+				if strings.Contains(strings.ToLower(lbl), n) || strings.Contains(strings.ToLower(style), n) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 	id, _ := vr["videoId"].(string)
 	id = strings.TrimSpace(id)
@@ -807,6 +1163,9 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 		return ytFeedItem{}, false
 	}
 	title := extractYTText(vr["title"])
+	if title == "" {
+		title = extractYTText(vr["headline"])
+	}
 	if title == "" {
 		return ytFeedItem{}, false
 	}
@@ -820,6 +1179,9 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 	}
 
 	channelID := extractYTChannelIDFromOwner(vr["ownerText"])
+	if channelID == "" {
+		channelID = extractYTChannelIDFromOwner(vr["longBylineText"])
+	}
 	if channelID == "" {
 		channelID = extractYTChannelIDFromOwner(vr["shortBylineText"])
 	}
@@ -851,22 +1213,39 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 	if !live {
 		live = hasLiveBadge(vr["badges"])
 	}
-
+	isMembersOnly := hasBadgeLabel(vr["badges"], "members")
+	isUpcoming := vr["upcomingEventData"] != nil || hasBadgeLabel(vr["badges"], "upcoming")
+	isWatched := false
 	isShort := false
+	isMix := false
+
 	if nav, ok := vr["navigationEndpoint"].(map[string]any); ok {
 		if nav["reelWatchEndpoint"] != nil {
 			isShort = true
 		}
+		if we, ok := nav["watchEndpoint"].(map[string]any); ok {
+			if pl, _ := we["playlistId"].(string); strings.HasPrefix(pl, "RD") {
+				isMix = true
+			}
+		}
 	}
-	if !isShort {
-		if overlays, ok := vr["thumbnailOverlays"].([]any); ok {
-			for _, ov := range overlays {
-				if om, ok := ov.(map[string]any); ok {
-					if ts, ok := om["thumbnailOverlayTimeStatusRenderer"].(map[string]any); ok {
-						if style, _ := ts["style"].(string); strings.EqualFold(style, "SHORTS") {
-							isShort = true
-						}
-					}
+	if overlays, ok := vr["thumbnailOverlays"].([]any); ok {
+		for _, ov := range overlays {
+			om, ok := ov.(map[string]any)
+			if !ok {
+				continue
+			}
+			if ts, ok := om["thumbnailOverlayTimeStatusRenderer"].(map[string]any); ok {
+				if style, _ := ts["style"].(string); strings.EqualFold(style, "SHORTS") {
+					isShort = true
+				}
+				if style, _ := ts["style"].(string); strings.EqualFold(style, "UPCOMING") {
+					isUpcoming = true
+				}
+			}
+			if rp, ok := om["thumbnailOverlayResumePlaybackRenderer"].(map[string]any); ok {
+				if pct, ok := rp["percentDurationWatched"].(float64); ok && pct >= 90 {
+					isWatched = true
 				}
 			}
 		}
@@ -890,6 +1269,10 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 		Published:     published,
 		Live:          live,
 		IsShort:       isShort,
+		IsMix:         isMix,
+		IsMembersOnly: isMembersOnly,
+		IsUpcoming:    isUpcoming,
+		IsWatched:     isWatched,
 	}, true
 }
 

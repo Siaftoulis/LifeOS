@@ -73,10 +73,11 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
   Map<String, String>? _streamHeaders;
   DateTime? _streamExpiresAt;
 
-  // Watch metadata, SponsorBlock, Return YouTube Dislike, Engagement, Comments
+  // Watch metadata, SponsorBlock, Return YouTube Dislike, DeArrow, Engagement, Comments
   YoutubeWatchDetails? _watchDetails;
   List<SponsorBlockSegment> _sponsorSegments = const [];
   ReturnYouTubeDislikeData? _rydData;
+  DeArrowData? _deArrow;
   String _likeStatus = ''; // LIKE, DISLIKE, ''
   bool _isSubscribed = false;
   bool _descriptionExpanded = false;
@@ -105,6 +106,8 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
   void initState() {
     super.initState();
     unawaited(YoutubeRevancedSettings.instance.ensureLoaded());
+    _descriptionExpanded =
+        YoutubeRevancedSettings.instance.autoExpandDescription;
 
     final resumed = widget.resumeSession;
     if (resumed != null) {
@@ -238,8 +241,11 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
         final seg = decision.autoSkipSegment!;
         _skippedSponsorUuids.add(seg.uuid);
         _undoSkipPosition = Duration(milliseconds: (seg.start * 1000).round());
+        settings.recordSponsorSkip(seg.end - seg.start);
         unawaited(_adapter?.seekTo(Duration(milliseconds: (seg.end * 1000).round())));
-        _showSponsorSkippedToast('Skipped ${seg.displayName}');
+        if (settings.sbShowSkipToast) {
+          _showSponsorSkippedToast('Skipped ${seg.displayName}');
+        }
       }
       if (_activeManualSkipSegment?.uuid != decision.manualSkipSegment?.uuid) {
         setState(() {
@@ -284,8 +290,10 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
 
   void _showSponsorSkippedToast(String label) {
     _skipToastTimer?.cancel();
+    final sec =
+        YoutubeRevancedSettings.instance.sbToastDurationSeconds.clamp(2, 10);
     setState(() => _skippedToastLabel = label);
-    _skipToastTimer = Timer(const Duration(seconds: 5), () {
+    _skipToastTimer = Timer(Duration(seconds: sec), () {
       if (mounted) {
         setState(() => _skippedToastLabel = null);
       }
@@ -306,9 +314,12 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     if (seg == null) return;
     _skippedSponsorUuids.add(seg.uuid);
     _undoSkipPosition = Duration(milliseconds: (seg.start * 1000).round());
+    YoutubeRevancedSettings.instance.recordSponsorSkip(seg.end - seg.start);
     setState(() => _activeManualSkipSegment = null);
     _seekTo(Duration(milliseconds: (seg.end * 1000).round()));
-    _showSponsorSkippedToast('Skipped ${seg.displayName}');
+    if (YoutubeRevancedSettings.instance.sbShowSkipToast) {
+      _showSponsorSkippedToast('Skipped ${seg.displayName}');
+    }
   }
 
   String? _activeSubtitleFor(Duration position) {
@@ -371,21 +382,48 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
       settings.rydEnabled
           ? YoutubeRepository.instance.fetchRyd(videoId)
           : Future.value(null),
+      settings.deArrowEnabled
+          ? YoutubeRepository.instance.fetchDeArrow(videoId)
+          : Future.value(null),
     ]);
     if (_disposed || !mounted || _currentVideo.id != videoId) return;
     final details = results[0] as YoutubeWatchDetails?;
     final segments = results[1] as List<SponsorBlockSegment>;
     final ryd = results[2] as ReturnYouTubeDislikeData?;
+    final deArrow = results[3] as DeArrowData?;
 
     setState(() {
       _watchDetails = details;
       _sponsorSegments = segments;
       _rydData = ryd;
+      _deArrow = deArrow;
       if (details != null) {
         _likeStatus = details.likeStatus;
         _isSubscribed = details.isSubscribed;
       }
     });
+  }
+
+  VideoQualityOption? _pickPreferredQuality(
+    List<VideoQualityOption> qualities,
+    YoutubeRevancedSettings s,
+  ) {
+    if (qualities.isEmpty) return null;
+    if (s.audioOnlyDefault) {
+      final audio = qualities.where((q) => q.audioOnly).firstOrNull;
+      if (audio != null) return audio;
+    }
+    if (s.defaultQuality == 'Auto') return null;
+    final matches = qualities.where((q) => q.label == s.defaultQuality).toList();
+    if (matches.isEmpty) return null;
+    if (s.preferredCodec != 'Auto') {
+      final codecHint = s.preferredCodec == 'VP9' ? 'vp' : 'avc';
+      final codecMatch = matches
+          .where((q) => q.label.toLowerCase().contains(codecHint))
+          .firstOrNull;
+      if (codecMatch != null) return codecMatch;
+    }
+    return matches.first;
   }
 
   Future<void> _resolveAndPlay({
@@ -394,9 +432,10 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     VideoQualityOption? explicitQuality,
   }) async {
     final targetVideo = _currentVideo;
+    final settings = YoutubeRevancedSettings.instance;
     if (!_isTestMode) {
       YoutubePlaybackCoordinator.pauseMusicIfPlaying();
-      YoutubeRevancedSettings.instance.recordWatchedVideo(targetVideo);
+      settings.recordWatchedVideo(targetVideo);
     }
 
     setState(() {
@@ -414,9 +453,10 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
         _watchDetails = null;
         _sponsorSegments = const [];
         _rydData = null;
+        _deArrow = null;
         _comments = const [];
         _commentsContinuation = '';
-        _descriptionExpanded = false;
+        _descriptionExpanded = settings.autoExpandDescription;
         _captionsEnabled = false;
         _activeCaptionTrack = null;
         _captionCues = const [];
@@ -440,6 +480,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     Map<String, String>? headers;
     String fallbackError = '';
     String qualityLabel = _activeQualityLabel;
+    bool selectedAudioOnly = explicitQuality?.audioOnly ?? false;
 
     if (explicitQuality != null) {
       live = false;
@@ -472,10 +513,9 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
             _streamHeaders = direct.headers;
             _streamExpiresAt = direct.expiresAt;
 
-            // Honor user preferred quality when available
-            final pref = YoutubeRevancedSettings.instance.defaultQuality;
-            if (!live && pref != 'Auto' && direct.qualities.isNotEmpty) {
-              final preferred = direct.qualities.where((q) => q.label == pref).firstOrNull;
+            // Honor user preferred quality, codec & audio-only default
+            if (!live && direct.qualities.isNotEmpty) {
+              final preferred = _pickPreferredQuality(direct.qualities, settings);
               if (preferred != null) {
                 final prefUrl = preferred.isDashMpd
                     ? await DirectYouTubeVideoResolver.instance.registerQualityDashMpd(
@@ -486,6 +526,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
                 if (prefUrl != null && prefUrl.isNotEmpty) {
                   url = prefUrl;
                   qualityLabel = preferred.label;
+                  selectedAudioOnly = preferred.audioOnly;
                 }
               }
             }
@@ -513,6 +554,14 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
           _captionTracks = meta.captions;
         }
         qualityLabel = live ? 'LIVE' : (meta.hls.isNotEmpty && url == meta.hls ? 'Auto (HLS)' : 'Auto');
+        if (!live && _qualities.isNotEmpty) {
+          final preferred = _pickPreferredQuality(_qualities, settings);
+          if (preferred != null) {
+            url = preferred.url;
+            qualityLabel = preferred.label;
+            selectedAudioOnly = preferred.audioOnly;
+          }
+        }
       }
     }
 
@@ -533,7 +582,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
 
     final effectiveResume = resumePosition ??
         (!_isTestMode && !live
-            ? YoutubeRevancedSettings.instance.getResumePosition(targetVideo.id)
+            ? settings.getResumePosition(targetVideo.id)
             : null);
 
     try {
@@ -547,12 +596,24 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
         await adapter.dispose();
         return;
       }
-      if (!live &&
-          effectiveResume != null &&
-          effectiveResume > const Duration(seconds: 2)) {
-        try {
-          await adapter.seekTo(effectiveResume);
-        } catch (_) {}
+      if (!live) {
+        if (effectiveResume != null &&
+            effectiveResume > const Duration(seconds: 2)) {
+          try {
+            await adapter.seekTo(effectiveResume);
+          } catch (_) {}
+        }
+        final targetSpeed = settings.speedForVideo(targetVideo.id);
+        if ((targetSpeed - 1.0).abs() > 0.01) {
+          try {
+            await adapter.setPlaybackSpeed(targetSpeed);
+          } catch (_) {}
+        }
+        if (settings.autoRepeatDefault) {
+          try {
+            await adapter.setLooping(true);
+          } catch (_) {}
+        }
       }
       final err = adapter.state.value.errorMessage;
       if (err != null && err.isNotEmpty) {
@@ -576,11 +637,28 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
       }
       setState(() {
         _isLive = live;
-        _isLooping = live;
+        _isLooping = live || settings.autoRepeatDefault;
         _activeQualityLabel = qualityLabel;
-        _audioOnly = explicitQuality?.audioOnly ?? false;
+        _audioOnly = selectedAudioOnly;
         _resolving = false;
       });
+      if (!_isTestMode &&
+          settings.autoEnableCaptions &&
+          _captionTracks.isNotEmpty &&
+          !_captionsEnabled) {
+        final prefLang = settings.preferredCaptionLang;
+        final match = prefLang != 'auto'
+            ? _captionTracks
+                .where((t) => t.langCode.startsWith(prefLang))
+                .firstOrNull
+            : (_captionTracks
+                    .where((t) => t.langCode.startsWith('en'))
+                    .firstOrNull ??
+                _captionTracks.first);
+        if (match != null) {
+          unawaited(_selectCaptionTrack(match));
+        }
+      }
     } catch (e) {
       adapter.state.removeListener(_onAdapterStateChanged);
       if (_adapter == adapter) _adapter = null;
@@ -727,7 +805,9 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
   void _setSpeed(double speed) {
     final a = _adapter;
     if (a == null || _isLive) return;
-    unawaited(a.setPlaybackSpeed(speed.clamp(0.25, 3.0)));
+    final clamped = speed.clamp(0.25, 3.0);
+    YoutubeRevancedSettings.instance.recordVideoSpeed(_currentVideo.id, clamped);
+    unawaited(a.setPlaybackSpeed(clamped));
   }
 
   void _setVolume(double volume) {
@@ -845,9 +925,8 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
   void _shareVideo() {
     final v = _currentVideo;
     final sec = _adapter?.state.value.position.inSeconds ?? 0;
-    final url = sec > 5
-        ? 'https://youtu.be/${v.id}?t=$sec'
-        : 'https://youtu.be/${v.id}';
+    final url =
+        YoutubeRevancedSettings.instance.formatShareUrl(v.id, seconds: sec);
     Clipboard.setData(ClipboardData(text: url));
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1475,7 +1554,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
   void _stepSpeed(int direction) {
     final a = _adapter;
     if (a == null || _isLive) return;
-    const opts = RevancedVideoControls.speedOptions;
+    final opts = YoutubeRevancedSettings.instance.availableSpeedOptions;
     final current = a.state.value.speed;
     var nearest = 0;
     var bestDiff = 999.0;
@@ -1488,6 +1567,44 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     }
     final nextIdx = (nearest + direction).clamp(0, opts.length - 1);
     _setSpeed(opts[nextIdx]);
+  }
+
+  String _effectiveTitle() {
+    final s = YoutubeRevancedSettings.instance;
+    if (s.deArrowEnabled &&
+        s.deArrowReplaceTitle &&
+        _deArrow != null &&
+        !_deArrow!.unavailable &&
+        _deArrow!.title.isNotEmpty) {
+      return _deArrow!.title;
+    }
+    return (_watchDetails?.title.isNotEmpty ?? false)
+        ? _watchDetails!.title
+        : _currentVideo.title;
+  }
+
+  Future<bool> _confirmExitIfNeeded() async {
+    final s = YoutubeRevancedSettings.instance;
+    final playing = _adapter?.state.value.playing ?? false;
+    if (!s.confirmExitPlayer || !playing) return true;
+    final shouldExit = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Leave video?'),
+        content: const Text('Video is currently playing. Do you want to exit?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Stay'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Exit'),
+          ),
+        ],
+      ),
+    );
+    return shouldExit == true;
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -1655,6 +1772,14 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
       );
     }
 
+    final displayThumb = settings.deArrowEnabled &&
+            settings.deArrowReplaceThumbnail &&
+            _deArrow != null &&
+            !_deArrow!.unavailable &&
+            _deArrow!.thumbnail.isNotEmpty
+        ? _deArrow!.thumbnail
+        : _currentVideo.thumbnail;
+
     return ValueListenableBuilder<YoutubePlaybackSnapshot>(
       valueListenable: adapter.state,
       builder: (context, snap, _) {
@@ -1668,9 +1793,27 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.headphones_rounded,
-                              color: skin.accent, size: 42),
-                          const SizedBox(height: 8),
+                          if (displayThumb.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(10),
+                                child: Image.network(
+                                  displayThumb,
+                                  width: 140,
+                                  height: 79,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) => Icon(
+                                    Icons.headphones_rounded,
+                                    color: skin.accent,
+                                    size: 42,
+                                  ),
+                                ),
+                              ),
+                            )
+                          else
+                            Icon(Icons.headphones_rounded,
+                                color: skin.accent, size: 42),
                           const Text(
                             'Audio-Only Background Mode',
                             style: TextStyle(
@@ -1686,7 +1829,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
             ),
             RevancedVideoControls(
               snapshot: snap,
-              title: _currentVideo.title,
+              title: _effectiveTitle(),
               uploader: _currentVideo.uploader,
               isLive: _isLive,
               isLooping: _isLooping,
@@ -1761,15 +1904,19 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     final v = _currentVideo;
     final wd = _watchDetails;
     final settings = YoutubeRevancedSettings.instance;
-    final title = (wd?.title.isNotEmpty ?? false) ? wd!.title : v.title;
+    final bg1 = settings.amoledBlack ? const Color(0xFF0E0E0E) : skin.bg1;
+    final bg2 = settings.amoledBlack ? const Color(0xFF1A1A1A) : skin.bg2;
+    final title = _effectiveTitle();
     final channelName =
         (wd?.channelName.isNotEmpty ?? false) ? wd!.channelName : v.uploader;
     final channelAvatar = (wd?.channelAvatar.isNotEmpty ?? false)
         ? wd!.channelAvatar
         : v.channelAvatar;
-    final views = (wd?.shortViews.isNotEmpty ?? false)
-        ? wd!.shortViews
-        : (wd?.views.isNotEmpty ?? false ? wd!.views : v.views);
+    final views = settings.showExactViewsInWatch && (wd?.views.isNotEmpty ?? false)
+        ? wd!.views
+        : ((wd?.shortViews.isNotEmpty ?? false)
+            ? wd!.shortViews
+            : (wd?.views.isNotEmpty ?? false ? wd!.views : v.views));
     final published =
         (wd?.published.isNotEmpty ?? false) ? wd!.published : v.published;
     final likeLabel = (wd?.likeCount.isNotEmpty ?? false)
@@ -1777,12 +1924,211 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
         : (_rydData != null && _rydData!.likes > 0
             ? ReturnYouTubeDislikeData.formatCompactCount(_rydData!.likes)
             : 'Like');
-    final dislikeLabel =
-        (settings.rydEnabled && _rydData != null && _rydData!.dislikes > 0)
-            ? ReturnYouTubeDislikeData.formatCompactCount(_rydData!.dislikes)
-            : '';
+    final hasRydDislikes =
+        settings.rydEnabled && _rydData != null && _rydData!.dislikes > 0;
+    final rydTotal = hasRydDislikes
+        ? (_rydData!.likes + _rydData!.dislikes)
+        : 0;
+    final rydLikeRatio = rydTotal > 0
+        ? (_rydData!.likes / rydTotal).clamp(0.0, 1.0)
+        : 0.0;
+    final dislikeLabel = hasRydDislikes
+        ? (settings.rydShowPercentage && rydTotal > 0
+            ? '${ReturnYouTubeDislikeData.formatCompactCount(_rydData!.dislikes)} (${(rydLikeRatio * 100).round()}%)'
+            : ReturnYouTubeDislikeData.formatCompactCount(_rydData!.dislikes))
+        : '';
     final chapters = wd?.chapters ?? const <YoutubeChapter>[];
     final inWatchLater = settings.isInWatchLater(v.id);
+    final showLikePill = !settings.hideActionLike || !settings.hideActionDislike;
+
+    final actionPills = <Widget>[
+      if (showLikePill)
+        IntrinsicWidth(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+            Container(
+              decoration: BoxDecoration(
+                color: bg1,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!settings.hideActionLike)
+                    InkWell(
+                      borderRadius: BorderRadius.horizontal(
+                        left: const Radius.circular(20),
+                        right: settings.hideActionDislike
+                            ? const Radius.circular(20)
+                            : Radius.zero,
+                      ),
+                      onTap: () => unawaited(_setLike('LIKE')),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: settings.rydCompactPill ? 9 : 12,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _likeStatus == 'LIKE'
+                                  ? Icons.thumb_up_rounded
+                                  : Icons.thumb_up_outlined,
+                              size: 16,
+                              color: _likeStatus == 'LIKE'
+                                  ? skin.accent
+                                  : skin.fg,
+                            ),
+                            if (!settings.rydCompactPill || likeLabel != 'Like') ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                likeLabel,
+                                style: TextStyle(
+                                  color: skin.fg,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (!settings.hideActionLike && !settings.hideActionDislike)
+                    Container(
+                      width: 1,
+                      height: 18,
+                      color: skin.fg.withValues(alpha: 0.14),
+                    ),
+                  if (!settings.hideActionDislike)
+                    InkWell(
+                      borderRadius: BorderRadius.horizontal(
+                        left: settings.hideActionLike
+                            ? const Radius.circular(20)
+                            : Radius.zero,
+                        right: const Radius.circular(20),
+                      ),
+                      onTap: () => unawaited(_setLike('DISLIKE')),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: settings.rydCompactPill ? 9 : 12,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _likeStatus == 'DISLIKE'
+                                  ? Icons.thumb_down_rounded
+                                  : Icons.thumb_down_outlined,
+                              size: 16,
+                              color: _likeStatus == 'DISLIKE'
+                                  ? skin.red
+                                  : skin.fg,
+                            ),
+                            if (dislikeLabel.isNotEmpty) ...[
+                              const SizedBox(width: 5),
+                              Text(
+                                dislikeLabel,
+                                style: TextStyle(
+                                  color: skin.fg,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (settings.rydEnabled && settings.rydShowRatioBar && rydTotal > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 3, 10, 0),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: SizedBox(
+                    height: 2.5,
+                    width: 60,
+                    child: LinearProgressIndicator(
+                      value: rydLikeRatio,
+                      backgroundColor: skin.red.withValues(alpha: 0.72),
+                      valueColor: AlwaysStoppedAnimation<Color>(skin.green),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+          ),
+        ),
+      if (!settings.hideActionShare)
+        _actionPill(
+          skin: skin,
+          bg: bg1,
+          icon: Icons.share_rounded,
+          label: 'Share',
+          onTap: _shareVideo,
+        ),
+      if (!settings.hideActionDownload)
+        _actionPill(
+          skin: skin,
+          bg: bg1,
+          icon: Icons.download_rounded,
+          label: 'Download',
+          onTap: _showDownloadOptions,
+        ),
+      if (!settings.hideActionSave)
+        _actionPill(
+          skin: skin,
+          bg: bg1,
+          icon: inWatchLater
+              ? Icons.playlist_add_check_rounded
+              : Icons.watch_later_outlined,
+          label: inWatchLater ? 'Saved' : 'Save',
+          active: inWatchLater,
+          onTap: () => unawaited(_toggleWatchLater()),
+        ),
+      if (!settings.hideActionAudio)
+        _actionPill(
+          skin: skin,
+          bg: bg1,
+          icon: Icons.headphones_rounded,
+          label: _audioOnly ? 'Video' : 'Audio',
+          active: _audioOnly,
+          onTap: () => unawaited(_toggleAudioOnly()),
+        ),
+      if (!settings.hideActionQuality)
+        _actionPill(
+          skin: skin,
+          bg: bg1,
+          icon: Icons.high_quality_rounded,
+          label: _activeQualityLabel,
+          onTap: _showQualityPicker,
+        ),
+      if (settings.sponsorBlockEnabled && !settings.hideActionSponsorBlock)
+        _actionPill(
+          skin: skin,
+          bg: bg1,
+          icon: Icons.shield_rounded,
+          iconColor: const Color(0xFF00D400),
+          label: _sponsorSegments.isNotEmpty
+              ? 'SB (${_sponsorSegments.length})'
+              : 'SB',
+          onTap: _showSponsorBlockSheet,
+        ),
+      if (!settings.hideActionExternal && settings.openLinksExternal)
+        _actionPill(
+          skin: skin,
+          bg: bg1,
+          icon: Icons.open_in_new_rounded,
+          label: 'YouTube',
+          onTap: () => unawaited(_openExternal()),
+        ),
+    ];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1838,7 +2184,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
             margin: const EdgeInsets.fromLTRB(14, 2, 14, 8),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: skin.bg1,
+              color: bg1,
               borderRadius: BorderRadius.circular(LifeTokens.r12),
               border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
             ),
@@ -1885,7 +2231,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
                       children: [
                         CircleAvatar(
                           radius: 18,
-                          backgroundColor: skin.bg2,
+                          backgroundColor: bg2,
                           backgroundImage: channelAvatar.isNotEmpty
                               ? NetworkImage(sanitizeMusicThumbnailUrl(
                                   channelAvatar,
@@ -1934,182 +2280,53 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: _isSubscribed ? skin.bg2 : skin.fg,
-                    foregroundColor: _isSubscribed
-                        ? skin.fg
-                        : LifeTokens.contrastOn(skin.fg),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 8),
-                    minimumSize: const Size(0, 34),
-                    shape: const StadiumBorder(),
+                if (!settings.hideSubscribeButton) ...[
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _isSubscribed ? bg2 : skin.fg,
+                      foregroundColor: _isSubscribed
+                          ? skin.fg
+                          : LifeTokens.contrastOn(skin.fg),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      minimumSize: const Size(0, 34),
+                      shape: const StadiumBorder(),
+                    ),
+                    onPressed: _toggleSubscribe,
+                    child: Text(
+                      _isSubscribed ? 'Subscribed' : 'Subscribe',
+                      style: const TextStyle(
+                          fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
                   ),
-                  onPressed: _toggleSubscribe,
-                  child: Text(
-                    _isSubscribed ? 'Subscribed' : 'Subscribe',
-                    style: const TextStyle(
-                        fontSize: 12.5, fontWeight: FontWeight.w700),
-                  ),
-                ),
+                ],
               ],
             ),
           ),
 
-        // Horizontal YouTube Action Pills (Like/Dislike w/ RYD, Share, Download, Save, Audio, Quality, SB)
-        SizedBox(
-          height: 38,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            children: [
-              // Combined Like | Dislike (Return YouTube Dislike!)
-              Container(
-                decoration: BoxDecoration(
-                  color: skin.bg1,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    InkWell(
-                      borderRadius: const BorderRadius.horizontal(
-                          left: Radius.circular(20)),
-                      onTap: () => unawaited(_setLike('LIKE')),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 7),
-                        child: Row(
-                          children: [
-                            Icon(
-                              _likeStatus == 'LIKE'
-                                  ? Icons.thumb_up_rounded
-                                  : Icons.thumb_up_outlined,
-                              size: 16,
-                              color: _likeStatus == 'LIKE'
-                                  ? skin.accent
-                                  : skin.fg,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              likeLabel,
-                              style: TextStyle(
-                                color: skin.fg,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Container(
-                      width: 1,
-                      height: 18,
-                      color: skin.fg.withValues(alpha: 0.14),
-                    ),
-                    InkWell(
-                      borderRadius: const BorderRadius.horizontal(
-                          right: Radius.circular(20)),
-                      onTap: () => unawaited(_setLike('DISLIKE')),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 7),
-                        child: Row(
-                          children: [
-                            Icon(
-                              _likeStatus == 'DISLIKE'
-                                  ? Icons.thumb_down_rounded
-                                  : Icons.thumb_down_outlined,
-                              size: 16,
-                              color: _likeStatus == 'DISLIKE'
-                                  ? skin.red
-                                  : skin.fg,
-                            ),
-                            if (dislikeLabel.isNotEmpty) ...[
-                              const SizedBox(width: 5),
-                              Text(
-                                dislikeLabel,
-                                style: TextStyle(
-                                  color: skin.fg,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+        // Horizontal YouTube Action Pills
+        if (actionPills.isNotEmpty)
+          SizedBox(
+            height: (settings.rydEnabled &&
+                    settings.rydShowRatioBar &&
+                    rydTotal > 0)
+                ? 44
+                : 38,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              itemCount: actionPills.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) => Align(
+                alignment: Alignment.topCenter,
+                child: actionPills[i],
               ),
-              const SizedBox(width: 8),
-              _actionPill(
-                skin: skin,
-                icon: Icons.share_rounded,
-                label: 'Share',
-                onTap: _shareVideo,
-              ),
-              const SizedBox(width: 8),
-              _actionPill(
-                skin: skin,
-                icon: Icons.download_rounded,
-                label: 'Download',
-                onTap: _showDownloadOptions,
-              ),
-              const SizedBox(width: 8),
-              _actionPill(
-                skin: skin,
-                icon: inWatchLater
-                    ? Icons.playlist_add_check_rounded
-                    : Icons.watch_later_outlined,
-                label: inWatchLater ? 'Saved' : 'Save',
-                active: inWatchLater,
-                onTap: () => unawaited(_toggleWatchLater()),
-              ),
-              const SizedBox(width: 8),
-              _actionPill(
-                skin: skin,
-                icon: Icons.headphones_rounded,
-                label: _audioOnly ? 'Video' : 'Audio',
-                active: _audioOnly,
-                onTap: () => unawaited(_toggleAudioOnly()),
-              ),
-              const SizedBox(width: 8),
-              _actionPill(
-                skin: skin,
-                icon: Icons.high_quality_rounded,
-                label: _activeQualityLabel,
-                onTap: _showQualityPicker,
-              ),
-              if (settings.sponsorBlockEnabled) ...[
-                const SizedBox(width: 8),
-                _actionPill(
-                  skin: skin,
-                  icon: Icons.shield_rounded,
-                  iconColor: const Color(0xFF00D400),
-                  label: _sponsorSegments.isNotEmpty
-                      ? 'SB (${_sponsorSegments.length})'
-                      : 'SB',
-                  onTap: _showSponsorBlockSheet,
-                ),
-              ],
-              const SizedBox(width: 8),
-              _actionPill(
-                skin: skin,
-                icon: Icons.open_in_new_rounded,
-                label: 'YouTube',
-                onTap: () => unawaited(_openExternal()),
-              ),
-            ],
+            ),
           ),
-        ),
 
         // Chapters horizontal strip
-        if (chapters.isNotEmpty) ...[
+        if (chapters.isNotEmpty && !settings.hideChaptersStrip) ...[
           const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -2152,7 +2369,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 10, vertical: 6),
                     decoration: BoxDecoration(
-                      color: skin.bg1,
+                      color: bg1,
                       borderRadius: BorderRadius.circular(10),
                       border:
                           Border.all(color: skin.fg.withValues(alpha: 0.08)),
@@ -2192,7 +2409,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
         ],
 
         // Comments teaser card
-        if (!_isTestMode)
+        if (!_isTestMode && !settings.hideCommentsSection)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
             child: InkWell(
@@ -2202,7 +2419,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: skin.bg1,
+                  color: bg1,
                   borderRadius: BorderRadius.circular(LifeTokens.r12),
                   border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
                 ),
@@ -2245,6 +2462,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
 
   Widget _actionPill({
     required AppSkin skin,
+    Color? bg,
     required IconData icon,
     required String label,
     required VoidCallback onTap,
@@ -2257,7 +2475,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
-          color: active ? skin.accent.withValues(alpha: 0.18) : skin.bg1,
+          color: active ? skin.accent.withValues(alpha: 0.18) : (bg ?? skin.bg1),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
             color: active
@@ -2393,6 +2611,7 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
   }
 
   List<YoutubeVideo> _buildUpNextList() {
+    final s = YoutubeRevancedSettings.instance;
     final curId = _currentVideo.id;
     final seen = <String>{curId};
     final out = <YoutubeVideo>[];
@@ -2403,15 +2622,18 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     }
     // Related videos from InnerTube /next
     for (final v in _watchDetails?.related ?? const <YoutubeVideo>[]) {
-      if (YoutubeRevancedSettings.instance.hideShorts && v.isShort) continue;
+      if (s.shouldHideVideo(v, context: 'home')) continue;
       if (seen.add(v.id)) out.add(v);
     }
     return out;
   }
 
   Widget _buildUpNextSection(AppSkin skin) {
-    final upNext = _buildUpNextList();
     final settings = YoutubeRevancedSettings.instance;
+    if (settings.hideRelatedVideos) {
+      return const SizedBox.shrink();
+    }
+    final upNext = _buildUpNextList();
     if (upNext.isEmpty && _isTestMode) {
       return const SizedBox.shrink();
     }
@@ -2464,10 +2686,12 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
   }
 
   Widget _buildRelatedRow(YoutubeVideo v, AppSkin skin) {
+    final s = YoutubeRevancedSettings.instance;
     final badge = v.live
         ? 'LIVE'
         : (v.duration > 0 ? formatTrackDuration(v.duration.toDouble()) : '');
-    final progress = YoutubeRevancedSettings.instance.getProgressRatio(v.id);
+    final progress = s.getProgressRatio(v.id);
+    final barColor = s.seekbarColor(skin.red, skin.accent);
 
     return InkWell(
       onTap: () => unawaited(_playRelatedVideo(v)),
@@ -2512,16 +2736,16 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
                           ),
                         ),
                       ),
-                    if (progress > 0.02)
+                    if (s.showThumbnailProgress && progress > 0.02)
                       Positioned(
                         left: 0,
                         right: 0,
                         bottom: 0,
                         child: LinearProgressIndicator(
                           value: progress,
-                          minHeight: 2.5,
+                          minHeight: s.thumbnailProgressHeight.clamp(2.0, 4.0),
                           backgroundColor: Colors.white24,
-                          valueColor: AlwaysStoppedAnimation<Color>(skin.red),
+                          valueColor: AlwaysStoppedAnimation<Color>(barColor),
                         ),
                       ),
                   ],
@@ -2569,127 +2793,159 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
     final skin = context.skin;
     final settings = YoutubeRevancedSettings.instance;
 
-    return Focus(
-      focusNode: _focusNode,
-      autofocus: true,
-      onKeyEvent: _handleKeyEvent,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final isWide = constraints.maxWidth >= 960;
+    return ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) {
+        final bg0 = settings.amoledBlack ? Colors.black : skin.bg0;
+        final showAmbient = settings.ambientMode &&
+            (settings.bypassAmbientRestrictions || !settings.amoledBlack);
 
-          if (_isFullscreen) {
-            return Scaffold(
-              backgroundColor: Colors.black,
-              body: _buildPlayerStage(skin, fullscreen: true),
-            );
-          }
+        return PopScope(
+          canPop: !settings.confirmExitPlayer,
+          onPopInvokedWithResult: (didPop, _) async {
+            if (didPop) return;
+            final nav = Navigator.of(context);
+            final ok = await _confirmExitIfNeeded();
+            if (ok && mounted) {
+              nav.pop();
+            }
+          },
+          child: Focus(
+            focusNode: _focusNode,
+            autofocus: true,
+            onKeyEvent: _handleKeyEvent,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth >= 960;
 
-          if (isWide) {
-            // Desktop YouTube Watch Page (two-column: player+details left, Up Next right)
-            return Scaffold(
-              backgroundColor: skin.bg0,
-              body: SafeArea(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(18, 14, 14, 28),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              decoration: settings.ambientMode
-                                  ? BoxDecoration(
+                if (_isFullscreen) {
+                  return Scaffold(
+                    backgroundColor: Colors.black,
+                    body: _buildPlayerStage(skin, fullscreen: true),
+                  );
+                }
+
+                if (isWide) {
+                  return Scaffold(
+                    backgroundColor: bg0,
+                    body: SafeArea(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: SingleChildScrollView(
+                              padding:
+                                  const EdgeInsets.fromLTRB(18, 14, 14, 28),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    decoration: showAmbient
+                                        ? BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            boxShadow: [
+                                              BoxShadow(
+                                                color: skin.accent
+                                                    .withValues(alpha: 0.16),
+                                                blurRadius: 36,
+                                                spreadRadius: 4,
+                                              ),
+                                            ],
+                                          )
+                                        : null,
+                                    child: ClipRRect(
                                       borderRadius: BorderRadius.circular(14),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: skin.accent.withValues(alpha: 0.16),
-                                          blurRadius: 36,
-                                          spreadRadius: 4,
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxHeight:
+                                              (constraints.maxHeight * 0.66)
+                                                  .clamp(240.0, 560.0),
                                         ),
-                                      ],
-                                    )
-                                  : null,
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(14),
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight:
-                                        (constraints.maxHeight * 0.66).clamp(240.0, 560.0),
+                                        child: AspectRatio(
+                                          aspectRatio: 16 / 9,
+                                          child: _buildPlayerStage(skin,
+                                              fullscreen: false),
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                  child: AspectRatio(
-                                    aspectRatio: 16 / 9,
-                                    child: _buildPlayerStage(skin, fullscreen: false),
-                                  ),
-                                ),
+                                  _buildWatchDetailsSection(skin),
+                                ],
                               ),
                             ),
-                            _buildWatchDetailsSection(skin),
-                          ],
-                        ),
-                      ),
-                    ),
-                    SizedBox(
-                      width: 360,
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(0, 10, 12, 28),
-                        child: _buildUpNextSection(skin),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }
-
-          // Mobile / Portrait YouTube Watch Page (sticky 16:9 player on top + scrollable watch sheet)
-          final idealPlayerH = constraints.maxWidth * 9 / 16;
-          final cappedPlayerH =
-              idealPlayerH.clamp(180.0, (constraints.maxHeight * 0.54).clamp(180.0, 420.0));
-
-          return Scaffold(
-            backgroundColor: skin.bg0,
-            body: SafeArea(
-              bottom: false,
-              child: Column(
-                children: [
-                  Container(
-                    height: cappedPlayerH,
-                    width: double.infinity,
-                    decoration: settings.ambientMode
-                        ? BoxDecoration(
-                            color: Colors.black,
-                            boxShadow: [
-                              BoxShadow(
-                                color: skin.accent.withValues(alpha: 0.18),
-                                blurRadius: 28,
-                                offset: const Offset(0, 8),
+                          ),
+                          if (!settings.hideRelatedVideos)
+                            SizedBox(
+                              width: 360,
+                              child: SingleChildScrollView(
+                                padding:
+                                    const EdgeInsets.fromLTRB(0, 10, 12, 28),
+                                child: _buildUpNextSection(skin),
                               ),
-                            ],
-                          )
-                        : const BoxDecoration(color: Colors.black),
-                    child: _buildPlayerStage(skin, fullscreen: false),
-                  ),
-                  Expanded(
-                    child: ListView(
-                      padding: const EdgeInsets.only(bottom: 24),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
+                // Mobile / Portrait YouTube Watch Page (sticky 16:9 player on top + scrollable watch sheet)
+                final idealPlayerH = constraints.maxWidth * 9 / 16;
+                final cappedPlayerH = idealPlayerH.clamp(
+                    180.0, (constraints.maxHeight * 0.54).clamp(180.0, 420.0));
+
+                return Scaffold(
+                  backgroundColor: bg0,
+                  body: SafeArea(
+                    bottom: false,
+                    child: Column(
                       children: [
-                        _buildWatchDetailsSection(skin),
-                        Divider(
-                          height: 16,
-                          color: skin.fg.withValues(alpha: 0.08),
+                        Container(
+                          height: cappedPlayerH,
+                          width: double.infinity,
+                          decoration: showAmbient
+                              ? BoxDecoration(
+                                  color: Colors.black,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: skin.accent
+                                          .withValues(alpha: 0.18),
+                                      blurRadius: 28,
+                                      offset: const Offset(0, 8),
+                                    ),
+                                  ],
+                                )
+                              : const BoxDecoration(color: Colors.black),
+                          child: _buildPlayerStage(skin, fullscreen: false),
                         ),
-                        _buildUpNextSection(skin),
+                        Expanded(
+                          child: SafeArea(
+                            top: false,
+                            child: ListView(
+                              padding: const EdgeInsets.only(bottom: 24),
+                              children: [
+                                _buildWatchDetailsSection(skin),
+                                if (!settings.hideRelatedVideos) ...[
+                                  Divider(
+                                    height: 16,
+                                    color: skin.fg.withValues(alpha: 0.08),
+                                  ),
+                                  _buildUpNextSection(skin),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                ],
-              ),
+                );
+              },
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }

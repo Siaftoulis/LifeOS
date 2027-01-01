@@ -27,6 +27,7 @@ func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/youtube/channel", handleChannel)
 	mux.HandleFunc("/api/v1/youtube/sponsorblock", handleSponsorBlock)
 	mux.HandleFunc("/api/v1/youtube/ryd", handleRYD)
+	mux.HandleFunc("/api/v1/youtube/dearrow", handleDeArrow)
 	mux.HandleFunc("/api/v1/youtube/suggest", handleSuggest)
 	mux.HandleFunc("/api/v1/youtube/captions", handleCaptions)
 	mux.HandleFunc("/api/v1/youtube/action", handleAction)

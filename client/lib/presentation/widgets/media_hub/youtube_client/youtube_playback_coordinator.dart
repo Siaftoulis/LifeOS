@@ -95,6 +95,7 @@ class YoutubePlaybackCoordinator extends ChangeNotifier {
       if (decision.autoSkipSegment != null) {
         final seg = decision.autoSkipSegment!;
         _backgroundSkippedUuids.add(seg.uuid);
+        settings.recordSponsorSkip(seg.end - seg.start);
         unawaited(m.adapter.seekTo(Duration(milliseconds: (seg.end * 1000).round())));
       }
     }

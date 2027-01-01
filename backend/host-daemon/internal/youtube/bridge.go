@@ -66,6 +66,10 @@ type searchResult struct {
 	Published     string `json:"published,omitempty"`
 	Live          bool   `json:"live"`
 	IsShort       bool   `json:"is_short,omitempty"`
+	IsMix         bool   `json:"is_mix,omitempty"`
+	IsMembersOnly bool   `json:"is_members_only,omitempty"`
+	IsUpcoming    bool   `json:"is_upcoming,omitempty"`
+	IsWatched     bool   `json:"is_watched,omitempty"`
 }
 
 type streamQuality struct {

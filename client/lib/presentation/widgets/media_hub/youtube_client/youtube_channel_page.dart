@@ -144,6 +144,10 @@ class _YoutubeChannelPageState extends State<YoutubeChannelPage> {
   @override
   Widget build(BuildContext context) {
     final skin = context.skin;
+    final settings = YoutubeRevancedSettings.instance;
+    final bg0 = settings.amoledBlack ? Colors.black : skin.bg0;
+    final bg1 = settings.amoledBlack ? const Color(0xFF0E0E0E) : skin.bg1;
+    final bg2 = settings.amoledBlack ? const Color(0xFF1A1A1A) : skin.bg2;
     final title = (_header?.title.isNotEmpty ?? false)
         ? _header!.title
         : (widget.initialTitle.isNotEmpty ? widget.initialTitle : 'Channel');
@@ -153,11 +157,15 @@ class _YoutubeChannelPageState extends State<YoutubeChannelPage> {
     final banner = _header?.banner ?? '';
     final width = MediaQuery.of(context).size.width;
     final isWide = width >= 720;
+    final isShortsTab = _selectedTab == 'shorts';
+    final visibleItems = _items
+        .where((v) => !settings.shouldHideVideo(v, context: 'channel'))
+        .toList();
 
     return Scaffold(
-      backgroundColor: skin.bg0,
+      backgroundColor: bg0,
       appBar: AppBar(
-        backgroundColor: skin.bg0,
+        backgroundColor: bg0,
         elevation: 0,
         iconTheme: IconThemeData(color: skin.fg),
         title: Text(
@@ -171,219 +179,347 @@ class _YoutubeChannelPageState extends State<YoutubeChannelPage> {
           ),
         ),
       ),
-      body: RefreshIndicator(
-        color: skin.accent,
-        onRefresh: () => _loadTab(_selectedTab),
-        child: CustomScrollView(
-          controller: _scrollCtrl,
-          slivers: [
-            // Banner + Channel Header
-            SliverToBoxAdapter(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (banner.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(LifeTokens.r12),
-                        child: AspectRatio(
-                          aspectRatio: isWide ? 6.0 : 3.8,
-                          child: Image.network(
-                            banner,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                Container(color: skin.bg2),
+      body: SafeArea(
+        top: false,
+        child: RefreshIndicator(
+          color: skin.accent,
+          onRefresh: () => _loadTab(_selectedTab),
+          child: CustomScrollView(
+            controller: _scrollCtrl,
+            slivers: [
+              // Banner + Channel Header
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (banner.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(LifeTokens.r12),
+                          child: AspectRatio(
+                            aspectRatio: isWide ? 6.0 : 3.8,
+                            child: Image.network(
+                              banner,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) =>
+                                  Container(color: bg2),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        CircleAvatar(
-                          radius: 34,
-                          backgroundColor: skin.bg2,
-                          backgroundImage: avatar.isNotEmpty
-                              ? NetworkImage(
-                                  sanitizeMusicThumbnailUrl(avatar, maxSize: 160))
-                              : null,
-                          child: avatar.isEmpty
-                              ? Text(
-                                  title.isNotEmpty ? title[0].toUpperCase() : 'C',
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          CircleAvatar(
+                            radius: 34,
+                            backgroundColor: bg2,
+                            backgroundImage: avatar.isNotEmpty
+                                ? NetworkImage(
+                                    sanitizeMusicThumbnailUrl(avatar,
+                                        maxSize: 160))
+                                : null,
+                            child: avatar.isEmpty
+                                ? Text(
+                                    title.isNotEmpty
+                                        ? title[0].toUpperCase()
+                                        : 'C',
+                                    style: TextStyle(
+                                      color: skin.fg,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  )
+                                : null,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  title,
                                   style: TextStyle(
                                     color: skin.fg,
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.bold,
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w800,
                                   ),
-                                )
-                              : null,
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                title,
-                                style: TextStyle(
-                                  color: skin.fg,
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w800,
                                 ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                [
-                                  if ((_header?.handle ?? '').isNotEmpty)
-                                    _header!.handle,
-                                  if ((_header?.subscribers ?? '').isNotEmpty)
-                                    _header!.subscribers,
-                                  if ((_header?.videoCount ?? '').isNotEmpty)
-                                    _header!.videoCount,
-                                ].join(' · '),
-                                style: TextStyle(
-                                  color: skin.textMuted,
-                                  fontSize: 12,
-                                ),
-                              ),
-                              if ((_header?.description ?? '').isNotEmpty) ...[
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 2),
                                 Text(
-                                  _header!.description,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
+                                  [
+                                    if ((_header?.handle ?? '').isNotEmpty)
+                                      _header!.handle,
+                                    if ((_header?.subscribers ?? '').isNotEmpty)
+                                      _header!.subscribers,
+                                    if ((_header?.videoCount ?? '').isNotEmpty)
+                                      _header!.videoCount,
+                                  ].join(' · '),
                                   style: TextStyle(
                                     color: skin.textMuted,
                                     fontSize: 12,
                                   ),
                                 ),
+                                if ((_header?.description ?? '').isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    _header!.description,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: skin.textMuted,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ],
                               ],
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor:
-                                _subscribed ? skin.bg2 : skin.fg,
-                            foregroundColor: _subscribed
-                                ? skin.fg
-                                : LifeTokens.contrastOn(skin.fg),
-                            shape: const StadiumBorder(),
-                          ),
-                          onPressed: _toggleSubscribe,
-                          icon: Icon(
-                            _subscribed
-                                ? Icons.notifications_active_rounded
-                                : Icons.subscriptions_outlined,
-                            size: 16,
-                          ),
-                          label: Text(_subscribed ? 'Subscribed' : 'Subscribe'),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  // Channel Tabs
-                  SizedBox(
-                    height: 42,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      itemCount: _tabs.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (context, i) {
-                        final t = _tabs[i];
-                        final sel = _selectedTab == t.key;
-                        return ChoiceChip(
-                          label: Text(
-                            t.label,
-                            style: TextStyle(
-                              color: sel
-                                  ? LifeTokens.contrastOn(skin.accent)
-                                  : skin.fg,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12.5,
                             ),
                           ),
-                          selected: sel,
-                          selectedColor: skin.accent,
-                          backgroundColor: skin.bg1,
-                          side: BorderSide(
-                              color: skin.fg.withValues(alpha: 0.08)),
-                          onSelected: (_) => _loadTab(t.key),
-                        );
-                      },
+                          const SizedBox(width: 10),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: _subscribed ? bg2 : skin.fg,
+                              foregroundColor: _subscribed
+                                  ? skin.fg
+                                  : LifeTokens.contrastOn(skin.fg),
+                              shape: const StadiumBorder(),
+                            ),
+                            onPressed: _toggleSubscribe,
+                            icon: Icon(
+                              _subscribed
+                                  ? Icons.notifications_active_rounded
+                                  : Icons.subscriptions_outlined,
+                              size: 16,
+                            ),
+                            label: Text(_subscribed ? 'Subscribed' : 'Subscribe'),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // Channel Tabs
+                    SizedBox(
+                      height: 42,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        itemCount: _tabs.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (context, i) {
+                          final t = _tabs[i];
+                          final sel = _selectedTab == t.key;
+                          return ChoiceChip(
+                            label: Text(
+                              t.label,
+                              style: TextStyle(
+                                color: sel
+                                    ? LifeTokens.contrastOn(skin.accent)
+                                    : skin.fg,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            selected: sel,
+                            selectedColor: skin.accent,
+                            backgroundColor: bg1,
+                            side: BorderSide(
+                                color: skin.fg.withValues(alpha: 0.08)),
+                            onSelected: (_) => _loadTab(t.key),
+                          );
+                        },
+                      ),
+                    ),
+                    Divider(
+                      height: 16,
+                      color: skin.fg.withValues(alpha: 0.08),
+                    ),
+                  ],
+                ),
+              ),
+
+              if (_loading)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: CircularProgressIndicator(color: skin.accent),
+                  ),
+                )
+              else if (visibleItems.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Text(
+                      'No $_selectedTab available on this channel',
+                      style: TextStyle(color: skin.textMuted, fontSize: 13.5),
                     ),
                   ),
-                  Divider(
-                    height: 16,
-                    color: skin.fg.withValues(alpha: 0.08),
+                )
+              else if (isShortsTab)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+                  sliver: SliverGrid(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, i) => _buildShortCard(visibleItems[i], i, skin),
+                      childCount: visibleItems.length,
+                    ),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount:
+                          width >= 1200 ? 5 : (width >= 900 ? 4 : (width >= 600 ? 3 : 2)),
+                      crossAxisSpacing: 10,
+                      mainAxisSpacing: 12,
+                      childAspectRatio: 0.58,
+                    ),
                   ),
-                ],
-              ),
-            ),
-
-            if (_loading)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: CircularProgressIndicator(color: skin.accent),
-                ),
-              )
-            else if (_items.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Text(
-                    'No $_selectedTab available on this channel',
-                    style: TextStyle(color: skin.textMuted, fontSize: 13.5),
+                )
+              else if (isWide)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+                  sliver: SliverGrid(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, i) => _buildGridCard(visibleItems[i], i, skin),
+                      childCount: visibleItems.length,
+                    ),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount:
+                          width >= 1200 ? 4 : (width >= 920 ? 3 : 2),
+                      crossAxisSpacing: 14,
+                      mainAxisSpacing: 16,
+                      childAspectRatio: 1.08,
+                    ),
                   ),
-                ),
-              )
-            else if (isWide)
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
-                sliver: SliverGrid(
+                )
+              else
+                SliverList(
                   delegate: SliverChildBuilderDelegate(
-                    (context, i) => _buildGridCard(_items[i], i, skin),
-                    childCount: _items.length,
-                  ),
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: width >= 1200 ? 4 : (width >= 920 ? 3 : 2),
-                    crossAxisSpacing: 14,
-                    mainAxisSpacing: 16,
-                    childAspectRatio: 1.08,
+                    (context, i) => _buildMobileCard(visibleItems[i], i, skin),
+                    childCount: visibleItems.length,
                   ),
                 ),
-              )
-            else
-              SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, i) => _buildMobileCard(_items[i], i, skin),
-                  childCount: _items.length,
-                ),
-              ),
 
-            if (_loadingMore)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Center(
-                    child: SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
-                        color: skin.accent,
+              if (_loadingMore)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Center(
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          color: skin.accent,
+                        ),
                       ),
                     ),
                   ),
                 ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildShortCard(YoutubeVideo v, int index, AppSkin skin) {
+    final s = YoutubeRevancedSettings.instance;
+    final bg2 = s.amoledBlack ? const Color(0xFF1A1A1A) : skin.bg2;
+    final thumbUrl = v.thumbnail.isNotEmpty
+        ? sanitizeMusicThumbnailUrl(v.thumbnail, maxSize: 480)
+        : 'https://i.ytimg.com/vi/${v.id}/oar2.jpg';
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => _openVideo(v, index),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(
+              color: bg2,
+              child: Image.network(
+                thumbUrl,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Image.network(
+                  'https://i.ytimg.com/vi/${v.id}/hqdefault.jpg',
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => Icon(
+                    Icons.bolt_rounded,
+                    color: skin.red,
+                    size: 32,
+                  ),
+                ),
               ),
+            ),
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [0.0, 0.55, 1.0],
+                  colors: [
+                    Colors.transparent,
+                    Colors.transparent,
+                    Color(0xDD000000),
+                  ],
+                ),
+              ),
+            ),
+            if (!s.hideShortsBadge)
+              Positioned(
+                left: 7,
+                top: 7,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: skin.red.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    'SHORTS',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 8.5,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
+            Positioned(
+              left: 8,
+              right: 8,
+              bottom: 8,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    v.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (v.views.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      v.views,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -394,7 +530,9 @@ class _YoutubeChannelPageState extends State<YoutubeChannelPage> {
     final badge = v.live
         ? 'LIVE'
         : (v.duration > 0 ? formatTrackDuration(v.duration.toDouble()) : '');
-    final progress = YoutubeRevancedSettings.instance.getProgressRatio(v.id);
+    final s = YoutubeRevancedSettings.instance;
+    final progress = s.getProgressRatio(v.id);
+    final barColor = s.seekbarColor(skin.red, skin.accent);
 
     return InkWell(
       borderRadius: BorderRadius.circular(LifeTokens.r12),
@@ -437,16 +575,16 @@ class _YoutubeChannelPageState extends State<YoutubeChannelPage> {
                         ),
                       ),
                     ),
-                  if (progress > 0.02)
+                  if (s.showThumbnailProgress && progress > 0.02)
                     Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
                       child: LinearProgressIndicator(
                         value: progress,
-                        minHeight: 3,
+                        minHeight: s.thumbnailProgressHeight,
                         backgroundColor: Colors.white24,
-                        valueColor: AlwaysStoppedAnimation<Color>(skin.red),
+                        valueColor: AlwaysStoppedAnimation<Color>(barColor),
                       ),
                     ),
                 ],

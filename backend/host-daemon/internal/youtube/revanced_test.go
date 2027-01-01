@@ -424,3 +424,177 @@ func TestHandleActionGracefulAuthFallback(t *testing.T) {
 		t.Fatalf("expected graceful unsynced ok when signed out, got %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestFeedDeterministicOrderShortsAdsAndChips(t *testing.T) {
+	root := map[string]any{
+		"contents": map[string]any{
+			"twoColumnBrowseResultsRenderer": map[string]any{
+				"tabs": []any{
+					map[string]any{
+						"tabRenderer": map[string]any{
+							"content": map[string]any{
+								"richGridRenderer": map[string]any{
+									"header": map[string]any{
+										"feedFilterChipBarRenderer": map[string]any{
+											"contents": []any{
+												map[string]any{"chipCloudChipRenderer": map[string]any{"text": map[string]any{"simpleText": "Custom feed"}}},
+												map[string]any{"chipCloudChipRenderer": map[string]any{"text": map[string]any{"simpleText": "All"}}},
+												map[string]any{
+													"chipCloudChipRenderer": map[string]any{
+														"text": map[string]any{"simpleText": "Gaming"},
+														"navigationEndpoint": map[string]any{
+															"continuationCommand": map[string]any{"token": "GAME_TOK"},
+														},
+													},
+												},
+												map[string]any{"chipCloudChipRenderer": map[string]any{"text": map[string]any{"simpleText": "DeadChipNoToken"}}},
+											},
+										},
+									},
+									"contents": []any{
+										// Ad slot must be dropped completely
+										map[string]any{
+											"richItemRenderer": map[string]any{
+												"content": map[string]any{
+													"adSlotRenderer": map[string]any{
+														"videoRenderer": map[string]any{
+															"videoId": "AdVide00001",
+															"title":   map[string]any{"simpleText": "Buy Now Ad"},
+														},
+													},
+												},
+											},
+										},
+										// Shorts shelf using 2026/2027 thumbnailViewModel nesting & secondRow metadataParts
+										map[string]any{
+											"richSectionRenderer": map[string]any{
+												"content": map[string]any{
+													"richShelfRenderer": map[string]any{
+														"contents": []any{
+															map[string]any{
+																"shortsLockupViewModel": map[string]any{
+																	"entityId":          "shorts-shelf-item-bzdw_TUl-QI",
+																	"accessibilityText": "Cool Short, 2.3K views, 14h ago - play Short",
+																	"onTap": map[string]any{
+																		"innertubeCommand": map[string]any{
+																			"reelWatchEndpoint": map[string]any{"videoId": "bzdw_TUl-QI"},
+																		},
+																	},
+																	"overlayMetadata": map[string]any{
+																		"primaryText": map[string]any{"content": "Cool Short"},
+																		"secondRow": map[string]any{
+																			"metadataParts": []any{
+																				map[string]any{"text": map[string]any{"content": "2.3K views · 14h ago"}},
+																			},
+																		},
+																	},
+																	"thumbnailViewModel": map[string]any{
+																		"thumbnailViewModel": map[string]any{
+																			"image": map[string]any{
+																				"sources": []any{
+																					map[string]any{"url": "https://i.ytimg.com/vi/bzdw_TUl-QI/hqdefault.jpg", "width": float64(480), "height": float64(360)},
+																					map[string]any{"url": "https://i.ytimg.com/vi/bzdw_TUl-QI/sardefault.jpg", "width": float64(405), "height": float64(720)},
+																				},
+																			},
+																		},
+																	},
+																},
+															},
+														},
+													},
+												},
+											},
+										},
+										// Regular video with members/watched/mix flags
+										map[string]any{
+											"richItemRenderer": map[string]any{
+												"content": map[string]any{
+													"videoRenderer": map[string]any{
+														"videoId":            "49tQU4oochw",
+														"title":              map[string]any{"simpleText": "Regular Long Video"},
+														"ownerText":          map[string]any{"simpleText": "PewDiePie"},
+														"lengthText":         map[string]any{"simpleText": "20:10"},
+														"shortViewCountText": map[string]any{"simpleText": "1.5M views"},
+														"publishedTimeText":  map[string]any{"simpleText": "1 day ago"},
+														"badges": []any{
+															map[string]any{"metadataBadgeRenderer": map[string]any{"label": "Members only"}},
+														},
+														"thumbnailOverlays": []any{
+															map[string]any{"thumbnailOverlayResumePlaybackRenderer": map[string]any{"percentDurationWatched": float64(95)}},
+														},
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	videos, shorts := extractYTFeedAndShorts(root)
+	if len(videos) != 1 || videos[0].ID != "49tQU4oochw" {
+		t.Fatalf("expected 1 regular video (ads stripped, shorts separated), got %+v", videos)
+	}
+	if !videos[0].IsMembersOnly || !videos[0].IsWatched {
+		t.Fatalf("expected members-only & watched flags, got %+v", videos[0])
+	}
+	if len(shorts) != 1 || shorts[0].ID != "bzdw_TUl-QI" {
+		t.Fatalf("expected 1 short, got %+v", shorts)
+	}
+	if !strings.Contains(shorts[0].Thumbnail, "sardefault.jpg") {
+		t.Fatalf("expected 9:16 portrait sardefault thumbnail, got %q", shorts[0].Thumbnail)
+	}
+	if shorts[0].Views != "2.3K views · 14h ago" {
+		t.Fatalf("expected views from secondRow.metadataParts, got %q", shorts[0].Views)
+	}
+
+	chips := extractYTFeedChips(root)
+	if len(chips) != 2 || chips[0].Label != "All" || chips[1].Label != "Gaming" {
+		t.Fatalf("expected [All, Gaming] with Custom feed & empty chips dropped, got %+v", chips)
+	}
+}
+
+func TestHandleDeArrow(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"titles": [{"title": ">Clean Non-Clickbait Title", "original": false, "votes": 3, "locked": false}],
+			"thumbnails": [{"timestamp": 42.5, "original": false, "votes": 2, "locked": false}]
+		}`))
+	}))
+	defer srv.Close()
+
+	origSB := sponsorBlockBaseURL
+	sponsorBlockBaseURL = srv.URL
+	defer func() {
+		sponsorBlockBaseURL = origSB
+		deArrowCacheMu.Lock()
+		delete(deArrowCache, "dQw4w9WgXcQ")
+		deArrowCacheMu.Unlock()
+	}()
+
+	mux := http.NewServeMux()
+	RegisterRoutes(mux)
+
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/youtube/dearrow?id=dQw4w9WgXcQ", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("dearrow expected 200, got %d", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "Clean Non-Clickbait Title") || !strings.Contains(rec.Body.String(), "dearrow-thumb.ajay.app") {
+			t.Fatalf("unexpected dearrow response: %s", rec.Body.String())
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected DeArrow cache hit, got %d upstream calls", hits.Load())
+	}
+}
+

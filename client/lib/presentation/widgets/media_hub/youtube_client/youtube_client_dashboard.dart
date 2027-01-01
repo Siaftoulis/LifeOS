@@ -73,6 +73,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   bool _feedAuthRequired = false;
   String? _feedError;
   List<YoutubeVideo> _feedItems = const [];
+  List<YoutubeVideo> _feedShorts = const [];
   String _feedContinuation = '';
   List<YoutubeFeedChip> _homeChips = const [];
   List<YoutubeChannel> _subscriptions = const [];
@@ -117,6 +118,38 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
 
   Future<void> _bootstrap() async {
     await YoutubeRevancedSettings.instance.ensureLoaded();
+    final s = YoutubeRevancedSettings.instance;
+    if (mounted) {
+      var initialNav = 0;
+      var initialLib = _librarySubTab;
+      if (s.rememberLastTab) {
+        initialNav = s.lastVisitedTabIndex.clamp(0, 2);
+      } else {
+        switch (s.startPage) {
+          case 'subscriptions':
+            initialNav = 1;
+            break;
+          case 'you':
+            initialNav = 2;
+            break;
+          case 'downloads':
+            initialNav = 2;
+            initialLib = 'downloads';
+            break;
+          default:
+            initialNav = 0;
+        }
+      }
+      if (initialNav == 1 && s.hideSubscriptionsNavTab) initialNav = 0;
+      if (initialNav == 2 && s.hideYouNavTab && initialLib != 'downloads') {
+        initialNav = 0;
+      }
+      setState(() {
+        _navIndex = initialNav;
+        _librarySubTab = initialLib;
+        _searchFilter = s.defaultSearchFilter;
+      });
+    }
     await Future.wait([
       _loadAccountStatus(),
       _loadSessionStatus(),
@@ -177,6 +210,11 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       if (tab == 'home') _activeTopic = topicLabel;
     });
     if (tab == 'downloads') {
+      setState(() {
+        _feedItems = const [];
+        _feedShorts = const [];
+        _feedLoading = false;
+      });
       await YoutubeRepository.instance.load();
       return;
     }
@@ -189,11 +227,32 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       channels = await YoutubeRepository.instance.fetchSubscriptions();
     }
     if (!mounted || _currentFeedKey != tab) return;
+
+    final regular = <YoutubeVideo>[];
+    final shorts = <YoutubeVideo>[];
+    final seenShortIds = <String>{};
+    for (final v in res.items) {
+      if (v.isShort) {
+        if (seenShortIds.add(v.id)) shorts.add(v);
+      } else {
+        regular.add(v);
+      }
+    }
+    for (final sh in res.shorts) {
+      if (seenShortIds.add(sh.id)) shorts.add(sh);
+    }
+
     setState(() {
-      _feedItems = res.items;
+      _feedItems = regular;
+      _feedShorts = shorts;
       _feedContinuation = res.continuation;
       if (tab == 'home' && chipToken == null && res.chips.isNotEmpty) {
-        _homeChips = res.chips;
+        final sanitized = res.chips
+            .where((c) => c.label == 'All' || c.token.isNotEmpty)
+            .toList();
+        if (sanitized.isNotEmpty) {
+          _homeChips = sanitized;
+        }
       }
       _subscriptions = channels;
       _feedAuthRequired = res.authRequired;
@@ -210,12 +269,23 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
         .fetchFeed(tab, continuation: _feedContinuation);
     if (!mounted || _currentFeedKey != tab) return;
     setState(() {
-      if (res.items.isNotEmpty) {
-        final existing = _feedItems.map((e) => e.id).toSet();
-        _feedItems = [
-          ..._feedItems,
-          ...res.items.where((v) => !existing.contains(v.id)),
-        ];
+      if (res.items.isNotEmpty || res.shorts.isNotEmpty) {
+        final existingItems = _feedItems.map((e) => e.id).toSet();
+        final existingShorts = _feedShorts.map((e) => e.id).toSet();
+        final newRegular = <YoutubeVideo>[];
+        final newShorts = <YoutubeVideo>[];
+        for (final v in res.items) {
+          if (v.isShort) {
+            if (existingShorts.add(v.id)) newShorts.add(v);
+          } else {
+            if (existingItems.add(v.id)) newRegular.add(v);
+          }
+        }
+        for (final sh in res.shorts) {
+          if (existingShorts.add(sh.id)) newShorts.add(sh);
+        }
+        _feedItems = [..._feedItems, ...newRegular];
+        _feedShorts = [..._feedShorts, ...newShorts];
         _feedContinuation = res.continuation;
       } else {
         _feedContinuation = '';
@@ -239,13 +309,17 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       _feedLoading = true;
       _feedError = null;
       _feedContinuation = '';
+      _feedShorts = const [];
     });
     YoutubeRepository.instance
         .search(label, filter: label.toLowerCase() == 'live' ? 'live' : 'videos')
         .then((items) {
       if (!mounted || _activeTopic != label) return;
+      final regular = items.where((v) => !v.isShort).toList();
+      final shorts = items.where((v) => v.isShort).toList();
       setState(() {
-        _feedItems = items;
+        _feedItems = regular;
+        _feedShorts = shorts;
         _feedLoading = false;
       });
     });
@@ -304,7 +378,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       _submittedQuery = '';
       _suggestions = const [];
       _searchResults = const [];
-      _searchFilter = 'all';
+      _searchFilter = YoutubeRevancedSettings.instance.defaultSearchFilter;
     });
   }
 
@@ -362,6 +436,38 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     );
   }
 
+  Color _surfaceBg0(AppSkin skin) =>
+      YoutubeRevancedSettings.instance.amoledBlack ? Colors.black : skin.bg0;
+
+  Color _surfaceBg1(AppSkin skin) =>
+      YoutubeRevancedSettings.instance.amoledBlack
+          ? const Color(0xFF0E0E0E)
+          : skin.bg1;
+
+  Color _surfaceBg2(AppSkin skin) =>
+      YoutubeRevancedSettings.instance.amoledBlack
+          ? const Color(0xFF1A1A1A)
+          : skin.bg2;
+
+  static Color _avatarFallbackColor(String seed) {
+    const palette = <Color>[
+      Color(0xFFD32F2F),
+      Color(0xFF7B1FA2),
+      Color(0xFF1976D2),
+      Color(0xFF00796B),
+      Color(0xFF388E3C),
+      Color(0xFFF57C00),
+      Color(0xFF5D4037),
+      Color(0xFF455A64),
+    ];
+    if (seed.isEmpty) return palette[0];
+    var h = 0;
+    for (final c in seed.codeUnits) {
+      h = (h * 31 + c) & 0x7fffffff;
+    }
+    return palette[h % palette.length];
+  }
+
   void _showVideoMenu(
     YoutubeVideo v,
     AppSkin skin, {
@@ -373,7 +479,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
 
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: skin.bg1,
+      backgroundColor: _surfaceBg1(skin),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
@@ -464,41 +570,74 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                 _download(v, audioOnly: true);
               },
             ),
-            ListTile(
-              dense: true,
-              leading: Icon(Icons.share_rounded, color: skin.fg),
-              title: Text('Copy YouTube link', style: TextStyle(color: skin.fg)),
-              onTap: () {
-                Navigator.pop(ctx);
-                final link = 'https://youtu.be/${v.id}';
-                Clipboard.setData(ClipboardData(text: link));
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('Copied $link')),
-                );
-              },
-            ),
-            ListTile(
-              dense: true,
-              leading: Icon(Icons.open_in_new_rounded, color: skin.textMuted),
-              title: Text('Open in YouTube / Browser',
-                  style: TextStyle(color: skin.fg)),
-              onTap: () {
-                Navigator.pop(ctx);
-                unawaited(launchUrl(
-                  Uri.parse('https://www.youtube.com/watch?v=${v.id}'),
-                  mode: LaunchMode.externalApplication,
-                ));
-              },
-            ),
+            if (v.uploader.isNotEmpty || v.channelId.isNotEmpty)
+              ListTile(
+                dense: true,
+                leading: Icon(Icons.block_rounded, color: skin.red),
+                title: Text(
+                  'Block channel${v.uploader.isNotEmpty ? ' (${v.uploader})' : ''}',
+                  style: TextStyle(color: skin.fg),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  final key = v.uploader.isNotEmpty ? v.uploader : v.channelId;
+                  settings.blockChannel(key);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Blocked "$key" from feed'),
+                      action: SnackBarAction(
+                        label: 'Undo',
+                        onPressed: () => settings.unblockChannel(key),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            if (settings.showCopyUrlButton)
+              ListTile(
+                dense: true,
+                leading: Icon(Icons.share_rounded, color: skin.fg),
+                title: Text(
+                  settings.sanitizeShareLinks
+                      ? 'Copy clean link'
+                      : 'Copy YouTube link',
+                  style: TextStyle(color: skin.fg),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  final link = settings.formatShareUrl(v.id);
+                  Clipboard.setData(ClipboardData(text: link));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Copied $link')),
+                  );
+                },
+              ),
+            if (settings.openLinksExternal)
+              ListTile(
+                dense: true,
+                leading: Icon(Icons.open_in_new_rounded, color: skin.textMuted),
+                title: Text('Open in YouTube / Browser',
+                    style: TextStyle(color: skin.fg)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  unawaited(launchUrl(
+                    Uri.parse('https://www.youtube.com/watch?v=${v.id}'),
+                    mode: LaunchMode.externalApplication,
+                  ));
+                },
+              ),
           ],
         ),
       ),
     );
   }
 
-  List<YoutubeVideo> _applyReVancedFilters(List<YoutubeVideo> items) {
-    if (!YoutubeRevancedSettings.instance.hideShorts) return items;
-    return items.where((v) => !v.isShort).toList();
+  List<YoutubeVideo> _applyReVancedFilters(
+    List<YoutubeVideo> items, {
+    String surface = 'home',
+  }) {
+    final s = YoutubeRevancedSettings.instance;
+    return items.where((v) => !s.shouldHideVideo(v, context: surface)).toList();
   }
 
   String _fmtDuration(int seconds, bool live, bool isShort) {
@@ -520,15 +659,18 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       ]),
       builder: (context, _) {
         final minimized = YoutubePlaybackCoordinator.instance.minimized;
+        final bg0 = _surfaceBg0(skin);
 
         return Scaffold(
-          backgroundColor: skin.bg0,
+          backgroundColor: bg0,
           body: Column(
             children: [
               _buildHeaderBar(skin),
               if (_searchMode && _submittedQuery.isNotEmpty)
                 _buildSearchFilterBar(skin)
-              else if (!_searchMode && _navIndex == 0)
+              else if (!_searchMode &&
+                  _navIndex == 0 &&
+                  !settings.hideFilterBar)
                 _buildHomeTopicBar(skin)
               else if (!_searchMode && _navIndex == 2)
                 _buildLibrarySubTabBar(skin),
@@ -546,9 +688,75 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     );
   }
 
+  Widget _buildHeaderLogo(
+    AppSkin skin,
+    YoutubeRevancedSettings s, {
+    bool forceMinimal = false,
+  }) {
+    final style = s.headerLogoStyle;
+    if (style == 'Hidden') return const SizedBox.shrink();
+    if (style == 'Minimal' || forceMinimal) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+        decoration: BoxDecoration(
+          color: skin.red,
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: const Icon(Icons.play_arrow_rounded,
+            color: Colors.white, size: 15),
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: skin.red,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: const Icon(Icons.play_arrow_rounded,
+              color: Colors.white, size: 16),
+        ),
+        const SizedBox(width: 7),
+        Text(
+          'YouTube',
+          style: TextStyle(
+            color: skin.fg,
+            fontSize: 16.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.4,
+          ),
+        ),
+        if (style == 'YouTube RV') ...[
+          const SizedBox(width: 5),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+            decoration: BoxDecoration(
+              color: skin.accent.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: skin.accent.withValues(alpha: 0.35)),
+            ),
+            child: Text(
+              'RV',
+              style: TextStyle(
+                color: skin.accent,
+                fontSize: 9.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildHeaderBar(AppSkin skin) {
+    final settings = YoutubeRevancedSettings.instance;
     final accountActive = _account.connected && _account.authValid;
     final accountExpired = _account.connected && !_account.authValid;
+    final bg1 = _surfaceBg1(skin);
+    final bg0 = _surfaceBg0(skin);
 
     if (_searchMode) {
       return Padding(
@@ -573,7 +781,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                   hintText: 'Search YouTube...',
                   hintStyle: TextStyle(color: skin.textMuted, fontSize: 13.5),
                   filled: true,
-                  fillColor: skin.bg1,
+                  fillColor: bg1,
                   isDense: true,
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -604,44 +812,50 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
       child: Row(
         children: [
-          // Authentic YouTube + LifeOS ReVanced brand mark
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: skin.red,
-              borderRadius: BorderRadius.circular(7),
-            ),
-            child: const Icon(Icons.play_arrow_rounded,
-                color: Colors.white, size: 16),
-          ),
-          const SizedBox(width: 7),
-          Text(
-            'YouTube',
-            style: TextStyle(
-              color: skin.fg,
-              fontSize: 16.5,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.4,
-            ),
-          ),
-          const SizedBox(width: 5),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-            decoration: BoxDecoration(
-              color: skin.accent.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: skin.accent.withValues(alpha: 0.35)),
-            ),
-            child: Text(
-              'RV',
-              style: TextStyle(
-                color: skin.accent,
-                fontSize: 9.5,
-                fontWeight: FontWeight.w900,
+          _buildHeaderLogo(skin, settings,
+              forceMinimal: settings.wideSearchBar),
+          if (settings.wideSearchBar) ...[
+            if (settings.headerLogoStyle != 'Hidden') const SizedBox(width: 8),
+            Expanded(
+              child: InkWell(
+                key: const Key('yt_search_open_button'),
+                borderRadius: BorderRadius.circular(20),
+                onTap: () {
+                  setState(() => _searchMode = true);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _searchFocus.requestFocus();
+                  });
+                },
+                child: Container(
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: bg1,
+                    borderRadius: BorderRadius.circular(20),
+                    border:
+                        Border.all(color: skin.fg.withValues(alpha: 0.08)),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.search_rounded,
+                          color: skin.textMuted, size: 18),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Search YouTube...',
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              TextStyle(color: skin.textMuted, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-          ),
-          const Spacer(),
+            const SizedBox(width: 2),
+          ] else
+            const Spacer(),
           // LifeOS Focus Session Timer (signature LifeOS touch!)
           if (_watchSession.active && _watchSession.started != null)
             Padding(
@@ -654,32 +868,33 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                 ),
               ),
             )
-          else
+          else if (!settings.hideSessionTimerIcon)
             IconButton(
               tooltip: 'Start LifeOS Watch Session timer',
               visualDensity: VisualDensity.compact,
               icon: Icon(Icons.timer_outlined, color: skin.textMuted, size: 21),
               onPressed: () => unawaited(_toggleWatchSession()),
             ),
-          IconButton(
-            key: const Key('yt_search_open_button'),
-            tooltip: 'Search YouTube',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.search_rounded, color: skin.fg, size: 22),
-            onPressed: () {
-              setState(() => _searchMode = true);
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) _searchFocus.requestFocus();
-              });
-            },
-          ),
+          if (!settings.wideSearchBar)
+            IconButton(
+              key: const Key('yt_search_open_button'),
+              tooltip: 'Search YouTube',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.search_rounded, color: skin.fg, size: 22),
+              onPressed: () {
+                setState(() => _searchMode = true);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _searchFocus.requestFocus();
+                });
+              },
+            ),
           IconButton(
             key: const Key('yt_revanced_settings_button'),
-            tooltip: 'ReVanced Settings (SponsorBlock, RYD, Shorts)',
+            tooltip: 'ReVanced Settings',
             visualDensity: VisualDensity.compact,
             icon: Icon(
               Icons.shield_outlined,
-              color: YoutubeRevancedSettings.instance.sponsorBlockEnabled
+              color: settings.sponsorBlockEnabled
                   ? const Color(0xFF00D400)
                   : skin.textMuted,
               size: 21,
@@ -715,7 +930,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                     decoration: BoxDecoration(
                       color: accountActive ? skin.green : skin.orange,
                       shape: BoxShape.circle,
-                      border: Border.all(color: skin.bg0, width: 1.5),
+                      border: Border.all(color: bg0, width: 1.5),
                     ),
                   ),
                 ),
@@ -727,8 +942,14 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   }
 
   Widget _buildHomeTopicBar(AppSkin skin) {
-    final chips = _homeChips.isNotEmpty
+    final bg1 = _surfaceBg1(skin);
+    final rawChips = _homeChips.isNotEmpty
         ? _homeChips
+            .where((c) => c.label == 'All' || c.token.isNotEmpty)
+            .toList()
+        : _fallbackTopics.map((l) => YoutubeFeedChip(label: l)).toList();
+    final chips = rawChips.isNotEmpty
+        ? rawChips
         : _fallbackTopics.map((l) => YoutubeFeedChip(label: l)).toList();
     return SizedBox(
       height: 38,
@@ -746,7 +967,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
               decoration: BoxDecoration(
-                color: sel ? skin.fg : skin.bg1,
+                color: sel ? skin.fg : bg1,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
                   color: sel ? skin.fg : skin.fg.withValues(alpha: 0.08),
@@ -769,6 +990,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   }
 
   Widget _buildSearchFilterBar(AppSkin skin) {
+    final bg1 = _surfaceBg1(skin);
     return SizedBox(
       height: 38,
       child: ListView.separated(
@@ -785,7 +1007,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
               decoration: BoxDecoration(
-                color: sel ? skin.accent : skin.bg1,
+                color: sel ? skin.accent : bg1,
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
               ),
@@ -806,6 +1028,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   }
 
   Widget _buildLibrarySubTabBar(AppSkin skin) {
+    final bg1 = _surfaceBg1(skin);
     return SizedBox(
       height: 40,
       child: ListView.separated(
@@ -826,7 +1049,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
               decoration: BoxDecoration(
-                color: sel ? skin.accent : skin.bg1,
+                color: sel ? skin.accent : bg1,
                 borderRadius: BorderRadius.circular(18),
                 border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
               ),
@@ -917,8 +1140,10 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       return Center(child: CircularProgressIndicator(color: skin.accent));
     }
 
-    final filtered = _applyReVancedFilters(_searchResults);
-    if (filtered.isEmpty) {
+    final filtered = _applyReVancedFilters(_searchResults, surface: 'search');
+    final regular = filtered.where((v) => !v.isShort).toList();
+    final shorts = filtered.where((v) => v.isShort).toList();
+    if (regular.isEmpty && shorts.isEmpty) {
       return Center(
         child: Text(
           'No results for "$_submittedQuery"',
@@ -928,7 +1153,8 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     }
 
     return _buildResponsiveVideoFeed(
-      items: filtered,
+      items: regular,
+      shorts: shorts,
       skin: skin,
       onRefresh: () => _submitSearch(_submittedQuery),
     );
@@ -936,6 +1162,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
 
   Widget _buildPrimaryBody(AppSkin skin) {
     final tab = _currentFeedKey;
+    final settings = YoutubeRevancedSettings.instance;
     if (tab == 'downloads') {
       return _buildDownloads(skin);
     }
@@ -946,10 +1173,12 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
 
     // Local-first fallback for History and Watch Later even when signed out!
     if (_feedAuthRequired) {
-      if (tab == 'history' &&
-          YoutubeRevancedSettings.instance.localHistory.isNotEmpty) {
+      if (tab == 'history' && settings.localHistory.isNotEmpty) {
+        final filtered =
+            _applyReVancedFilters(settings.localHistory, surface: 'history');
         return _buildResponsiveVideoFeed(
-          items: YoutubeRevancedSettings.instance.localHistory,
+          items: filtered.where((v) => !v.isShort).toList(),
+          shorts: filtered.where((v) => v.isShort).toList(),
           skin: skin,
           onRefresh: () => _loadFeed(tab),
           header: _buildCompactConnectBanner(
@@ -958,10 +1187,12 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
           ),
         );
       }
-      if (tab == 'watch_later' &&
-          YoutubeRevancedSettings.instance.localWatchLater.isNotEmpty) {
+      if (tab == 'watch_later' && settings.localWatchLater.isNotEmpty) {
+        final filtered = _applyReVancedFilters(settings.localWatchLater,
+            surface: 'watch_later');
         return _buildResponsiveVideoFeed(
-          items: YoutubeRevancedSettings.instance.localWatchLater,
+          items: filtered.where((v) => !v.isShort).toList(),
+          shorts: filtered.where((v) => v.isShort).toList(),
           skin: skin,
           onRefresh: () => _loadFeed(tab),
           header: _buildCompactConnectBanner(
@@ -1004,37 +1235,65 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     }
 
     // Merge local Watch Later / History items when authenticated too
-    var items = _feedItems;
-    if (tab == 'watch_later' && items.isEmpty) {
-      items = YoutubeRevancedSettings.instance.localWatchLater;
-    } else if (tab == 'history' && items.isEmpty) {
-      items = YoutubeRevancedSettings.instance.localHistory;
+    var rawItems = _feedItems;
+    if (tab == 'watch_later' && rawItems.isEmpty) {
+      rawItems = settings.localWatchLater;
+    } else if (tab == 'history' && rawItems.isEmpty) {
+      rawItems = settings.localHistory;
     }
-    items = _applyReVancedFilters(items);
 
-    if (items.isEmpty && _subscriptions.isEmpty) {
+    final surface = tab == 'subscriptions'
+        ? 'subscriptions'
+        : (tab == 'home' ? 'home' : tab);
+    final items = _applyReVancedFilters(rawItems, surface: surface);
+    final shorts = _applyReVancedFilters(_feedShorts, surface: surface);
+
+    if (items.isEmpty && shorts.isEmpty && _subscriptions.isEmpty) {
+      final isFilteredTopic = tab == 'home' && _activeTopic != 'All';
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.smart_display_outlined, color: skin.textMuted, size: 44),
-            const SizedBox(height: LifeTokens.s8),
-            Text(
-              'No videos yet — search above or pull to refresh',
-              style: TextStyle(color: skin.textMuted, fontSize: 13.5),
-            ),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.all(LifeTokens.s24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.smart_display_outlined,
+                  color: skin.textMuted, size: 44),
+              const SizedBox(height: LifeTokens.s8),
+              Text(
+                isFilteredTopic
+                    ? 'No videos found for "$_activeTopic"'
+                    : 'No videos yet — search above or pull to refresh',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: skin.textMuted, fontSize: 13.5),
+              ),
+              if (isFilteredTopic) ...[
+                const SizedBox(height: LifeTokens.s12),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: skin.accent,
+                    foregroundColor: LifeTokens.contrastOn(skin.accent),
+                  ),
+                  onPressed: () => unawaited(_loadFeed('home', topicLabel: 'All')),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                  label: const Text('Back to All'),
+                ),
+              ],
+            ],
+          ),
         ),
       );
     }
 
     Widget? header;
-    if (tab == 'subscriptions' && _subscriptions.isNotEmpty) {
+    if (tab == 'subscriptions' &&
+        _subscriptions.isNotEmpty &&
+        !settings.hideSubsChannelStrip) {
       header = _buildSubscriptionsChannelStrip(skin);
     }
 
     return _buildResponsiveVideoFeed(
       items: items,
+      shorts: shorts,
       skin: skin,
       header: header,
       onRefresh: () => _loadFeed(tab),
@@ -1042,6 +1301,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   }
 
   Widget _buildSubscriptionsChannelStrip(AppSkin skin) {
+    final bg2 = _surfaceBg2(skin);
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 8),
       child: SizedBox(
@@ -1062,7 +1322,9 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                   children: [
                     CircleAvatar(
                       radius: 26,
-                      backgroundColor: skin.bg2,
+                      backgroundColor: ch.thumbnail.isEmpty
+                          ? _avatarFallbackColor(ch.title)
+                          : bg2,
                       backgroundImage: ch.thumbnail.isNotEmpty
                           ? NetworkImage(sanitizeMusicThumbnailUrl(ch.thumbnail,
                               maxSize: 96))
@@ -1072,8 +1334,8 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                               ch.title.isNotEmpty
                                   ? ch.title[0].toUpperCase()
                                   : 'Y',
-                              style: TextStyle(
-                                color: skin.fg,
+                              style: const TextStyle(
+                                color: Colors.white,
                                 fontWeight: FontWeight.bold,
                               ),
                             )
@@ -1097,17 +1359,259 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     );
   }
 
+  /// Authentic horizontal 9:16 portrait Shorts shelf (never letterboxed 16:9).
+  Widget _buildShortsShelf(List<YoutubeVideo> shorts, AppSkin skin) {
+    final s = YoutubeRevancedSettings.instance;
+    if (shorts.isEmpty) return const SizedBox.shrink();
+    final isCompact = s.shortsLayout == 'Compact';
+    final cardW = isCompact ? 114.0 : 148.0;
+    final shelfH = (cardW * (16 / 9)) + (isCompact ? 4 : 6);
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    color: skin.red,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Icon(Icons.bolt_rounded,
+                      color: Colors.white, size: 15),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Shorts',
+                  style: TextStyle(
+                    color: skin.fg,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: shelfH,
+            child: ListView.separated(
+              key: const Key('yt_shorts_shelf'),
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              itemCount: shorts.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (context, i) {
+                final sh = shorts[i];
+                final thumbUrl = sh.thumbnail.isNotEmpty
+                    ? sanitizeMusicThumbnailUrl(sh.thumbnail, maxSize: 480)
+                    : (sh.id.length == 11
+                        ? 'https://i.ytimg.com/vi/${sh.id}/oar2.jpg'
+                        : '');
+                return SizedBox(
+                  width: cardW,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => unawaited(
+                      _play(sh, playlist: shorts, initialIndex: i),
+                    ),
+                    onLongPress: () => _showVideoMenu(
+                      sh,
+                      skin,
+                      playlist: shorts,
+                      index: i,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ColoredBox(
+                            color: _surfaceBg2(skin),
+                            child: thumbUrl.isNotEmpty
+                                ? Image.network(
+                                    thumbUrl,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 480,
+                                    gaplessPlayback: false,
+                                    errorBuilder: (_, __, ___) => sh.id.length == 11
+                                        ? Image.network(
+                                            'https://i.ytimg.com/vi/${sh.id}/hqdefault.jpg',
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, __, ___) => Icon(
+                                              Icons.bolt_rounded,
+                                              color: skin.red,
+                                              size: 32,
+                                            ),
+                                          )
+                                        : Icon(
+                                            Icons.bolt_rounded,
+                                            color: skin.red,
+                                            size: 32,
+                                          ),
+                                  )
+                                : Icon(Icons.bolt_rounded,
+                                    color: skin.red, size: 32),
+                          ),
+                          // Subtle top & bottom gradient scrim for legible text
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                stops: [0.0, 0.25, 0.58, 1.0],
+                                colors: [
+                                  Color(0x55000000),
+                                  Colors.transparent,
+                                  Colors.transparent,
+                                  Color(0xE0000000),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (!s.hideShortsBadge)
+                            Positioned(
+                              left: 7,
+                              top: 7,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 5, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: skin.red.withValues(alpha: 0.92),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Text(
+                                  'SHORTS',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 8.5,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.3,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            right: 2,
+                            top: 2,
+                            child: IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 28, minHeight: 28),
+                              icon: const Icon(Icons.more_vert_rounded,
+                                  color: Colors.white, size: 17),
+                              onPressed: () => _showVideoMenu(
+                                sh,
+                                skin,
+                                playlist: shorts,
+                                index: i,
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            left: 8,
+                            right: 8,
+                            bottom: 8,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  sh.title,
+                                  maxLines: isCompact ? 2 : 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: isCompact ? 11 : 12.2,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.2,
+                                    shadows: const [
+                                      Shadow(
+                                          color: Colors.black87, blurRadius: 4),
+                                    ],
+                                  ),
+                                ),
+                                if (sh.views.isNotEmpty) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    sh.views,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildResponsiveVideoFeed({
     required List<YoutubeVideo> items,
+    List<YoutubeVideo> shorts = const [],
     required AppSkin skin,
     required Future<void> Function() onRefresh,
     Widget? header,
   }) {
+    final s = YoutubeRevancedSettings.instance;
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
-        final isGrid = w >= 680;
-        final cols = w >= 1320 ? 4 : (w >= 960 ? 3 : 2);
+        bool isGrid;
+        int cols;
+        switch (s.feedLayout) {
+          case 'List':
+            isGrid = false;
+            cols = 1;
+            break;
+          case '2-col':
+            isGrid = true;
+            cols = 2;
+            break;
+          case '3-col':
+            isGrid = true;
+            cols = 3;
+            break;
+          case '4-col':
+            isGrid = true;
+            cols = 4;
+            break;
+          case 'Auto':
+          default:
+            isGrid = w >= 680;
+            cols = w >= 1320 ? 4 : (w >= 960 ? 3 : 2);
+            break;
+        }
+        final cardRounded = isGrid || s.roundedFeedThumbnails;
+
+        // Place the Shorts shelf authentically after 1 video (mobile) or 1 grid row.
+        final showShortsShelf = shorts.isNotEmpty;
+        final leadCount = showShortsShelf
+            ? (isGrid ? cols : 1).clamp(0, items.length)
+            : items.length;
+        final tailCount = items.length - leadCount;
 
         return RefreshIndicator(
           color: skin.accent,
@@ -1117,44 +1621,104 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: [
               if (header != null) SliverToBoxAdapter(child: header),
-              if (isGrid)
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
-                  sliver: SliverGrid(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, i) => _buildYoutubeCard(
-                        items[i],
-                        skin,
-                        playlist: items,
-                        index: i,
-                        rounded: true,
-                      ),
-                      childCount: items.length,
+              if (leadCount > 0)
+                if (isGrid)
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      10,
+                      14,
+                      showShortsShelf ? 8 : 24,
                     ),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: cols,
-                      crossAxisSpacing: 14,
-                      mainAxisSpacing: 18,
-                      childAspectRatio: 0.96,
+                    sliver: SliverGrid(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, i) => _buildYoutubeCard(
+                          items[i],
+                          skin,
+                          playlist: items,
+                          index: i,
+                          rounded: true,
+                          inGrid: true,
+                        ),
+                        childCount: leadCount,
+                      ),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        crossAxisSpacing: 14,
+                        mainAxisSpacing: 18,
+                        childAspectRatio: s.compactFeedCards ? 1.05 : 0.96,
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: EdgeInsets.only(
+                      top: cardRounded ? 8 : 6,
+                      bottom: showShortsShelf ? 4 : 20,
+                    ),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, i) => _buildYoutubeCard(
+                          items[i],
+                          skin,
+                          playlist: items,
+                          index: i,
+                          rounded: cardRounded,
+                        ),
+                        childCount: leadCount,
+                      ),
                     ),
                   ),
-                )
-              else
-                SliverPadding(
-                  padding: const EdgeInsets.only(top: 6, bottom: 20),
-                  sliver: SliverList(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, i) => _buildYoutubeCard(
-                        items[i],
-                        skin,
-                        playlist: items,
-                        index: i,
-                        rounded: false,
-                      ),
-                      childCount: items.length,
-                    ),
-                  ),
+              if (showShortsShelf)
+                SliverToBoxAdapter(
+                  child: _buildShortsShelf(shorts, skin),
                 ),
+              if (tailCount > 0)
+                if (isGrid)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+                    sliver: SliverGrid(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, i) {
+                          final idx = leadCount + i;
+                          return _buildYoutubeCard(
+                            items[idx],
+                            skin,
+                            playlist: items,
+                            index: idx,
+                            rounded: true,
+                            inGrid: true,
+                          );
+                        },
+                        childCount: tailCount,
+                      ),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: cols,
+                        crossAxisSpacing: 14,
+                        mainAxisSpacing: 18,
+                        childAspectRatio: s.compactFeedCards ? 1.05 : 0.96,
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.only(top: 2, bottom: 20),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (context, i) {
+                          final idx = leadCount + i;
+                          return _buildYoutubeCard(
+                            items[idx],
+                            skin,
+                            playlist: items,
+                            index: idx,
+                            rounded: cardRounded,
+                          );
+                        },
+                        childCount: tailCount,
+                      ),
+                    ),
+                  ),
               if (_loadingMore)
                 SliverToBoxAdapter(
                   child: Padding(
@@ -1178,31 +1742,60 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     );
   }
 
-  /// Authentic 16:9 YouTube feed card (full-bleed on mobile, rounded grid card on desktop).
+  /// Authentic 16:9 YouTube feed card (full-bleed or rounded, obeying all ReVanced customization flags).
   Widget _buildYoutubeCard(
     YoutubeVideo v,
     AppSkin skin, {
     required List<YoutubeVideo> playlist,
     required int index,
     required bool rounded,
+    bool inGrid = false,
   }) {
-    final badge = _fmtDuration(v.duration, v.live, v.isShort);
-    final progress = YoutubeRevancedSettings.instance.getProgressRatio(v.id);
+    final s = YoutubeRevancedSettings.instance;
+    final badge = v.isMix
+        ? 'MIX'
+        : (v.isUpcoming
+            ? 'UPCOMING'
+            : (v.isMembersOnly
+                ? 'MEMBERS'
+                : _fmtDuration(v.duration, v.live, v.isShort)));
+    final progress = s.getProgressRatio(v.id);
+    final isWatched = v.isWatched || progress >= 0.94;
+    final barColor = s.seekbarColor(skin.red, skin.accent);
+    final compact = s.compactFeedCards;
+    final bg2 = _surfaceBg2(skin);
+
     final metaParts = <String>[
       if (v.uploader.isNotEmpty) v.uploader,
       if (v.views.isNotEmpty) v.views,
       if (v.published.isNotEmpty) v.published,
     ];
 
+    final badgeColor = v.live
+        ? skin.red
+        : (v.isMembersOnly
+            ? const Color(0xFF00897B)
+            : (v.isMix
+                ? const Color(0xFF3949AB)
+                : (v.isUpcoming
+                    ? const Color(0xFFE65100)
+                    : Colors.black.withValues(alpha: 0.84))));
+
+    final hMargin = (!inGrid && rounded) ? 12.0 : 0.0;
     return InkWell(
       borderRadius: rounded ? BorderRadius.circular(12) : BorderRadius.zero,
       onTap: () => unawaited(_play(v, playlist: playlist, initialIndex: index)),
       child: Padding(
-        padding: EdgeInsets.only(bottom: rounded ? 0 : 14),
+        padding: EdgeInsets.fromLTRB(
+          hMargin,
+          0,
+          hMargin,
+          rounded ? (compact ? 6 : 10) : (compact ? 10 : 14),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 16:9 Thumbnail with duration / LIVE / SHORTS badge + watch progress bar
+            // 16:9 Thumbnail with duration/status badge + watch progress bar
             ClipRRect(
               borderRadius:
                   rounded ? BorderRadius.circular(12) : BorderRadius.zero,
@@ -1215,85 +1808,112 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                     if (badge.isNotEmpty)
                       Positioned(
                         right: 8,
-                        bottom: progress > 0.02 ? 9 : 8,
+                        bottom: (s.showThumbnailProgress && progress > 0.02)
+                            ? (s.thumbnailProgressHeight + 6)
+                            : 8,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 6, vertical: 2.5),
                           decoration: BoxDecoration(
-                            color: (v.live || v.isShort)
-                                ? skin.red
-                                : Colors.black.withValues(alpha: 0.84),
+                            color: badgeColor,
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
                             badge,
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 10.5,
+                              fontSize: 10,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
                         ),
                       ),
-                    if (progress > 0.02)
+                    if (isWatched && !v.live)
+                      Positioned(
+                        left: 8,
+                        top: 8,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.72),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: const Text(
+                            'WATCHED',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (s.showThumbnailProgress && progress > 0.02)
                       Positioned(
                         left: 0,
                         right: 0,
                         bottom: 0,
                         child: LinearProgressIndicator(
                           value: progress,
-                          minHeight: 3.5,
+                          minHeight: s.thumbnailProgressHeight,
                           backgroundColor: Colors.white24,
-                          valueColor: AlwaysStoppedAnimation<Color>(skin.red),
+                          valueColor: AlwaysStoppedAnimation<Color>(barColor),
                         ),
                       ),
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 10),
+            SizedBox(height: compact ? 7 : 10),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: rounded ? 2 : 12),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  GestureDetector(
-                    onTap: () => _openChannel(
-                        v.channelId, v.uploader, v.channelAvatar),
-                    child: CircleAvatar(
-                      radius: 17,
-                      backgroundColor: skin.bg2,
-                      backgroundImage: v.channelAvatar.isNotEmpty
-                          ? NetworkImage(sanitizeMusicThumbnailUrl(
-                              v.channelAvatar,
-                              maxSize: 96))
-                          : null,
-                      child: v.channelAvatar.isEmpty
-                          ? Text(
-                              v.uploader.isNotEmpty
-                                  ? v.uploader[0].toUpperCase()
-                                  : 'Y',
-                              style: TextStyle(
-                                color: skin.fg,
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            )
-                          : null,
+                  if (!s.hideChannelAvatarsOnCards) ...[
+                    GestureDetector(
+                      onTap: () => _openChannel(
+                          v.channelId, v.uploader, v.channelAvatar),
+                      child: CircleAvatar(
+                        radius: compact ? 15 : 17,
+                        backgroundColor: v.channelAvatar.isEmpty
+                            ? _avatarFallbackColor(v.uploader)
+                            : bg2,
+                        backgroundImage: v.channelAvatar.isNotEmpty
+                            ? NetworkImage(sanitizeMusicThumbnailUrl(
+                                v.channelAvatar,
+                                maxSize: 96))
+                            : null,
+                        child: v.channelAvatar.isEmpty
+                            ? Text(
+                                v.uploader.isNotEmpty
+                                    ? v.uploader[0].toUpperCase()
+                                    : 'Y',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              )
+                            : null,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
+                    const SizedBox(width: 10),
+                  ],
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           v.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                          maxLines: s.maxTitleLines,
+                          overflow: s.maxTitleLines == null
+                              ? TextOverflow.visible
+                              : TextOverflow.ellipsis,
                           style: TextStyle(
                             color: skin.fg,
-                            fontSize: 14,
+                            fontSize: compact ? 13 : 14,
                             fontWeight: FontWeight.w600,
                             height: 1.25,
                           ),
@@ -1302,11 +1922,11 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                         if (metaParts.isNotEmpty)
                           Text(
                             metaParts.join(' · '),
-                            maxLines: 2,
+                            maxLines: compact ? 1 : 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: skin.textMuted,
-                              fontSize: 12,
+                              fontSize: compact ? 11.2 : 12,
                             ),
                           ),
                       ],
@@ -1336,7 +1956,10 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   }
 
   Widget _buildMiniPlayerBar(MinimizedYoutubeSession session, AppSkin skin) {
+    final s = YoutubeRevancedSettings.instance;
     final v = session.currentVideo;
+    final bg1 = _surfaceBg1(skin);
+    final barColor = s.seekbarColor(skin.red, skin.accent);
     return ValueListenableBuilder<YoutubePlaybackSnapshot>(
       valueListenable: session.adapter.state,
       builder: (context, snap, _) {
@@ -1346,7 +1969,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
             : 0.0;
 
         return Material(
-          color: skin.bg1,
+          color: bg1,
           elevation: 6,
           child: InkWell(
             key: const Key('yt_mini_player_bar'),
@@ -1358,7 +1981,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                   value: session.isLive ? null : ratio,
                   minHeight: 2.5,
                   backgroundColor: skin.fg.withValues(alpha: 0.12),
-                  valueColor: AlwaysStoppedAnimation<Color>(skin.red),
+                  valueColor: AlwaysStoppedAnimation<Color>(barColor),
                 ),
                 SizedBox(
                   height: 58,
@@ -1392,7 +2015,11 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                             ),
                             if (v.uploader.isNotEmpty)
                               Text(
-                                v.uploader,
+                                s.showCaptionsInMiniPlayer &&
+                                        snap.playing &&
+                                        session.activeQualityLabel.isNotEmpty
+                                    ? '${v.uploader} · ${session.activeQualityLabel}'
+                                    : v.uploader,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -1435,66 +2062,131 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   }
 
   Widget _buildBottomNavBar(AppSkin skin) {
-    final destinations = <({IconData icon, IconData activeIcon, String label})>[
-      (icon: Icons.home_outlined, activeIcon: Icons.home_rounded, label: 'Home'),
+    final s = YoutubeRevancedSettings.instance;
+    final bg1 = _surfaceBg1(skin);
+    final destinations = <({
+      int id,
+      IconData icon,
+      IconData activeIcon,
+      String label
+    })>[
       (
-        icon: Icons.subscriptions_outlined,
-        activeIcon: Icons.subscriptions_rounded,
-        label: 'Subscriptions'
+        id: 0,
+        icon: Icons.home_outlined,
+        activeIcon: Icons.home_rounded,
+        label: 'Home'
       ),
-      (
-        icon: Icons.video_library_outlined,
-        activeIcon: Icons.video_library_rounded,
-        label: 'You'
-      ),
+      if (!s.hideSubscriptionsNavTab)
+        (
+          id: 1,
+          icon: Icons.subscriptions_outlined,
+          activeIcon: Icons.subscriptions_rounded,
+          label: 'Subscriptions'
+        ),
+      if (s.showDownloadsShortcut)
+        (
+          id: 3,
+          icon: Icons.download_outlined,
+          activeIcon: Icons.download_done_rounded,
+          label: 'Downloads'
+        ),
+      if (!s.hideYouNavTab)
+        (
+          id: 2,
+          icon: Icons.video_library_outlined,
+          activeIcon: Icons.video_library_rounded,
+          label: 'You'
+        ),
     ];
 
-    return Container(
-      height: 54,
-      decoration: BoxDecoration(
-        color: skin.bg1,
-        border: Border(top: BorderSide(color: skin.fg.withValues(alpha: 0.08))),
-      ),
-      child: Row(
-        children: [
-          for (var i = 0; i < destinations.length; i++)
-            Expanded(
-              child: InkWell(
-                onTap: () {
-                  if (_searchMode) _exitSearch();
-                  if (_navIndex == i) {
-                    unawaited(_loadFeed(_currentFeedKey));
-                    return;
-                  }
-                  setState(() => _navIndex = i);
-                  unawaited(_loadFeed(_currentFeedKey));
-                },
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      _navIndex == i
-                          ? destinations[i].activeIcon
-                          : destinations[i].icon,
-                      color: _navIndex == i ? skin.accent : skin.textMuted,
-                      size: 22,
+    final effectiveSelectedId =
+        (_navIndex == 2 && _librarySubTab == 'downloads' && s.showDownloadsShortcut)
+            ? 3
+            : _navIndex;
+
+    return ColoredBox(
+      color: bg1,
+      child: SafeArea(
+        key: const Key('yt_bottom_nav_safe_area'),
+        top: false,
+        child: Container(
+          height: s.hideNavLabels ? 48 : 58,
+          decoration: BoxDecoration(
+            border:
+                Border(top: BorderSide(color: skin.fg.withValues(alpha: 0.08))),
+          ),
+          child: Row(
+            children: [
+              for (final dest in destinations)
+                Expanded(
+                  child: InkWell(
+                    onTap: () {
+                      if (_searchMode) _exitSearch();
+                      final targetNav = dest.id == 3 ? 2 : dest.id;
+                      final targetLib =
+                          dest.id == 3 ? 'downloads' : _librarySubTab;
+                      final isSame = dest.id == effectiveSelectedId;
+                      if (isSame) {
+                        if (!s.disableAutoFeedRefresh) {
+                          unawaited(_loadFeed(_currentFeedKey));
+                        }
+                        return;
+                      }
+                      setState(() {
+                        _navIndex = targetNav;
+                        if (dest.id == 3) {
+                          _librarySubTab = 'downloads';
+                        } else if (dest.id == 2 &&
+                            _librarySubTab == 'downloads') {
+                          _librarySubTab = 'history';
+                        }
+                      });
+                      if (s.rememberLastTab) {
+                        s.update(() => s.lastVisitedTabIndex = targetNav);
+                      }
+                      unawaited(_loadFeed(
+                        targetNav == 0
+                            ? 'home'
+                            : (targetNav == 1 ? 'subscriptions' : targetLib),
+                      ));
+                    },
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          effectiveSelectedId == dest.id
+                              ? dest.activeIcon
+                              : dest.icon,
+                          color: effectiveSelectedId == dest.id
+                              ? skin.accent
+                              : skin.textMuted,
+                          size: 22,
+                        ),
+                        if (!s.hideNavLabels) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            dest.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: effectiveSelectedId == dest.id
+                                  ? skin.accent
+                                  : skin.textMuted,
+                              fontSize: 10.5,
+                              fontWeight: effectiveSelectedId == dest.id
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      destinations[i].label,
-                      style: TextStyle(
-                        color: _navIndex == i ? skin.accent : skin.textMuted,
-                        fontSize: 10.5,
-                        fontWeight: _navIndex == i
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1504,7 +2196,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: skin.bg1,
+        color: _surfaceBg1(skin),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
       ),
@@ -1536,7 +2228,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
           constraints: const BoxConstraints(maxWidth: 380),
           padding: const EdgeInsets.all(LifeTokens.s20),
           decoration: BoxDecoration(
-            color: skin.bg1,
+            color: _surfaceBg1(skin),
             borderRadius: BorderRadius.circular(LifeTokens.r16),
             border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
           ),
@@ -1635,6 +2327,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
   }
 
   Widget _thumbnail(String url, String id, AppSkin skin) {
+    final bg2 = _surfaceBg2(skin);
     final effective = url.isNotEmpty
         ? sanitizeMusicThumbnailUrl(url, maxSize: 640)
         : (id.length == 11
@@ -1642,7 +2335,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
             : '');
     if (effective.isEmpty) {
       return Container(
-        color: skin.bg2,
+        color: bg2,
         alignment: Alignment.center,
         child: Icon(Icons.play_arrow_rounded, color: skin.red, size: 36),
       );
@@ -1654,7 +2347,7 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
       cacheWidth: 640,
       gaplessPlayback: false,
       errorBuilder: (_, __, ___) => Container(
-        color: skin.bg2,
+        color: bg2,
         alignment: Alignment.center,
         child: Icon(Icons.play_arrow_rounded, color: skin.red, size: 36),
       ),

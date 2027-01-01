@@ -3,8 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/repositories/models/youtube_models.dart';
-import '../../../../theme/app_skin_manager.dart';
-import '../../../../theme/life_tokens.dart';
+import 'revanced_settings_page.dart';
 
 enum SponsorBlockAction { autoSkip, manualSkip, off }
 
@@ -82,7 +81,8 @@ class SponsorBlockEngine {
       if (positionSec >= seg.start && positionSec < seg.end - 0.35) {
         final mode = actions[seg.category] ?? SponsorBlockAction.off;
         if (mode == SponsorBlockAction.off) continue;
-        if (mode == SponsorBlockAction.autoSkip && !skippedUuids.contains(seg.uuid)) {
+        if (mode == SponsorBlockAction.autoSkip &&
+            !skippedUuids.contains(seg.uuid)) {
           return SponsorBlockDecision(autoSkipSegment: seg);
         }
         if (mode == SponsorBlockAction.manualSkip) {
@@ -94,8 +94,9 @@ class SponsorBlockEngine {
   }
 }
 
-/// Persistent YouTube ReVanced preferences, local watch progress, search
-/// history, and local-first Watch Later / History caches.
+/// Complete persistent YouTube ReVanced / RVX settings store, local watch
+/// progress, search history, keyword/channel filters, SponsorBlock stats, and
+/// JSON backup/import/export.
 class YoutubeRevancedSettings extends ChangeNotifier {
   YoutubeRevancedSettings._();
 
@@ -170,29 +171,214 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     '360p',
   ];
 
-  static const List<int> seekStepChoices = [5, 10, 15, 30];
+  static const List<String> codecChoices = ['Auto', 'H.264', 'VP9'];
+  static const List<int> seekStepChoices = [5, 10, 15, 20, 30];
+  static const List<double> boostSpeedChoices = [1.5, 2.0, 2.5, 3.0];
+  static const List<double> defaultSpeedChoices = [
+    0.5,
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+    2.5,
+    3.0,
+  ];
+  static const List<int> autoHideChoices = [2, 3, 5, 8, 0]; // 0 = never
+  static const List<String> startPageChoices = [
+    'home',
+    'subscriptions',
+    'you',
+    'downloads',
+  ];
+  static const List<String> headerLogoChoices = [
+    'YouTube RV',
+    'YouTube',
+    'Minimal',
+    'Hidden',
+  ];
+  static const List<String> feedLayoutChoices = [
+    'Auto',
+    'List',
+    '2-col',
+    '3-col',
+    '4-col',
+  ];
+  static const List<String> titleLinesChoices = ['2 lines', 'Full', '1 line'];
+  static const List<String> shortsLayoutChoices = ['Shelf', 'Compact'];
+  static const List<String> captionLangChoices = ['auto', 'en', 'el', 'es', 'de', 'fr'];
+  static const List<String> seekbarColorKeys = [
+    'red',
+    'accent',
+    'cyan',
+    'emerald',
+    'gold',
+    'purple',
+    'pink',
+    'white',
+  ];
+  static const List<String> captionColorKeys = ['white', 'yellow', 'cyan'];
 
-  static const _prefsKey = 'lifeos_yt_revanced_settings_v1';
+  static const _prefsKey = 'lifeos_yt_revanced_settings_v2';
+  static const _legacyPrefsKey = 'lifeos_yt_revanced_settings_v1';
   static const _progressKey = 'lifeos_yt_watch_progress_v1';
   static const _searchHistoryKey = 'lifeos_yt_search_history_v1';
   static const _localHistoryKey = 'lifeos_yt_local_history_v1';
   static const _localWatchLaterKey = 'lifeos_yt_local_watch_later_v1';
 
   bool _loaded = false;
-  bool sponsorBlockEnabled = true;
-  bool rydEnabled = true;
-  bool hideShorts = false;
+
+  // ── 1. General ──
+  String startPage = 'home';
+  bool rememberLastTab = false;
+  int lastVisitedTabIndex = 0;
+  bool disableAutoFeedRefresh = false;
+  bool confirmExitPlayer = false;
+  bool openLinksExternal = true;
+  String defaultSearchFilter = 'all';
+  String feedTitleLines = '2 lines'; // '1 line' | '2 lines' | 'Full'
+  bool sanitizeShareLinks = true;
+  bool includeTimestampOnShare = true;
+  bool showCopyUrlButton = true;
+
+  // ── 2. Appearance & Theme ──
+  bool amoledBlack = false;
+  String headerLogoStyle = 'YouTube RV';
+  bool hideSessionTimerIcon = false;
+  String feedLayout = 'Auto'; // Auto | List | 2-col | 3-col | 4-col
+  bool roundedFeedThumbnails = false;
+  bool hideChannelAvatarsOnCards = false;
+  bool compactFeedCards = false;
+
+  // ── 3. Feed & Layout Filters ──
+  bool hideFilterBar = false;
+  bool hideSubsChannelStrip = false;
+  bool hideWatchedVideos = false;
+  bool hideLiveInFeed = false;
+  bool hideUpcomingInFeed = false;
+  bool hideMixPlaylists = false;
+  bool hideMembersOnly = false;
+  List<String> keywordFilters = [];
+  List<String> blockedChannels = [];
+
+  // ── 4. Shorts ──
+  bool hideShorts = false; // master + Home
+  bool hideShortsInSubs = false;
+  bool hideShortsInSearch = false;
+  bool hideShortsShelf = false;
+  String shortsLayout = 'Shelf'; // Shelf | Compact
+  bool hideShortsBadge = false;
+
+  // ── 5. Navigation & Toolbar ──
+  bool wideSearchBar = false;
+  bool hideSubscriptionsNavTab = false;
+  bool hideYouNavTab = false;
+  bool hideNavLabels = false;
+  bool showDownloadsShortcut = false;
+
+  // ── 6. Video & Quality ──
+  String defaultQuality = 'Auto';
+  String preferredCodec = 'Auto'; // Auto | H.264 | VP9
+  double defaultSpeed = 1.0;
+  bool customSpeedChips = true; // unlocks 1.1x, 1.2x, 2.5x, 3.0x in picker
+  bool rememberSpeedPerVideo = false;
+  bool autoRepeatDefault = false;
   bool autoplayNext = true;
   bool backgroundPlayback = true;
-  bool ambientMode = true;
-  bool rememberPosition = true;
-  String defaultQuality = 'Auto';
-  int seekStepSeconds = 10;
+  bool audioOnlyDefault = false;
+  final Map<String, double> perVideoSpeeds = {};
 
+  // ── 7. Player Controls & Overlay ──
+  bool hidePrevNextButtons = false;
+  bool hideAutoplayToggle = false;
+  bool hideCaptionsButton = false;
+  bool hideQualityButton = false;
+  bool hideLoopButton = false;
+  bool hideLockButton = false;
+  bool hideSettingsButton = false;
+  bool hideMinimizeButton = false;
+  bool showRemainingTimeDefault = false;
+  bool compactFullscreenControls = false;
+  double playerOverlayOpacity = 0.80; // 0.2 .. 0.95
+  bool hidePlayerButtonBg = false;
+  int autoHideSeconds = 3; // 0 = never
+  bool ambientMode = true;
+  bool bypassAmbientRestrictions = true;
+  bool hideEndScreenCards = false;
+  bool hidePlayerWatermark = true;
+  bool hideFullscreenPanelsButton = false;
+
+  // ── 8. Seekbar & Progress Bar ──
+  String seekbarColorKey = 'red';
+  bool showThumbnailProgress = true;
+  double thumbnailProgressHeight = 3.5; // 2.0 .. 5.0
+  bool hideBufferedBar = false;
+  bool showChapterMarkers = true;
+  bool showSponsorSegmentsOnSeekbar = true;
+  bool seekbarTapToSeek = true;
+  bool showCurrentChapterInBar = true;
+
+  // ── 9. Swipe & Gesture Controls ──
+  bool enableBrightnessSwipe = true;
+  bool enableVolumeSwipe = true;
+  bool enableHorizontalSeekSwipe = true;
+  double swipeSensitivity = 1.0; // 0.5 .. 2.0
+  bool enablePortraitSwipes = false;
+  bool ignoreSwipesWhenLocked = true;
+  bool enableDoubleTapSeek = true;
+  int seekStepSeconds = 10;
+  bool enableLongPressBoost = true;
+  double longPressBoostSpeed = 2.0;
+
+  // ── 10. Watch Page & Action Buttons ──
+  bool hideActionLike = false;
+  bool hideActionDislike = false;
+  bool hideActionShare = false;
+  bool hideActionDownload = false;
+  bool hideActionSave = false;
+  bool hideActionAudio = false;
+  bool hideActionQuality = false;
+  bool hideActionSponsorBlock = false;
+  bool hideActionExternal = false;
+  bool hideCommentsSection = false;
+  bool hideChaptersStrip = false;
+  bool hideSubscribeButton = false;
+  bool hideRelatedVideos = false;
+  bool autoExpandDescription = false;
+  bool showExactViewsInWatch = false;
+
+  // ── 11. SponsorBlock ──
+  bool sponsorBlockEnabled = true;
+  bool sbShowSkipToast = true;
+  int sbToastDurationSeconds = 5;
+  int sbSkippedCount = 0;
+  double sbSecondsSaved = 0.0;
   final Map<String, SponsorBlockAction> categoryActions = {
     for (final c in categories) c.key: c.defaultAction,
   };
 
+  // ── 12. Return YouTube Dislike ──
+  bool rydEnabled = true;
+  bool rydShowPercentage = false;
+  bool rydShowRatioBar = true;
+  bool rydCompactPill = false;
+
+  // ── 13. DeArrow & Alternative Thumbnails ──
+  bool deArrowEnabled = false;
+  bool deArrowReplaceTitle = true;
+  bool deArrowReplaceThumbnail = true;
+
+  // ── 14. Captions & Subtitles ──
+  bool autoEnableCaptions = false;
+  String preferredCaptionLang = 'auto';
+  double captionFontScale = 1.0; // 0.8 .. 1.6
+  double captionBgOpacity = 0.78; // 0.0 .. 0.95
+  String captionColorKey = 'white';
+  bool showCaptionsInMiniPlayer = false;
+
+  // ── 15. Local State ──
+  bool rememberPosition = true;
   List<String> searchHistory = [];
   List<YoutubeVideo> localHistory = [];
   List<YoutubeVideo> localWatchLater = [];
@@ -205,39 +391,585 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     return const Color(0xFF00D400);
   }
 
+  static Color resolveSeekbarColor(String key, Color defaultRed, Color accent) {
+    switch (key) {
+      case 'accent':
+        return accent;
+      case 'cyan':
+        return const Color(0xFF00E5FF);
+      case 'emerald':
+        return const Color(0xFF00E676);
+      case 'gold':
+        return const Color(0xFFFFD54F);
+      case 'purple':
+        return const Color(0xFFBB86FC);
+      case 'pink':
+        return const Color(0xFFFF4081);
+      case 'white':
+        return Colors.white;
+      case 'red':
+      default:
+        return defaultRed;
+    }
+  }
+
+  static Color resolveCaptionColor(String key) {
+    switch (key) {
+      case 'yellow':
+        return const Color(0xFFFFEA00);
+      case 'cyan':
+        return const Color(0xFF80D8FF);
+      case 'white':
+      default:
+        return Colors.white;
+    }
+  }
+
+  Color seekbarColor(Color defaultRed, Color accent) =>
+      resolveSeekbarColor(seekbarColorKey, defaultRed, accent);
+
+  Color get captionColor => resolveCaptionColor(captionColorKey);
+
+  List<double> get availableSpeedOptions => customSpeedChips
+      ? const [0.25, 0.5, 0.75, 1.0, 1.1, 1.2, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+      : const [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+  int? get maxTitleLines {
+    switch (feedTitleLines) {
+      case 'Full':
+        return null;
+      case '1 line':
+        return 1;
+      default:
+        return 2;
+    }
+  }
+
+  /// Formats a YouTube share URL obeying `sanitizeShareLinks` & timestamp settings.
+  String formatShareUrl(String videoId, {int seconds = 0}) {
+    final cleanId = Uri.encodeComponent(videoId.trim());
+    final includeTs = includeTimestampOnShare && seconds > 5;
+    if (sanitizeShareLinks) {
+      return includeTs
+          ? 'https://youtu.be/$cleanId?t=$seconds'
+          : 'https://youtu.be/$cleanId';
+    }
+    return includeTs
+        ? 'https://www.youtube.com/watch?v=$cleanId&t=${seconds}s'
+        : 'https://www.youtube.com/watch?v=$cleanId';
+  }
+
+  /// Returns true if a video should be hidden by ReVanced Feed/Keyword/Channel filters.
+  bool shouldHideVideo(
+    YoutubeVideo v, {
+    String context = 'home',
+  }) {
+    if (v.isShort) {
+      if (context == 'home' && (hideShorts || hideShortsShelf)) return true;
+      if (context == 'subscriptions' && hideShortsInSubs) return true;
+      if (context == 'search' && hideShortsInSearch) return true;
+    }
+    if (hideWatchedVideos && (v.isWatched || getProgressRatio(v.id) >= 0.94)) {
+      return true;
+    }
+    if (hideLiveInFeed && v.live) return true;
+    if (hideUpcomingInFeed && v.isUpcoming) return true;
+    if (hideMixPlaylists && v.isMix) return true;
+    if (hideMembersOnly && v.isMembersOnly) return true;
+
+    if (blockedChannels.isNotEmpty) {
+      final lowUp = v.uploader.toLowerCase();
+      final lowCid = v.channelId.toLowerCase();
+      for (final b in blockedChannels) {
+        final lb = b.trim().toLowerCase();
+        if (lb.isEmpty) continue;
+        if (lb == lowCid || (lowUp.isNotEmpty && lb == lowUp)) {
+          return true;
+        }
+      }
+    }
+
+    if (keywordFilters.isNotEmpty) {
+      final haystack = '${v.title} ${v.uploader}'.toLowerCase();
+      for (final kw in keywordFilters) {
+        final lkw = kw.trim().toLowerCase();
+        if (lkw.isNotEmpty && haystack.contains(lkw)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  Map<String, dynamic> toSettingsMap() => {
+        // General
+        'start_page': startPage,
+        'remember_last_tab': rememberLastTab,
+        'last_tab_idx': lastVisitedTabIndex,
+        'disable_auto_refresh': disableAutoFeedRefresh,
+        'confirm_exit_player': confirmExitPlayer,
+        'open_links_external': openLinksExternal,
+        'default_search_filter': defaultSearchFilter,
+        'feed_title_lines': feedTitleLines,
+        'sanitize_share_links': sanitizeShareLinks,
+        'include_ts_share': includeTimestampOnShare,
+        'show_copy_url_btn': showCopyUrlButton,
+        // Appearance
+        'amoled_black': amoledBlack,
+        'header_logo_style': headerLogoStyle,
+        'hide_session_timer': hideSessionTimerIcon,
+        'feed_layout': feedLayout,
+        'rounded_thumbs': roundedFeedThumbnails,
+        'hide_card_avatars': hideChannelAvatarsOnCards,
+        'compact_cards': compactFeedCards,
+        // Feed filters
+        'hide_filter_bar': hideFilterBar,
+        'hide_subs_strip': hideSubsChannelStrip,
+        'hide_watched': hideWatchedVideos,
+        'hide_live': hideLiveInFeed,
+        'hide_upcoming': hideUpcomingInFeed,
+        'hide_mix': hideMixPlaylists,
+        'hide_members': hideMembersOnly,
+        'keywords': keywordFilters,
+        'blocked_channels': blockedChannels,
+        // Shorts
+        'hide_shorts': hideShorts,
+        'hide_shorts_subs': hideShortsInSubs,
+        'hide_shorts_search': hideShortsInSearch,
+        'hide_shorts_shelf': hideShortsShelf,
+        'shorts_layout': shortsLayout,
+        'hide_shorts_badge': hideShortsBadge,
+        // Nav
+        'wide_search_bar': wideSearchBar,
+        'hide_subs_nav': hideSubscriptionsNavTab,
+        'hide_you_nav': hideYouNavTab,
+        'hide_nav_labels': hideNavLabels,
+        'show_downloads_shortcut': showDownloadsShortcut,
+        // Video & quality
+        'default_quality': defaultQuality,
+        'preferred_codec': preferredCodec,
+        'default_speed': defaultSpeed,
+        'custom_speed_chips': customSpeedChips,
+        'remember_speed_video': rememberSpeedPerVideo,
+        'auto_repeat': autoRepeatDefault,
+        'autoplay': autoplayNext,
+        'bg_play': backgroundPlayback,
+        'audio_only_default': audioOnlyDefault,
+        // Player controls
+        'hide_prev_next': hidePrevNextButtons,
+        'hide_autoplay_btn': hideAutoplayToggle,
+        'hide_cc_btn': hideCaptionsButton,
+        'hide_quality_btn': hideQualityButton,
+        'hide_loop_btn': hideLoopButton,
+        'hide_lock_btn': hideLockButton,
+        'hide_settings_btn': hideSettingsButton,
+        'hide_minimize_btn': hideMinimizeButton,
+        'show_remaining_default': showRemainingTimeDefault,
+        'compact_fs_controls': compactFullscreenControls,
+        'overlay_opacity': playerOverlayOpacity,
+        'hide_player_btn_bg': hidePlayerButtonBg,
+        'auto_hide_sec': autoHideSeconds,
+        'ambient': ambientMode,
+        'bypass_ambient': bypassAmbientRestrictions,
+        'hide_end_cards': hideEndScreenCards,
+        'hide_watermark': hidePlayerWatermark,
+        'hide_fs_panels_btn': hideFullscreenPanelsButton,
+        // Seekbar
+        'seekbar_color': seekbarColorKey,
+        'show_thumb_progress': showThumbnailProgress,
+        'thumb_progress_h': thumbnailProgressHeight,
+        'hide_buffered_bar': hideBufferedBar,
+        'show_chapter_markers': showChapterMarkers,
+        'show_sb_seekbar': showSponsorSegmentsOnSeekbar,
+        'seekbar_tap': seekbarTapToSeek,
+        'show_chapter_bar': showCurrentChapterInBar,
+        // Swipe & gestures
+        'swipe_brightness': enableBrightnessSwipe,
+        'swipe_volume': enableVolumeSwipe,
+        'swipe_seek': enableHorizontalSeekSwipe,
+        'swipe_sensitivity': swipeSensitivity,
+        'portrait_swipes': enablePortraitSwipes,
+        'ignore_swipes_locked': ignoreSwipesWhenLocked,
+        'double_tap_seek': enableDoubleTapSeek,
+        'seek_step': seekStepSeconds,
+        'long_press_boost': enableLongPressBoost,
+        'boost_speed': longPressBoostSpeed,
+        // Watch page
+        'hide_act_like': hideActionLike,
+        'hide_act_dislike': hideActionDislike,
+        'hide_act_share': hideActionShare,
+        'hide_act_download': hideActionDownload,
+        'hide_act_save': hideActionSave,
+        'hide_act_audio': hideActionAudio,
+        'hide_act_quality': hideActionQuality,
+        'hide_act_sb': hideActionSponsorBlock,
+        'hide_act_ext': hideActionExternal,
+        'hide_comments': hideCommentsSection,
+        'hide_chapters_strip': hideChaptersStrip,
+        'hide_subscribe_btn': hideSubscribeButton,
+        'hide_related': hideRelatedVideos,
+        'auto_expand_desc': autoExpandDescription,
+        'show_exact_views': showExactViewsInWatch,
+        // SponsorBlock
+        'sb': sponsorBlockEnabled,
+        'sb_toast': sbShowSkipToast,
+        'sb_toast_sec': sbToastDurationSeconds,
+        'sb_skipped_count': sbSkippedCount,
+        'sb_seconds_saved': sbSecondsSaved,
+        'categories': {
+          for (final e in categoryActions.entries) e.key: e.value.name,
+        },
+        // RYD
+        'ryd': rydEnabled,
+        'ryd_pct': rydShowPercentage,
+        'ryd_ratio_bar': rydShowRatioBar,
+        'ryd_compact': rydCompactPill,
+        // DeArrow
+        'dearrow': deArrowEnabled,
+        'dearrow_title': deArrowReplaceTitle,
+        'dearrow_thumb': deArrowReplaceThumbnail,
+        // Captions
+        'auto_captions': autoEnableCaptions,
+        'caption_lang': preferredCaptionLang,
+        'caption_scale': captionFontScale,
+        'caption_bg_opacity': captionBgOpacity,
+        'caption_color': captionColorKey,
+        'captions_miniplayer': showCaptionsInMiniPlayer,
+        // Misc
+        'remember_pos': rememberPosition,
+      };
+
+  void applySettingsMap(Map<dynamic, dynamic> map) {
+    bool b(String k, bool d) => map.containsKey(k) ? map[k] == true : d;
+    int i(String k, int d) => (map[k] as num?)?.toInt() ?? d;
+    double d(String k, double def) => (map[k] as num?)?.toDouble() ?? def;
+    String s(String k, String def) {
+      final val = map[k]?.toString() ?? '';
+      return val.isNotEmpty ? val : def;
+    }
+
+    startPage = startPageChoices.contains(s('start_page', startPage))
+        ? s('start_page', startPage)
+        : 'home';
+    rememberLastTab = b('remember_last_tab', rememberLastTab);
+    lastVisitedTabIndex = i('last_tab_idx', lastVisitedTabIndex).clamp(0, 2);
+    disableAutoFeedRefresh = b('disable_auto_refresh', disableAutoFeedRefresh);
+    confirmExitPlayer = b('confirm_exit_player', confirmExitPlayer);
+    openLinksExternal = b('open_links_external', openLinksExternal);
+    defaultSearchFilter = s('default_search_filter', defaultSearchFilter);
+    feedTitleLines = titleLinesChoices.contains(s('feed_title_lines', feedTitleLines))
+        ? s('feed_title_lines', feedTitleLines)
+        : '2 lines';
+    sanitizeShareLinks = b('sanitize_share_links', sanitizeShareLinks);
+    includeTimestampOnShare = b('include_ts_share', includeTimestampOnShare);
+    showCopyUrlButton = b('show_copy_url_btn', showCopyUrlButton);
+
+    amoledBlack = b('amoled_black', amoledBlack);
+    headerLogoStyle = headerLogoChoices.contains(s('header_logo_style', headerLogoStyle))
+        ? s('header_logo_style', headerLogoStyle)
+        : 'YouTube RV';
+    hideSessionTimerIcon = b('hide_session_timer', hideSessionTimerIcon);
+    feedLayout = feedLayoutChoices.contains(s('feed_layout', feedLayout))
+        ? s('feed_layout', feedLayout)
+        : 'Auto';
+    roundedFeedThumbnails = b('rounded_thumbs', roundedFeedThumbnails);
+    hideChannelAvatarsOnCards = b('hide_card_avatars', hideChannelAvatarsOnCards);
+    compactFeedCards = b('compact_cards', compactFeedCards);
+
+    hideFilterBar = b('hide_filter_bar', hideFilterBar);
+    hideSubsChannelStrip = b('hide_subs_strip', hideSubsChannelStrip);
+    hideWatchedVideos = b('hide_watched', hideWatchedVideos);
+    hideLiveInFeed = b('hide_live', hideLiveInFeed);
+    hideUpcomingInFeed = b('hide_upcoming', hideUpcomingInFeed);
+    hideMixPlaylists = b('hide_mix', hideMixPlaylists);
+    hideMembersOnly = b('hide_members', hideMembersOnly);
+    if (map['keywords'] is List) {
+      keywordFilters = (map['keywords'] as List)
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+    if (map['blocked_channels'] is List) {
+      blockedChannels = (map['blocked_channels'] as List)
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+
+    hideShorts = b('hide_shorts', hideShorts);
+    hideShortsInSubs = b('hide_shorts_subs', hideShortsInSubs);
+    hideShortsInSearch = b('hide_shorts_search', hideShortsInSearch);
+    hideShortsShelf = b('hide_shorts_shelf', hideShortsShelf);
+    shortsLayout = shortsLayoutChoices.contains(s('shorts_layout', shortsLayout))
+        ? s('shorts_layout', shortsLayout)
+        : 'Shelf';
+    hideShortsBadge = b('hide_shorts_badge', hideShortsBadge);
+
+    wideSearchBar = b('wide_search_bar', wideSearchBar);
+    hideSubscriptionsNavTab = b('hide_subs_nav', hideSubscriptionsNavTab);
+    hideYouNavTab = b('hide_you_nav', hideYouNavTab);
+    hideNavLabels = b('hide_nav_labels', hideNavLabels);
+    showDownloadsShortcut = b('show_downloads_shortcut', showDownloadsShortcut);
+
+    final dq = s('default_quality', defaultQuality);
+    if (qualityChoices.contains(dq)) defaultQuality = dq;
+    final pc = s('preferred_codec', preferredCodec);
+    if (codecChoices.contains(pc)) preferredCodec = pc;
+    defaultSpeed = d('default_speed', defaultSpeed).clamp(0.25, 3.0);
+    customSpeedChips = b('custom_speed_chips', customSpeedChips);
+    rememberSpeedPerVideo = b('remember_speed_video', rememberSpeedPerVideo);
+    autoRepeatDefault = b('auto_repeat', autoRepeatDefault);
+    autoplayNext = b('autoplay', autoplayNext);
+    backgroundPlayback = b('bg_play', backgroundPlayback);
+    audioOnlyDefault = b('audio_only_default', audioOnlyDefault);
+
+    hidePrevNextButtons = b('hide_prev_next', hidePrevNextButtons);
+    hideAutoplayToggle = b('hide_autoplay_btn', hideAutoplayToggle);
+    hideCaptionsButton = b('hide_cc_btn', hideCaptionsButton);
+    hideQualityButton = b('hide_quality_btn', hideQualityButton);
+    hideLoopButton = b('hide_loop_btn', hideLoopButton);
+    hideLockButton = b('hide_lock_btn', hideLockButton);
+    hideSettingsButton = b('hide_settings_btn', hideSettingsButton);
+    hideMinimizeButton = b('hide_minimize_btn', hideMinimizeButton);
+    showRemainingTimeDefault = b('show_remaining_default', showRemainingTimeDefault);
+    compactFullscreenControls = b('compact_fs_controls', compactFullscreenControls);
+    playerOverlayOpacity = d('overlay_opacity', playerOverlayOpacity).clamp(0.2, 0.95);
+    hidePlayerButtonBg = b('hide_player_btn_bg', hidePlayerButtonBg);
+    final ah = i('auto_hide_sec', autoHideSeconds);
+    if (autoHideChoices.contains(ah)) autoHideSeconds = ah;
+    ambientMode = b('ambient', ambientMode);
+    bypassAmbientRestrictions = b('bypass_ambient', bypassAmbientRestrictions);
+    hideEndScreenCards = b('hide_end_cards', hideEndScreenCards);
+    hidePlayerWatermark = b('hide_watermark', hidePlayerWatermark);
+    hideFullscreenPanelsButton = b('hide_fs_panels_btn', hideFullscreenPanelsButton);
+
+    final sbk = s('seekbar_color', seekbarColorKey);
+    if (seekbarColorKeys.contains(sbk)) seekbarColorKey = sbk;
+    showThumbnailProgress = b('show_thumb_progress', showThumbnailProgress);
+    thumbnailProgressHeight =
+        d('thumb_progress_h', thumbnailProgressHeight).clamp(2.0, 5.0);
+    hideBufferedBar = b('hide_buffered_bar', hideBufferedBar);
+    showChapterMarkers = b('show_chapter_markers', showChapterMarkers);
+    showSponsorSegmentsOnSeekbar =
+        b('show_sb_seekbar', showSponsorSegmentsOnSeekbar);
+    seekbarTapToSeek = b('seekbar_tap', seekbarTapToSeek);
+    showCurrentChapterInBar = b('show_chapter_bar', showCurrentChapterInBar);
+
+    enableBrightnessSwipe = b('swipe_brightness', enableBrightnessSwipe);
+    enableVolumeSwipe = b('swipe_volume', enableVolumeSwipe);
+    enableHorizontalSeekSwipe = b('swipe_seek', enableHorizontalSeekSwipe);
+    swipeSensitivity = d('swipe_sensitivity', swipeSensitivity).clamp(0.5, 2.0);
+    enablePortraitSwipes = b('portrait_swipes', enablePortraitSwipes);
+    ignoreSwipesWhenLocked = b('ignore_swipes_locked', ignoreSwipesWhenLocked);
+    enableDoubleTapSeek = b('double_tap_seek', enableDoubleTapSeek);
+    final step = i('seek_step', seekStepSeconds);
+    if (seekStepChoices.contains(step)) seekStepSeconds = step;
+    enableLongPressBoost = b('long_press_boost', enableLongPressBoost);
+    final bs = d('boost_speed', longPressBoostSpeed);
+    if (boostSpeedChoices.contains(bs)) longPressBoostSpeed = bs;
+
+    hideActionLike = b('hide_act_like', hideActionLike);
+    hideActionDislike = b('hide_act_dislike', hideActionDislike);
+    hideActionShare = b('hide_act_share', hideActionShare);
+    hideActionDownload = b('hide_act_download', hideActionDownload);
+    hideActionSave = b('hide_act_save', hideActionSave);
+    hideActionAudio = b('hide_act_audio', hideActionAudio);
+    hideActionQuality = b('hide_act_quality', hideActionQuality);
+    hideActionSponsorBlock = b('hide_act_sb', hideActionSponsorBlock);
+    hideActionExternal = b('hide_act_ext', hideActionExternal);
+    hideCommentsSection = b('hide_comments', hideCommentsSection);
+    hideChaptersStrip = b('hide_chapters_strip', hideChaptersStrip);
+    hideSubscribeButton = b('hide_subscribe_btn', hideSubscribeButton);
+    hideRelatedVideos = b('hide_related', hideRelatedVideos);
+    autoExpandDescription = b('auto_expand_desc', autoExpandDescription);
+    showExactViewsInWatch = b('show_exact_views', showExactViewsInWatch);
+
+    sponsorBlockEnabled = b('sb', sponsorBlockEnabled);
+    sbShowSkipToast = b('sb_toast', sbShowSkipToast);
+    sbToastDurationSeconds = i('sb_toast_sec', sbToastDurationSeconds).clamp(2, 10);
+    sbSkippedCount = i('sb_skipped_count', sbSkippedCount).clamp(0, 1000000);
+    sbSecondsSaved = d('sb_seconds_saved', sbSecondsSaved).clamp(0, 1e9);
+    final rawCats = map['categories'];
+    if (rawCats is Map) {
+      for (final entry in rawCats.entries) {
+        final k = entry.key.toString();
+        final v = entry.value.toString();
+        for (final a in SponsorBlockAction.values) {
+          if (a.name == v) {
+            categoryActions[k] = a;
+            break;
+          }
+        }
+      }
+    }
+
+    rydEnabled = b('ryd', rydEnabled);
+    rydShowPercentage = b('ryd_pct', rydShowPercentage);
+    rydShowRatioBar = b('ryd_ratio_bar', rydShowRatioBar);
+    rydCompactPill = b('ryd_compact', rydCompactPill);
+
+    deArrowEnabled = b('dearrow', deArrowEnabled);
+    deArrowReplaceTitle = b('dearrow_title', deArrowReplaceTitle);
+    deArrowReplaceThumbnail = b('dearrow_thumb', deArrowReplaceThumbnail);
+
+    autoEnableCaptions = b('auto_captions', autoEnableCaptions);
+    preferredCaptionLang = s('caption_lang', preferredCaptionLang);
+    captionFontScale = d('caption_scale', captionFontScale).clamp(0.8, 1.6);
+    captionBgOpacity = d('caption_bg_opacity', captionBgOpacity).clamp(0.0, 0.95);
+    final ck = s('caption_color', captionColorKey);
+    if (captionColorKeys.contains(ck)) captionColorKey = ck;
+    showCaptionsInMiniPlayer = b('captions_miniplayer', showCaptionsInMiniPlayer);
+
+    rememberPosition = b('remember_pos', rememberPosition);
+  }
+
+  String exportSettingsJson() =>
+      const JsonEncoder.withIndent('  ').convert(toSettingsMap());
+
+  bool importSettingsJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return false;
+      applySettingsMap(decoded);
+      unawaited(_saveSettings());
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> resetAllToDefaults() async {
+    startPage = 'home';
+    rememberLastTab = false;
+    lastVisitedTabIndex = 0;
+    disableAutoFeedRefresh = false;
+    confirmExitPlayer = false;
+    openLinksExternal = true;
+    defaultSearchFilter = 'all';
+    feedTitleLines = '2 lines';
+    sanitizeShareLinks = true;
+    includeTimestampOnShare = true;
+    showCopyUrlButton = true;
+    amoledBlack = false;
+    headerLogoStyle = 'YouTube RV';
+    hideSessionTimerIcon = false;
+    feedLayout = 'Auto';
+    roundedFeedThumbnails = false;
+    hideChannelAvatarsOnCards = false;
+    compactFeedCards = false;
+    hideFilterBar = false;
+    hideSubsChannelStrip = false;
+    hideWatchedVideos = false;
+    hideLiveInFeed = false;
+    hideUpcomingInFeed = false;
+    hideMixPlaylists = false;
+    hideMembersOnly = false;
+    keywordFilters = [];
+    blockedChannels = [];
+    hideShorts = false;
+    hideShortsInSubs = false;
+    hideShortsInSearch = false;
+    hideShortsShelf = false;
+    shortsLayout = 'Shelf';
+    hideShortsBadge = false;
+    wideSearchBar = false;
+    hideSubscriptionsNavTab = false;
+    hideYouNavTab = false;
+    hideNavLabels = false;
+    showDownloadsShortcut = false;
+    defaultQuality = 'Auto';
+    preferredCodec = 'Auto';
+    defaultSpeed = 1.0;
+    customSpeedChips = true;
+    rememberSpeedPerVideo = false;
+    autoRepeatDefault = false;
+    autoplayNext = true;
+    backgroundPlayback = true;
+    audioOnlyDefault = false;
+    hidePrevNextButtons = false;
+    hideAutoplayToggle = false;
+    hideCaptionsButton = false;
+    hideQualityButton = false;
+    hideLoopButton = false;
+    hideLockButton = false;
+    hideSettingsButton = false;
+    hideMinimizeButton = false;
+    showRemainingTimeDefault = false;
+    compactFullscreenControls = false;
+    playerOverlayOpacity = 0.80;
+    hidePlayerButtonBg = false;
+    autoHideSeconds = 3;
+    ambientMode = true;
+    bypassAmbientRestrictions = true;
+    hideEndScreenCards = false;
+    hidePlayerWatermark = true;
+    hideFullscreenPanelsButton = false;
+    seekbarColorKey = 'red';
+    showThumbnailProgress = true;
+    thumbnailProgressHeight = 3.5;
+    hideBufferedBar = false;
+    showChapterMarkers = true;
+    showSponsorSegmentsOnSeekbar = true;
+    seekbarTapToSeek = true;
+    showCurrentChapterInBar = true;
+    enableBrightnessSwipe = true;
+    enableVolumeSwipe = true;
+    enableHorizontalSeekSwipe = true;
+    swipeSensitivity = 1.0;
+    enablePortraitSwipes = false;
+    ignoreSwipesWhenLocked = true;
+    enableDoubleTapSeek = true;
+    seekStepSeconds = 10;
+    enableLongPressBoost = true;
+    longPressBoostSpeed = 2.0;
+    hideActionLike = false;
+    hideActionDislike = false;
+    hideActionShare = false;
+    hideActionDownload = false;
+    hideActionSave = false;
+    hideActionAudio = false;
+    hideActionQuality = false;
+    hideActionSponsorBlock = false;
+    hideActionExternal = false;
+    hideCommentsSection = false;
+    hideChaptersStrip = false;
+    hideSubscribeButton = false;
+    hideRelatedVideos = false;
+    autoExpandDescription = false;
+    showExactViewsInWatch = false;
+    sponsorBlockEnabled = true;
+    sbShowSkipToast = true;
+    sbToastDurationSeconds = 5;
+    for (final c in categories) {
+      categoryActions[c.key] = c.defaultAction;
+    }
+    rydEnabled = true;
+    rydShowPercentage = false;
+    rydShowRatioBar = true;
+    rydCompactPill = false;
+    deArrowEnabled = false;
+    deArrowReplaceTitle = true;
+    deArrowReplaceThumbnail = true;
+    autoEnableCaptions = false;
+    preferredCaptionLang = 'auto';
+    captionFontScale = 1.0;
+    captionBgOpacity = 0.78;
+    captionColorKey = 'white';
+    showCaptionsInMiniPlayer = false;
+    rememberPosition = true;
+    await _saveSettings();
+  }
+
   Future<void> ensureLoaded() async {
     if (_loaded) return;
     _loaded = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_prefsKey);
+      final raw = prefs.getString(_prefsKey) ?? prefs.getString(_legacyPrefsKey);
       if (raw != null && raw.isNotEmpty) {
         final map = jsonDecode(raw);
         if (map is Map) {
-          sponsorBlockEnabled = map['sb'] != false;
-          rydEnabled = map['ryd'] != false;
-          hideShorts = map['hide_shorts'] == true;
-          autoplayNext = map['autoplay'] != false;
-          backgroundPlayback = map['bg_play'] != false;
-          ambientMode = map['ambient'] != false;
-          rememberPosition = map['remember_pos'] != false;
-          final dq = map['default_quality']?.toString() ?? 'Auto';
-          if (qualityChoices.contains(dq)) defaultQuality = dq;
-          final step = (map['seek_step'] as num?)?.toInt() ?? 10;
-          if (seekStepChoices.contains(step)) seekStepSeconds = step;
-          final rawCats = map['categories'];
-          if (rawCats is Map) {
-            for (final entry in rawCats.entries) {
-              final k = entry.key.toString();
-              final v = entry.value.toString();
-              for (final a in SponsorBlockAction.values) {
-                if (a.name == v) {
-                  categoryActions[k] = a;
-                  break;
-                }
-              }
-            }
-          }
+          applySettingsMap(map);
         }
       }
 
@@ -255,7 +987,8 @@ class YoutubeRevancedSettings extends ChangeNotifier {
         }
       }
 
-      searchHistory = List<String>.from(prefs.getStringList(_searchHistoryKey) ?? const []);
+      searchHistory =
+          List<String>.from(prefs.getStringList(_searchHistoryKey) ?? const []);
 
       final rawHist = prefs.getString(_localHistoryKey);
       if (rawHist != null && rawHist.isNotEmpty) {
@@ -282,78 +1015,85 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void update(VoidCallback mutation) {
+    mutation();
+    unawaited(_saveSettings());
+  }
+
+  void recordSponsorSkip(double secondsSaved) {
+    if (secondsSaved <= 0) return;
+    sbSkippedCount++;
+    sbSecondsSaved += secondsSaved;
+    unawaited(_saveSettings());
+  }
+
+  void recordVideoSpeed(String videoId, double speed) {
+    if (!rememberSpeedPerVideo || videoId.isEmpty) return;
+    perVideoSpeeds[videoId] = speed;
+    if (perVideoSpeeds.length > 100) {
+      perVideoSpeeds.remove(perVideoSpeeds.keys.first);
+    }
+  }
+
+  double speedForVideo(String videoId) {
+    if (rememberSpeedPerVideo && perVideoSpeeds.containsKey(videoId)) {
+      return perVideoSpeeds[videoId]!;
+    }
+    return defaultSpeed;
+  }
+
+  void addKeywordFilter(String kw) {
+    final clean = kw.trim();
+    if (clean.isEmpty) return;
+    if (!keywordFilters.any((e) => e.toLowerCase() == clean.toLowerCase())) {
+      keywordFilters.add(clean);
+      unawaited(_saveSettings());
+    }
+  }
+
+  void removeKeywordFilter(String kw) {
+    keywordFilters.remove(kw);
+    unawaited(_saveSettings());
+  }
+
+  void blockChannel(String nameOrId) {
+    final clean = nameOrId.trim();
+    if (clean.isEmpty) return;
+    if (!blockedChannels.any((e) => e.toLowerCase() == clean.toLowerCase())) {
+      blockedChannels.add(clean);
+      unawaited(_saveSettings());
+    }
+  }
+
+  void unblockChannel(String nameOrId) {
+    blockedChannels.remove(nameOrId);
+    unawaited(_saveSettings());
+  }
+
+  Future<void> clearBlockedChannels() async {
+    blockedChannels = [];
+    await _saveSettings();
+  }
+
+  // Convenience setters preserved for backward compatibility
+  void setSponsorBlockEnabled(bool v) => update(() => sponsorBlockEnabled = v);
+  void setCategoryAction(String category, SponsorBlockAction action) =>
+      update(() => categoryActions[category] = action);
+  void setRydEnabled(bool v) => update(() => rydEnabled = v);
+  void setHideShorts(bool v) => update(() => hideShorts = v);
+  void setAutoplayNext(bool v) => update(() => autoplayNext = v);
+  void setBackgroundPlayback(bool v) => update(() => backgroundPlayback = v);
+  void setAmbientMode(bool v) => update(() => ambientMode = v);
+  void setRememberPosition(bool v) => update(() => rememberPosition = v);
+  void setDefaultQuality(String quality) => update(() => defaultQuality = quality);
+  void setSeekStepSeconds(int seconds) => update(() => seekStepSeconds = seconds);
+
   Future<void> _saveSettings() async {
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _prefsKey,
-        jsonEncode({
-          'sb': sponsorBlockEnabled,
-          'ryd': rydEnabled,
-          'hide_shorts': hideShorts,
-          'autoplay': autoplayNext,
-          'bg_play': backgroundPlayback,
-          'ambient': ambientMode,
-          'remember_pos': rememberPosition,
-          'default_quality': defaultQuality,
-          'seek_step': seekStepSeconds,
-          'categories': {
-            for (final e in categoryActions.entries) e.key: e.value.name,
-          },
-        }),
-      );
+      await prefs.setString(_prefsKey, jsonEncode(toSettingsMap()));
     } catch (_) {}
-  }
-
-  void setSponsorBlockEnabled(bool v) {
-    sponsorBlockEnabled = v;
-    unawaited(_saveSettings());
-  }
-
-  void setCategoryAction(String category, SponsorBlockAction action) {
-    categoryActions[category] = action;
-    unawaited(_saveSettings());
-  }
-
-  void setRydEnabled(bool v) {
-    rydEnabled = v;
-    unawaited(_saveSettings());
-  }
-
-  void setHideShorts(bool v) {
-    hideShorts = v;
-    unawaited(_saveSettings());
-  }
-
-  void setAutoplayNext(bool v) {
-    autoplayNext = v;
-    unawaited(_saveSettings());
-  }
-
-  void setBackgroundPlayback(bool v) {
-    backgroundPlayback = v;
-    unawaited(_saveSettings());
-  }
-
-  void setAmbientMode(bool v) {
-    ambientMode = v;
-    unawaited(_saveSettings());
-  }
-
-  void setRememberPosition(bool v) {
-    rememberPosition = v;
-    unawaited(_saveSettings());
-  }
-
-  void setDefaultQuality(String quality) {
-    defaultQuality = quality;
-    unawaited(_saveSettings());
-  }
-
-  void setSeekStepSeconds(int seconds) {
-    seekStepSeconds = seconds;
-    unawaited(_saveSettings());
   }
 
   void recordSearchQuery(String query) {
@@ -361,8 +1101,8 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     if (clean.isEmpty) return;
     searchHistory.removeWhere((q) => q.toLowerCase() == clean.toLowerCase());
     searchHistory.insert(0, clean);
-    if (searchHistory.length > 20) {
-      searchHistory = searchHistory.sublist(0, 20);
+    if (searchHistory.length > 25) {
+      searchHistory = searchHistory.sublist(0, 25);
     }
     notifyListeners();
     unawaited(_persistSearchHistory());
@@ -434,7 +1174,6 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     if (!rememberPosition || videoId.isEmpty || duration.inSeconds < 15) return;
     final posSec = position.inSeconds;
     final durSec = duration.inSeconds;
-    // Clear resume point if completed (>95%) or barely started (<5s)
     if (posSec >= (durSec * 0.95).round()) {
       watchProgress[videoId] = WatchProgressEntry(
         positionSec: durSec,
@@ -491,417 +1230,11 @@ class YoutubeRevancedSettings extends ChangeNotifier {
   }
 }
 
-/// ReVanced Preferences bottom sheet themed with the active LifeOS [AppSkin].
-class RevancedSettingsSheet extends StatelessWidget {
-  const RevancedSettingsSheet({super.key});
-
+/// Opens the full searchable YouTube ReVanced Settings screen.
+class RevancedSettingsSheet {
   static Future<void> show(BuildContext context) {
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => const RevancedSettingsSheet(),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final skin = context.skin;
-    final settings = YoutubeRevancedSettings.instance;
-
-    return DraggableScrollableSheet(
-      initialChildSize: 0.82,
-      minChildSize: 0.5,
-      maxChildSize: 0.95,
-      expand: false,
-      builder: (context, scrollCtrl) {
-        return Container(
-          decoration: BoxDecoration(
-            color: skin.bg1,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
-          ),
-          child: ListenableBuilder(
-            listenable: settings,
-            builder: (context, _) {
-              return ListView(
-                controller: scrollCtrl,
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 28),
-                children: [
-                  Center(
-                    child: Container(
-                      width: 38,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: skin.fg.withValues(alpha: 0.25),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: skin.red.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(Icons.shield_rounded, color: skin.red, size: 20),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'ReVanced Settings',
-                              style: TextStyle(
-                                color: skin.fg,
-                                fontSize: 16.5,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                            Text(
-                              'SponsorBlock · Return Dislike · Playback · Layout',
-                              style: TextStyle(color: skin.textMuted, fontSize: 11.5),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        icon: Icon(Icons.close_rounded, color: skin.textMuted),
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  _sectionHeader('SPONSORBLOCK', skin),
-                  _toggleTile(
-                    skin: skin,
-                    icon: Icons.fast_forward_rounded,
-                    iconColor: const Color(0xFF00D400),
-                    title: 'Enable SponsorBlock',
-                    subtitle: 'Auto-skip or show skip buttons for community-marked segments',
-                    value: settings.sponsorBlockEnabled,
-                    onChanged: settings.setSponsorBlockEnabled,
-                  ),
-                  if (settings.sponsorBlockEnabled)
-                    Container(
-                      margin: const EdgeInsets.only(top: 6, bottom: 12),
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      decoration: BoxDecoration(
-                        color: skin.bg0,
-                        borderRadius: BorderRadius.circular(LifeTokens.r12),
-                        border: Border.all(color: skin.fg.withValues(alpha: 0.06)),
-                      ),
-                      child: Column(
-                        children: [
-                          for (final cat in YoutubeRevancedSettings.categories)
-                            _categoryRow(cat, settings, skin),
-                        ],
-                      ),
-                    ),
-
-                  const SizedBox(height: 8),
-                  _sectionHeader('COMMUNITY & INTERFACE', skin),
-                  _toggleTile(
-                    skin: skin,
-                    icon: Icons.thumb_down_alt_rounded,
-                    iconColor: skin.orange,
-                    title: 'Return YouTube Dislike',
-                    subtitle: 'Show community-restored dislike counts on watch pages',
-                    value: settings.rydEnabled,
-                    onChanged: settings.setRydEnabled,
-                  ),
-                  _toggleTile(
-                    skin: skin,
-                    icon: Icons.hide_source_rounded,
-                    iconColor: skin.red,
-                    title: 'Hide Shorts',
-                    subtitle: 'Filter Shorts out of Home, Subscriptions, and Search feeds',
-                    value: settings.hideShorts,
-                    onChanged: settings.setHideShorts,
-                  ),
-                  _toggleTile(
-                    skin: skin,
-                    icon: Icons.blur_on_rounded,
-                    iconColor: skin.purple,
-                    title: 'Ambient Mode',
-                    subtitle: 'Subtle cinematic glow behind the docked video player',
-                    value: settings.ambientMode,
-                    onChanged: settings.setAmbientMode,
-                  ),
-
-                  const SizedBox(height: 12),
-                  _sectionHeader('PLAYBACK', skin),
-                  _toggleTile(
-                    skin: skin,
-                    icon: Icons.headphones_rounded,
-                    iconColor: skin.aqua,
-                    title: 'Background & Minimized Playback',
-                    subtitle: 'Keep playing when minimizing to mini-player or locking screen',
-                    value: settings.backgroundPlayback,
-                    onChanged: settings.setBackgroundPlayback,
-                  ),
-                  _toggleTile(
-                    skin: skin,
-                    icon: Icons.playlist_play_rounded,
-                    iconColor: skin.green,
-                    title: 'Autoplay Next Video',
-                    subtitle: 'Automatically play Up Next / Related when a video ends',
-                    value: settings.autoplayNext,
-                    onChanged: settings.setAutoplayNext,
-                  ),
-                  _toggleTile(
-                    skin: skin,
-                    icon: Icons.restore_rounded,
-                    iconColor: skin.blue,
-                    title: 'Remember Watch Position',
-                    subtitle: 'Resume unfinished videos and display progress bars on cards',
-                    value: settings.rememberPosition,
-                    onChanged: settings.setRememberPosition,
-                  ),
-                  const SizedBox(height: 8),
-                  _choiceRow(
-                    skin: skin,
-                    label: 'Preferred Video Quality',
-                    options: YoutubeRevancedSettings.qualityChoices,
-                    selected: settings.defaultQuality,
-                    onSelected: settings.setDefaultQuality,
-                  ),
-                  const SizedBox(height: 10),
-                  _choiceRow(
-                    skin: skin,
-                    label: 'Double-Tap Seek Step',
-                    options: YoutubeRevancedSettings.seekStepChoices
-                        .map((s) => '${s}s')
-                        .toList(),
-                    selected: '${settings.seekStepSeconds}s',
-                    onSelected: (v) {
-                      final parsed = int.tryParse(v.replaceAll('s', '')) ?? 10;
-                      settings.setSeekStepSeconds(parsed);
-                    },
-                  ),
-
-                  const SizedBox(height: 16),
-                  _sectionHeader('LOCAL DATA', skin),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: skin.fg,
-                            side: BorderSide(color: skin.fg.withValues(alpha: 0.16)),
-                          ),
-                          onPressed: () {
-                            settings.clearSearchHistory();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Search history cleared')),
-                            );
-                          },
-                          icon: const Icon(Icons.history_toggle_off_rounded, size: 17),
-                          label: const Text('Clear Searches'),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: skin.red,
-                            side: BorderSide(color: skin.red.withValues(alpha: 0.35)),
-                          ),
-                          onPressed: () {
-                            settings.clearWatchHistory();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Local watch history cleared')),
-                            );
-                          },
-                          icon: const Icon(Icons.delete_outline_rounded, size: 17),
-                          label: const Text('Clear Watch Data'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              );
-            },
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _sectionHeader(String title, AppSkin skin) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6, left: 2),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: skin.textMuted,
-          fontSize: 11,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0.8,
-        ),
-      ),
-    );
-  }
-
-  Widget _toggleTile({
-    required AppSkin skin,
-    required IconData icon,
-    required Color iconColor,
-    required String title,
-    required String subtitle,
-    required bool value,
-    required ValueChanged<bool> onChanged,
-  }) {
-    return SwitchListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-      secondary: Icon(icon, color: iconColor, size: 21),
-      title: Text(
-        title,
-        style: TextStyle(color: skin.fg, fontSize: 13.5, fontWeight: FontWeight.w600),
-      ),
-      subtitle: Text(
-        subtitle,
-        style: TextStyle(color: skin.textMuted, fontSize: 11.5),
-      ),
-      activeThumbColor: skin.accent,
-      value: value,
-      onChanged: onChanged,
-    );
-  }
-
-  Widget _categoryRow(
-    SponsorBlockCategoryMeta cat,
-    YoutubeRevancedSettings settings,
-    AppSkin skin,
-  ) {
-    final current = settings.categoryActions[cat.key] ?? cat.defaultAction;
-    String labelFor(SponsorBlockAction a) {
-      switch (a) {
-        case SponsorBlockAction.autoSkip:
-          return 'Auto';
-        case SponsorBlockAction.manualSkip:
-          return 'Button';
-        case SponsorBlockAction.off:
-          return 'Off';
-      }
-    }
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        children: [
-          Container(
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(color: cat.color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  cat.label,
-                  style: TextStyle(
-                    color: skin.fg,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  cat.description,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: skin.textMuted, fontSize: 10.5),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            decoration: BoxDecoration(
-              color: skin.bg1,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final a in SponsorBlockAction.values)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(7),
-                    onTap: () => settings.setCategoryAction(cat.key, a),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: current == a ? skin.accent : Colors.transparent,
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: Text(
-                        labelFor(a),
-                        style: TextStyle(
-                          color: current == a
-                              ? LifeTokens.contrastOn(skin.accent)
-                              : skin.textMuted,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _choiceRow({
-    required AppSkin skin,
-    required String label,
-    required List<String> options,
-    required String selected,
-    required ValueChanged<String> onSelected,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: TextStyle(color: skin.fg, fontSize: 12.5, fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final opt in options)
-              ChoiceChip(
-                label: Text(
-                  opt,
-                  style: TextStyle(
-                    color: selected == opt
-                        ? LifeTokens.contrastOn(skin.accent)
-                        : skin.fg,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                selected: selected == opt,
-                selectedColor: skin.accent,
-                backgroundColor: skin.bg0,
-                side: BorderSide(color: skin.fg.withValues(alpha: 0.1)),
-                onSelected: (_) => onSelected(opt),
-              ),
-          ],
-        ),
-      ],
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const RevancedSettingsPage()),
     );
   }
 }

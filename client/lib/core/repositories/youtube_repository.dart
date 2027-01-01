@@ -54,6 +54,13 @@ class YoutubeRepository extends DaemonRepository {
                 .map((m) => YoutubeVideo.fromJson(Map<String, dynamic>.from(m)))
                 .toList()
             : const <YoutubeVideo>[];
+        final rawShorts = res['shorts'];
+        final shorts = rawShorts is List
+            ? rawShorts
+                .whereType<Map>()
+                .map((m) => YoutubeVideo.fromJson(Map<String, dynamic>.from(m)))
+                .toList()
+            : const <YoutubeVideo>[];
         final rawChips = res['chips'];
         final chips = rawChips is List
             ? rawChips
@@ -64,8 +71,10 @@ class YoutubeRepository extends DaemonRepository {
             : const <YoutubeFeedChip>[];
         return YoutubeFeedResult(
           items: items,
+          shorts: shorts,
           authenticated: res['authenticated'] == true,
           authRequired: res['auth_required'] == true,
+          fallback: res['fallback'] == true,
           error: res['error']?.toString(),
           continuation: res['continuation']?.toString() ?? '',
           chips: chips,
@@ -219,6 +228,22 @@ class YoutubeRepository extends DaemonRepository {
       if (res is Map) {
         final data = ReturnYouTubeDislikeData.fromJson(Map<String, dynamic>.from(res));
         if (!data.unavailable) return data;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// DeArrow crowd-sourced clean title/thumbnail for a video.
+  Future<DeArrowData?> fetchDeArrow(String videoId) async {
+    try {
+      final res = await ApiClient.instance
+          .getDaemon('/api/v1/youtube/dearrow?id=${Uri.encodeComponent(videoId)}');
+      if (res is Map) {
+        final data = DeArrowData.fromJson(Map<String, dynamic>.from(res));
+        if (!data.unavailable &&
+            (data.title.isNotEmpty || data.thumbnail.isNotEmpty)) {
+          return data;
+        }
       }
     } catch (_) {}
     return null;

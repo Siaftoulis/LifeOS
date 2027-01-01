@@ -44,6 +44,9 @@ var (
 	suggestCacheMu sync.RWMutex
 	suggestCache   = make(map[string]cachedSuggestEntry)
 
+	deArrowCacheMu sync.RWMutex
+	deArrowCache   = make(map[string]cachedDeArrowEntry)
+
 	channelIDRe = regexp.MustCompile(`^UC[A-Za-z0-9_-]{10,40}$`)
 	tsLineRe    = regexp.MustCompile(`(?m)^(?:\s*[-•*]\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s+[-–—:|]?\s*(.{2,100})$`)
 )
@@ -1244,3 +1247,112 @@ func handleAction(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "synced": true})
 }
+
+type deArrowResponse struct {
+	ID          string `json:"id"`
+	Title       string `json:"title,omitempty"`
+	Thumbnail   string `json:"thumbnail,omitempty"`
+	Unavailable bool   `json:"unavailable,omitempty"`
+}
+
+type cachedDeArrowEntry struct {
+	data      deArrowResponse
+	expiresAt time.Time
+}
+
+// handleDeArrow serves GET /api/v1/youtube/dearrow?id=<videoId> using the
+// crowd-sourced DeArrow branding API on sponsor.ajay.app (graceful empty miss).
+func handleDeArrow(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if !isValidYouTubeID(id) {
+		writeJSONError(w, http.StatusBadRequest, "Invalid video id")
+		return
+	}
+
+	deArrowCacheMu.RLock()
+	cached, ok := deArrowCache[id]
+	deArrowCacheMu.RUnlock()
+	if ok && time.Now().Before(cached.expiresAt) {
+		_ = json.NewEncoder(w).Encode(cached.data)
+		return
+	}
+
+	out := deArrowResponse{ID: id, Unavailable: true}
+	reqURL := fmt.Sprintf("%s/api/branding?videoID=%s",
+		strings.TrimRight(sponsorBlockBaseURL, "/"),
+		url.QueryEscape(id),
+	)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err == nil {
+		req.Header.Set("User-Agent", "LifeOS-YouTube-ReVanced/2.3.1")
+		resp, doErr := revancedHTTPClient.Do(req)
+		if doErr == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var raw struct {
+					Titles []struct {
+						Title    string  `json:"title"`
+						Original bool    `json:"original"`
+						Votes    int     `json:"votes"`
+						Locked   bool    `json:"locked"`
+						UUID     string  `json:"UUID"`
+					} `json:"titles"`
+					Thumbnails []struct {
+						Timestamp float64 `json:"timestamp"`
+						Original  bool    `json:"original"`
+						Votes     int     `json:"votes"`
+						Locked    bool    `json:"locked"`
+					} `json:"thumbnails"`
+				}
+				if err := json.NewDecoder(io.LimitReader(resp.Body, 128*1024)).Decode(&raw); err == nil {
+					var bestTitle string
+					for _, t := range raw.Titles {
+						if !t.Original && strings.TrimSpace(t.Title) != "" && (t.Locked || t.Votes >= 0) {
+							bestTitle = strings.ReplaceAll(strings.TrimSpace(t.Title), ">", "")
+							break
+						}
+					}
+					var thumbURL string
+					for _, th := range raw.Thumbnails {
+						if !th.Original && (th.Locked || th.Votes >= 0) {
+							// Official DeArrow clean thumbnail frame endpoint (no clickbait overlays)
+							thumbURL = fmt.Sprintf("https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=%s&time=%.2f",
+								url.QueryEscape(id), th.Timestamp)
+							break
+						}
+					}
+					if bestTitle != "" || thumbURL != "" {
+						out = deArrowResponse{
+							ID:        id,
+							Title:     bestTitle,
+							Thumbnail: thumbURL,
+						}
+					}
+					cacheDeArrow(id, out, 30*time.Minute)
+				}
+			} else if resp.StatusCode == http.StatusNotFound {
+				cacheDeArrow(id, out, 15*time.Minute)
+			}
+		}
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func cacheDeArrow(id string, data deArrowResponse, ttl time.Duration) {
+	deArrowCacheMu.Lock()
+	defer deArrowCacheMu.Unlock()
+	if len(deArrowCache) > 500 {
+		now := time.Now()
+		for k, v := range deArrowCache {
+			if now.After(v.expiresAt) {
+				delete(deArrowCache, k)
+			}
+		}
+	}
+	deArrowCache[id] = cachedDeArrowEntry{data: data, expiresAt: time.Now().Add(ttl)}
+}
+
