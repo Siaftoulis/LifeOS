@@ -27,6 +27,7 @@ type cachedStreamEntry struct {
 }
 
 var (
+	bridgeBaseURL  = bridgeBase
 	bridgeMu       sync.Mutex
 	bridgeCmd      *exec.Cmd
 	bridgeFailedAt time.Time
@@ -45,33 +46,59 @@ var (
 	}
 
 	// Injectable hooks for deterministic unit tests.
-	bridgeStreamsFn    = bridgeStreams
-	innerTubeVideoFn   = resolveViaInnerTubeVideo
-	ytDlpVodStreamFn   = ytDlpResolveStream
-	liveHlsFallbackFn  = liveHlsFallback
+	bridgeStreamsFn   = bridgeStreams
+	innerTubeVideoFn  = resolveViaInnerTubeVideo
+	ytDlpVodStreamFn  = ytDlpResolveStream
+	liveHlsFallbackFn = liveHlsFallback
 )
 
 const ytStreamCacheTTL = 20 * time.Minute
 
 type searchResult struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Uploader  string `json:"uploader"`
-	Duration  int64  `json:"duration"`
-	Thumbnail string `json:"thumbnail"`
-	Live      bool   `json:"live"`
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Uploader      string `json:"uploader"`
+	ChannelID     string `json:"channel_id,omitempty"`
+	ChannelAvatar string `json:"channel_avatar,omitempty"`
+	Duration      int64  `json:"duration"`
+	Thumbnail     string `json:"thumbnail"`
+	Views         string `json:"views,omitempty"`
+	Published     string `json:"published,omitempty"`
+	Live          bool   `json:"live"`
+	IsShort       bool   `json:"is_short,omitempty"`
+}
+
+type streamQuality struct {
+	Label     string `json:"label"`
+	Height    int    `json:"height"`
+	Itag      int    `json:"itag,omitempty"`
+	MimeType  string `json:"mime_type,omitempty"`
+	URL       string `json:"url"`
+	StreamURL string `json:"stream_url,omitempty"`
+	IsHls     bool   `json:"is_hls,omitempty"`
+	AudioOnly bool   `json:"audio_only,omitempty"`
+}
+
+type captionTrack struct {
+	LangCode string `json:"lang_code"`
+	Name     string `json:"name"`
+	BaseURL  string `json:"base_url"`
+	Auto     bool   `json:"auto,omitempty"`
 }
 
 type streamMeta struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Uploader  string `json:"uploader"`
-	Thumbnail string `json:"thumbnail"`
-	Duration  int64  `json:"duration"`
-	Live      bool   `json:"live"`
-	Hls       string `json:"hls"`
-	Mp4       string `json:"mp4"`
-	StreamURL string `json:"stream_url,omitempty"`
+	ID        string          `json:"id"`
+	Title     string          `json:"title"`
+	Uploader  string          `json:"uploader"`
+	Thumbnail string          `json:"thumbnail"`
+	Duration  int64           `json:"duration"`
+	Live      bool            `json:"live"`
+	Hls       string          `json:"hls"`
+	Mp4       string          `json:"mp4"`
+	StreamURL string          `json:"stream_url,omitempty"`
+	AudioURL  string          `json:"audio_url,omitempty"`
+	Qualities []streamQuality `json:"qualities,omitempty"`
+	Captions  []captionTrack  `json:"captions,omitempty"`
 }
 
 // ensureBridge starts the JVM bridge if it isn't answering /health yet.
@@ -117,12 +144,12 @@ func ensureBridge() error {
 
 func bridgeHealthy() bool {
 	c := &http.Client{Timeout: 800 * time.Millisecond}
-	res, err := c.Get(bridgeBase + "/health")
+	res, err := c.Get(bridgeBaseURL + "/health")
 	if err != nil {
 		return false
 	}
 	defer res.Body.Close()
-	io.Copy(io.Discard, res.Body)
+	_, _ = io.Copy(io.Discard, res.Body)
 	return res.StatusCode == http.StatusOK
 }
 
@@ -152,14 +179,21 @@ func bridgeCall(method, path string, body *bytes.Buffer, out any) error {
 	if err := ensureBridge(); err != nil {
 		return err
 	}
-	req, err := http.NewRequest(method, bridgeBase+path, body)
+	// CRITICAL: never pass a typed (*bytes.Buffer)(nil) into http.NewRequest,
+	// because Go wraps it as a non-nil io.Reader and net/http panics calling
+	// v.Len() on the nil *bytes.Buffer!
+	var reqBody io.Reader
+	if body != nil {
+		reqBody = body
+	}
+	req, err := http.NewRequest(method, bridgeBaseURL+path, reqBody)
 	if err != nil {
 		return err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	c := &http.Client{Timeout: 15 * time.Second}
+	c := &http.Client{Timeout: 8 * time.Second}
 	res, err := c.Do(req)
 	if err != nil {
 		return fmt.Errorf("bridge %s: %v", path, err)

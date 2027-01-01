@@ -1,19 +1,23 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../../core/repositories/models/youtube_models.dart';
 import '../../../../theme/app_skin_manager.dart';
 import '../../../../theme/life_tokens.dart';
 import 'youtube_player_controller_adapter.dart';
+import 'youtube_revanced_settings.dart';
 
-/// ReVanced-style interactive overlay for [YoutubePlayerScreen].
+/// Full YouTube ReVanced-style interactive video overlay for [YoutubePlayerScreen].
 ///
 /// Features:
-/// - Double-tap left/right to seek -10s / +10s (accumulates rapid taps)
+/// - Double-tap left/right to seek (configurable step, accumulates rapid taps)
 /// - Long-press hold anywhere for temporary 2x playback speed
-/// - Vertical drag on left side adjusts software brightness scrim (0.15..1.0)
-/// - Vertical drag on right side adjusts player volume (0..100%)
-/// - Horizontal drag scrubs video position with floating delta chip
-/// - Screen lock mode, speed selector, loop toggle, Fit/Fill toggle,
-///   remaining-time toggle, buffered seekbar, fullscreen & external open
+/// - Vertical drag on left/right adjusts brightness scrim & volume (fullscreen)
+/// - Horizontal drag scrubs video position with floating chapter & delta chip
+/// - SponsorBlock colored segment overlay on seekbar + manual Skip pill + Auto-Skip Undo toast
+/// - Chapter markers on seekbar + live current chapter indicator
+/// - Live subtitle/caption rendering + CC toggle
+/// - Autoplay toggle switch, Quality chip, Settings gear, Screen lock,
+///   Speed picker (0.25x–3x), Loop toggle, Fit/Fill toggle, Fullscreen & Minimize
 class RevancedVideoControls extends StatefulWidget {
   const RevancedVideoControls({
     super.key,
@@ -40,6 +44,26 @@ class RevancedVideoControls extends StatefulWidget {
     this.onPrevious,
     this.onNext,
     this.controlsVisibleNotifier,
+    this.showTitleInTopBar = true,
+    this.embedded = false,
+    this.onMinimize,
+    this.sponsorSegments = const [],
+    this.activeManualSkipSegment,
+    this.onManualSkipSegment,
+    this.skippedToastLabel,
+    this.onUndoSponsorSkip,
+    this.chapters = const [],
+    this.onOpenChapters,
+    this.activeSubtitleText,
+    this.captionsEnabled = false,
+    this.hasCaptions = false,
+    this.onToggleCaptions,
+    this.autoplayEnabled = true,
+    this.onToggleAutoplay,
+    this.qualityLabel = '',
+    this.onOpenQualityPicker,
+    this.onOpenSettings,
+    this.seekStepSeconds = 10,
   });
 
   final YoutubePlaybackSnapshot snapshot;
@@ -65,6 +89,26 @@ class RevancedVideoControls extends StatefulWidget {
   final VoidCallback? onPrevious;
   final VoidCallback? onNext;
   final ValueNotifier<bool>? controlsVisibleNotifier;
+  final bool showTitleInTopBar;
+  final bool embedded;
+  final VoidCallback? onMinimize;
+  final List<SponsorBlockSegment> sponsorSegments;
+  final SponsorBlockSegment? activeManualSkipSegment;
+  final VoidCallback? onManualSkipSegment;
+  final String? skippedToastLabel;
+  final VoidCallback? onUndoSponsorSkip;
+  final List<YoutubeChapter> chapters;
+  final VoidCallback? onOpenChapters;
+  final String? activeSubtitleText;
+  final bool captionsEnabled;
+  final bool hasCaptions;
+  final VoidCallback? onToggleCaptions;
+  final bool autoplayEnabled;
+  final ValueChanged<bool>? onToggleAutoplay;
+  final String qualityLabel;
+  final VoidCallback? onOpenQualityPicker;
+  final VoidCallback? onOpenSettings;
+  final int seekStepSeconds;
 
   static const List<double> speedOptions = [
     0.25,
@@ -75,6 +119,8 @@ class RevancedVideoControls extends StatefulWidget {
     1.5,
     1.75,
     2.0,
+    2.5,
+    3.0,
   ];
 
   @override
@@ -204,14 +250,15 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
   }
 
   void _triggerDoubleTapSeek(int side) {
-    final step = side < 0 ? -10 : 10;
+    final stepAbs = widget.seekStepSeconds.clamp(5, 60);
+    final step = side < 0 ? -stepAbs : stepAbs;
     widget.onSeekBy(Duration(seconds: step));
     setState(() {
       if (_seekRippleSide == side) {
-        _seekRippleSeconds += step.abs();
+        _seekRippleSeconds += stepAbs;
       } else {
         _seekRippleSide = side;
-        _seekRippleSeconds = step.abs();
+        _seekRippleSeconds = stepAbs;
       }
     });
     _seekRippleTimer?.cancel();
@@ -293,10 +340,10 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
     if (!_horizontalDragging || width <= 0) return;
     _horizontalAccumDx += details.primaryDelta ?? 0.0;
     final totalMs = widget.snapshot.duration.inMilliseconds;
-    // Scale sensitivity: full width swipe maps to ~min(180s, 60% of duration).
     final spanMs = (totalMs * 0.6).clamp(15000.0, 180000.0);
     final deltaMs = (_horizontalAccumDx / width) * spanMs;
-    final nextMs = (_scrubStartPos.inMilliseconds + deltaMs).clamp(0.0, totalMs.toDouble());
+    final nextMs =
+        (_scrubStartPos.inMilliseconds + deltaMs).clamp(0.0, totalMs.toDouble());
     setState(() {
       _scrubTargetPos = Duration(milliseconds: nextMs.round());
     });
@@ -403,6 +450,20 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
     ).whenComplete(_scheduleHideControls);
   }
 
+  YoutubeChapter? _currentChapterFor(Duration pos) {
+    if (widget.chapters.isEmpty) return null;
+    final sec = pos.inSeconds;
+    YoutubeChapter? active;
+    for (final ch in widget.chapters) {
+      if (ch.startSec <= sec) {
+        active = ch;
+      } else {
+        break;
+      }
+    }
+    return active;
+  }
+
   String _fmtSpeed(double s) {
     if (s == s.roundToDouble()) return s.toInt().toString();
     return s.toString();
@@ -428,20 +489,24 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
       builder: (context, constraints) {
         final w = constraints.maxWidth;
         final h = constraints.maxHeight;
-        final compact = w < 520;
+        final compact = w < 520 || h < 260;
         final dimAlpha = (1.0 - _brightness).clamp(0.0, 0.85);
         final displayPos = _isScrubbing ? _scrubTargetPos : snap.position;
-        final maxMs = snap.duration.inMilliseconds > 0 ? snap.duration.inMilliseconds : 1;
+        final maxMs =
+            snap.duration.inMilliseconds > 0 ? snap.duration.inMilliseconds : 1;
         final clampedPosMs = displayPos.inMilliseconds.clamp(0, maxMs);
-        final bufferedRatio = (snap.buffered.inMilliseconds / maxMs).clamp(0.0, 1.0);
+        final bufferedRatio =
+            (snap.buffered.inMilliseconds / maxMs).clamp(0.0, 1.0);
         final remaining = snap.duration > displayPos
             ? snap.duration - displayPos
             : Duration.zero;
+        final activeChapter = _currentChapterFor(displayPos);
+        final subtitleText = widget.activeSubtitleText?.trim() ?? '';
 
         return Stack(
           fit: StackFit.expand,
           children: [
-            // Software brightness scrim (cross-platform, zero native plugins).
+            // Software brightness scrim (cross-platform).
             if (dimAlpha > 0.005)
               IgnorePointer(
                 child: ColoredBox(
@@ -458,22 +523,64 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
               onLongPressStart: _handleLongPressStart,
               onLongPressEnd: (_) => _handleLongPressEnd(),
               onLongPressCancel: _handleLongPressEnd,
-              onVerticalDragStart: (d) => _handleVerticalDragStart(d, w),
-              onVerticalDragUpdate: (d) => _handleVerticalDragUpdate(d, h),
-              onVerticalDragEnd: (_) => _handleVerticalDragEnd(),
-              onVerticalDragCancel: _handleVerticalDragEnd,
+              onVerticalDragStart: widget.isFullscreen
+                  ? (d) => _handleVerticalDragStart(d, w)
+                  : null,
+              onVerticalDragUpdate: widget.isFullscreen
+                  ? (d) => _handleVerticalDragUpdate(d, h)
+                  : null,
+              onVerticalDragEnd:
+                  widget.isFullscreen ? (_) => _handleVerticalDragEnd() : null,
+              onVerticalDragCancel:
+                  widget.isFullscreen ? _handleVerticalDragEnd : null,
               onHorizontalDragStart: _handleHorizontalDragStart,
               onHorizontalDragUpdate: (d) => _handleHorizontalDragUpdate(d, w),
               onHorizontalDragEnd: (_) => _handleHorizontalDragEnd(commit: true),
-              onHorizontalDragCancel: () => _handleHorizontalDragEnd(commit: false),
+              onHorizontalDragCancel: () =>
+                  _handleHorizontalDragEnd(commit: false),
               child: const SizedBox.expand(),
             ),
 
-            // Double-tap ripple seek badge (-10s / +10s)
+            // Live Captions / Subtitles overlay
+            if (widget.captionsEnabled && subtitleText.isNotEmpty)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: (_showControls && !_locked)
+                    ? (compact ? 64 : 78)
+                    : (compact ? 14 : 24),
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.78),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        subtitleText,
+                        textAlign: TextAlign.center,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: compact ? 12.5 : 15,
+                          fontWeight: FontWeight.w500,
+                          height: 1.25,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            // Double-tap ripple seek badge
             if (_seekRippleSide != 0)
               Align(
-                alignment:
-                    _seekRippleSide < 0 ? Alignment.centerLeft : Alignment.centerRight,
+                alignment: _seekRippleSide < 0
+                    ? Alignment.centerLeft
+                    : Alignment.centerRight,
                 child: IgnorePointer(
                   child: Container(
                     width: (w * 0.42).clamp(110.0, 280.0),
@@ -481,8 +588,10 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                     decoration: BoxDecoration(
                       color: Colors.white.withValues(alpha: 0.14),
                       borderRadius: _seekRippleSide < 0
-                          ? const BorderRadius.horizontal(right: Radius.circular(180))
-                          : const BorderRadius.horizontal(left: Radius.circular(180)),
+                          ? const BorderRadius.horizontal(
+                              right: Radius.circular(180))
+                          : const BorderRadius.horizontal(
+                              left: Radius.circular(180)),
                     ),
                     alignment: Alignment.center,
                     child: Column(
@@ -493,7 +602,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                               ? Icons.fast_rewind_rounded
                               : Icons.fast_forward_rounded,
                           color: Colors.white,
-                          size: 34,
+                          size: compact ? 28 : 34,
                         ),
                         const SizedBox(height: 4),
                         Text(
@@ -513,13 +622,14 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
             // Top floating 2x speed pill during long-press hold
             if (_boostActive)
               Positioned(
-                top: 18,
+                top: 14,
                 left: 0,
                 right: 0,
                 child: IgnorePointer(
                   child: Center(
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 6),
                       decoration: BoxDecoration(
                         color: Colors.black.withValues(alpha: 0.78),
                         borderRadius: BorderRadius.circular(20),
@@ -537,7 +647,8 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                             ),
                           ),
                           SizedBox(width: 4),
-                          Icon(Icons.fast_forward_rounded, color: Colors.white, size: 17),
+                          Icon(Icons.fast_forward_rounded,
+                              color: Colors.white, size: 17),
                         ],
                       ),
                     ),
@@ -562,25 +673,143 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                 ),
               ),
 
-            // Horizontal swipe-to-seek preview chip
+            // Horizontal swipe-to-seek preview chip (with chapter title if present)
             if (_horizontalDragging)
               IgnorePointer(
                 child: Center(
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.8),
+                      color: Colors.black.withValues(alpha: 0.82),
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: Colors.white24),
                     ),
-                    child: Text(
-                      _formatSwipeSeekLabel(_scrubTargetPos, _scrubStartPos),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _formatSwipeSeekLabel(_scrubTargetPos, _scrubStartPos),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (activeChapter != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            activeChapter.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+            // SponsorBlock Manual Skip floating pill
+            if (widget.activeManualSkipSegment != null &&
+                widget.onManualSkipSegment != null &&
+                !_locked)
+              Positioned(
+                right: 12,
+                bottom: _showControls ? (compact ? 62 : 76) : 14,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    key: const Key('revanced_sb_skip_button'),
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: widget.onManualSkipSegment,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.84),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: YoutubeRevancedSettings.colorForCategory(
+                            widget.activeManualSkipSegment!.category,
+                          ),
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.skip_next_rounded,
+                            color: YoutubeRevancedSettings.colorForCategory(
+                              widget.activeManualSkipSegment!.category,
+                            ),
+                            size: 18,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Skip ${widget.activeManualSkipSegment!.displayName}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                  ),
+                ),
+              ),
+
+            // SponsorBlock Auto-Skipped Toast with Undo
+            if (widget.skippedToastLabel != null &&
+                widget.skippedToastLabel!.isNotEmpty &&
+                !_locked)
+              Positioned(
+                left: 12,
+                bottom: _showControls ? (compact ? 62 : 76) : 14,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.84),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0xFF00D400)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.shield_rounded,
+                          color: Color(0xFF00D400), size: 15),
+                      const SizedBox(width: 6),
+                      Text(
+                        widget.skippedToastLabel!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (widget.onUndoSponsorSkip != null) ...[
+                        const SizedBox(width: 8),
+                        GestureDetector(
+                          onTap: widget.onUndoSponsorSkip,
+                          child: Text(
+                            'UNDO',
+                            style: TextStyle(
+                              color: skin.accent,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
@@ -590,8 +819,8 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
               const IgnorePointer(
                 child: Center(
                   child: SizedBox(
-                    width: 42,
-                    height: 42,
+                    width: 40,
+                    height: 40,
                     child: CircularProgressIndicator(
                       strokeWidth: 3,
                       color: Colors.white,
@@ -603,7 +832,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
             // Lock pill when controls are locked
             if (_locked && _showUnlockPill)
               Positioned(
-                bottom: 26,
+                bottom: 20,
                 left: 0,
                 right: 0,
                 child: Center(
@@ -634,82 +863,214 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        Colors.black.withValues(alpha: 0.82),
+                        Colors.black.withValues(alpha: 0.80),
                         Colors.black.withValues(alpha: 0.0),
                       ],
                     ),
                   ),
                   child: SafeArea(
+                    top: !widget.embedded,
                     bottom: false,
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 4, 6, 14),
+                      padding: EdgeInsets.fromLTRB(
+                          4, widget.embedded ? 2 : 4, 6, compact ? 8 : 14),
                       child: Row(
                         children: [
-                          IconButton(
-                            tooltip: 'Back',
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-                            onPressed: widget.onBack,
-                          ),
+                          if (widget.onMinimize != null && !widget.isFullscreen)
+                            IconButton(
+                              key: const Key('revanced_minimize_button'),
+                              tooltip: 'Minimize to mini-player',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                color: Colors.white,
+                                size: 26,
+                              ),
+                              onPressed: widget.onMinimize,
+                            )
+                          else
+                            IconButton(
+                              tooltip: 'Back',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.arrow_back_rounded,
+                                  color: Colors.white),
+                              onPressed: widget.onBack,
+                            ),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  widget.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                            child: widget.showTitleInTopBar
+                                ? Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        widget.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      Row(
+                                        children: [
+                                          if (widget.isLive) ...[
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 5,
+                                                      vertical: 1),
+                                              decoration: BoxDecoration(
+                                                color: skin.red,
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                'LIVE',
+                                                style: TextStyle(
+                                                  color: LifeTokens.contrastOn(
+                                                      skin.red),
+                                                  fontSize: 9,
+                                                  fontWeight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                          ],
+                                          if (widget.uploader.isNotEmpty)
+                                            Expanded(
+                                              child: Text(
+                                                widget.uploader,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 11.5,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                          // Autoplay mini pill (authentic YouTube switch!)
+                          if (widget.onToggleAutoplay != null && !widget.isLive)
+                            Tooltip(
+                              message: widget.autoplayEnabled
+                                  ? 'Autoplay is on'
+                                  : 'Autoplay is off',
+                              child: GestureDetector(
+                                onTap: () {
+                                  widget.onToggleAutoplay!(
+                                      !widget.autoplayEnabled);
+                                  _scheduleHideControls();
+                                },
+                                child: Container(
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 4),
+                                  width: 34,
+                                  height: 18,
+                                  padding: const EdgeInsets.all(2),
+                                  decoration: BoxDecoration(
+                                    color: widget.autoplayEnabled
+                                        ? Colors.white.withValues(alpha: 0.35)
+                                        : Colors.white.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: AnimatedAlign(
+                                    duration: const Duration(milliseconds: 160),
+                                    alignment: widget.autoplayEnabled
+                                        ? Alignment.centerRight
+                                        : Alignment.centerLeft,
+                                    child: Container(
+                                      width: 14,
+                                      height: 14,
+                                      decoration: const BoxDecoration(
+                                        color: Colors.white,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Icon(
+                                        widget.autoplayEnabled
+                                            ? Icons.play_arrow_rounded
+                                            : Icons.pause_rounded,
+                                        size: 11,
+                                        color: Colors.black,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          // Captions CC toggle
+                          if (widget.hasCaptions &&
+                              widget.onToggleCaptions != null)
+                            IconButton(
+                              key: const Key('revanced_captions_button'),
+                              tooltip: widget.captionsEnabled
+                                  ? 'Captions on'
+                                  : 'Captions off',
+                              visualDensity: VisualDensity.compact,
+                              icon: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    widget.captionsEnabled
+                                        ? Icons.closed_caption_rounded
+                                        : Icons.closed_caption_off_rounded,
+                                    color: Colors.white,
+                                    size: 20,
+                                  ),
+                                  if (widget.captionsEnabled)
+                                    Container(
+                                      width: 14,
+                                      height: 2,
+                                      color: skin.red,
+                                    ),
+                                ],
+                              ),
+                              onPressed: () {
+                                widget.onToggleCaptions!();
+                                _scheduleHideControls();
+                              },
+                            ),
+                          // Quality pill
+                          if (widget.qualityLabel.isNotEmpty &&
+                              widget.onOpenQualityPicker != null &&
+                              !compact)
+                            InkWell(
+                              key: const Key('revanced_quality_button'),
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () {
+                                _hideTimer?.cancel();
+                                widget.onOpenQualityPicker!();
+                              },
+                              child: Container(
+                                margin: const EdgeInsets.only(right: 4),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 7, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  widget.qualityLabel,
                                   style: const TextStyle(
                                     color: Colors.white,
-                                    fontSize: 14.5,
+                                    fontSize: 11,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
-                                Row(
-                                  children: [
-                                    if (widget.isLive) ...[
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 5, vertical: 1),
-                                        decoration: BoxDecoration(
-                                          color: skin.red,
-                                          borderRadius: BorderRadius.circular(4),
-                                        ),
-                                        child: Text(
-                                          'LIVE',
-                                          style: TextStyle(
-                                            color: LifeTokens.contrastOn(skin.red),
-                                            fontSize: 9,
-                                            fontWeight: FontWeight.w800,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                    ],
-                                    if (widget.uploader.isNotEmpty)
-                                      Expanded(
-                                        child: Text(
-                                          widget.uploader,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.white70,
-                                            fontSize: 11.5,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ],
+                              ),
                             ),
-                          ),
                           IconButton(
                             key: const Key('revanced_lock_button'),
                             tooltip: 'Lock screen',
                             visualDensity: VisualDensity.compact,
                             icon: const Icon(Icons.lock_open_rounded,
-                                color: Colors.white, size: 20),
+                                color: Colors.white, size: 19),
                             onPressed: _toggleLock,
                           ),
                           if (!widget.isLive)
@@ -734,22 +1095,37 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                 ),
                               ),
                             ),
-                          IconButton(
-                            tooltip: widget.isLooping ? 'Loop on' : 'Loop off',
-                            visualDensity: VisualDensity.compact,
-                            icon: Icon(
-                              widget.isLooping
-                                  ? Icons.repeat_one_rounded
-                                  : Icons.repeat_rounded,
-                              color: widget.isLooping ? skin.red : Colors.white,
-                              size: 20,
+                          if (!compact)
+                            IconButton(
+                              tooltip:
+                                  widget.isLooping ? 'Loop on' : 'Loop off',
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(
+                                widget.isLooping
+                                    ? Icons.repeat_one_rounded
+                                    : Icons.repeat_rounded,
+                                color:
+                                    widget.isLooping ? skin.red : Colors.white,
+                                size: 20,
+                              ),
+                              onPressed: () {
+                                widget.onToggleLoop();
+                                _scheduleHideControls();
+                              },
                             ),
-                            onPressed: () {
-                              widget.onToggleLoop();
-                              _scheduleHideControls();
-                            },
-                          ),
-                          if (!compact) ...[
+                          if (widget.onOpenSettings != null)
+                            IconButton(
+                              key: const Key('revanced_settings_button'),
+                              tooltip: 'Player settings',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.settings_rounded,
+                                  color: Colors.white, size: 20),
+                              onPressed: () {
+                                _hideTimer?.cancel();
+                                widget.onOpenSettings!();
+                              },
+                            )
+                          else if (!compact) ...[
                             IconButton(
                               tooltip: 'Download',
                               visualDensity: VisualDensity.compact,
@@ -764,28 +1140,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                   color: Colors.white, size: 19),
                               onPressed: widget.onOpenExternal,
                             ),
-                          ] else
-                            PopupMenuButton<String>(
-                              icon: const Icon(Icons.more_vert_rounded,
-                                  color: Colors.white, size: 20),
-                              color: skin.bg2,
-                              onSelected: (value) {
-                                if (value == 'download') widget.onDownload();
-                                if (value == 'external') widget.onOpenExternal();
-                              },
-                              itemBuilder: (_) => [
-                                PopupMenuItem(
-                                  value: 'download',
-                                  child: Text('Download',
-                                      style: TextStyle(color: skin.fg)),
-                                ),
-                                PopupMenuItem(
-                                  value: 'external',
-                                  child: Text('Open on YouTube',
-                                      style: TextStyle(color: skin.fg)),
-                                ),
-                              ],
-                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -802,8 +1157,8 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                       _CircleControlButton(
                         tooltip: 'Previous video',
                         icon: Icons.skip_previous_rounded,
-                        size: compact ? 38 : 44,
-                        iconSize: compact ? 22 : 26,
+                        size: compact ? 36 : 44,
+                        iconSize: compact ? 20 : 26,
                         onPressed: widget.onPrevious!,
                       ),
                       SizedBox(width: compact ? 10 : 18),
@@ -812,18 +1167,19 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                       _CircleControlButton(
                         tooltip: 'Rewind 10s',
                         icon: Icons.replay_10_rounded,
-                        size: compact ? 42 : 48,
-                        iconSize: compact ? 24 : 28,
+                        size: compact ? 40 : 48,
+                        iconSize: compact ? 22 : 28,
                         onPressed: () {
-                          widget.onSeekBy(const Duration(seconds: -10));
+                          widget.onSeekBy(
+                              Duration(seconds: -widget.seekStepSeconds));
                           _scheduleHideControls();
                         },
                       ),
                       SizedBox(width: compact ? 12 : 22),
                     ],
                     Container(
-                      width: compact ? 58 : 68,
-                      height: compact ? 58 : 68,
+                      width: compact ? 52 : 66,
+                      height: compact ? 52 : 66,
                       decoration: BoxDecoration(
                         color: Colors.black.withValues(alpha: 0.56),
                         shape: BoxShape.circle,
@@ -831,7 +1187,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                       ),
                       child: snap.buffering
                           ? const Padding(
-                              padding: EdgeInsets.all(16),
+                              padding: EdgeInsets.all(14),
                               child: CircularProgressIndicator(
                                 strokeWidth: 3,
                                 color: Colors.white,
@@ -841,7 +1197,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                               key: const Key('revanced_play_pause_button'),
                               tooltip: snap.playing ? 'Pause' : 'Play',
                               color: Colors.white,
-                              iconSize: compact ? 36 : 42,
+                              iconSize: compact ? 32 : 40,
                               onPressed: () {
                                 widget.onTogglePlay();
                                 _scheduleHideControls();
@@ -858,10 +1214,11 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                       _CircleControlButton(
                         tooltip: 'Forward 10s',
                         icon: Icons.forward_10_rounded,
-                        size: compact ? 42 : 48,
-                        iconSize: compact ? 24 : 28,
+                        size: compact ? 40 : 48,
+                        iconSize: compact ? 22 : 28,
                         onPressed: () {
-                          widget.onSeekBy(const Duration(seconds: 10));
+                          widget.onSeekBy(
+                              Duration(seconds: widget.seekStepSeconds));
                           _scheduleHideControls();
                         },
                       ),
@@ -871,8 +1228,8 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                       _CircleControlButton(
                         tooltip: 'Next video',
                         icon: Icons.skip_next_rounded,
-                        size: compact ? 38 : 44,
-                        iconSize: compact ? 22 : 26,
+                        size: compact ? 36 : 44,
+                        iconSize: compact ? 20 : 26,
                         onPressed: widget.onNext!,
                       ),
                     ],
@@ -880,7 +1237,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                 ),
               ),
 
-              // Bottom seekbar + controls row with dark gradient scrim
+              // Bottom seekbar + SponsorBlock colored spans + Chapters + controls row
               Positioned(
                 bottom: 0,
                 left: 0,
@@ -898,71 +1255,83 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                   ),
                   child: SafeArea(
                     top: false,
+                    bottom: !widget.embedded,
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 16, 10, 6),
+                      padding: EdgeInsets.fromLTRB(
+                          10, compact ? 8 : 14, 8, compact ? 2 : 6),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (!widget.isLive)
-                            Stack(
-                              alignment: Alignment.center,
-                              children: [
-                                // Buffered track overlay
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(2),
-                                    child: LinearProgressIndicator(
-                                      value: bufferedRatio,
-                                      minHeight: 3,
-                                      backgroundColor: Colors.white24,
-                                      valueColor: const AlwaysStoppedAnimation<Color>(
-                                        Colors.white54,
+                            SizedBox(
+                              height: 24,
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  // Buffered track + SponsorBlock segment markers + chapter ticks
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10),
+                                    child: SizedBox(
+                                      height: 4,
+                                      width: double.infinity,
+                                      child: CustomPaint(
+                                        painter: _SeekbarDecorationsPainter(
+                                          bufferedRatio: bufferedRatio,
+                                          durationSec:
+                                              snap.duration.inMilliseconds /
+                                                  1000.0,
+                                          sponsorSegments:
+                                              widget.sponsorSegments,
+                                          chapters: widget.chapters,
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                                SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    activeTrackColor: skin.red,
-                                    inactiveTrackColor: Colors.transparent,
-                                    thumbColor: skin.red,
-                                    overlayColor: skin.red.withValues(alpha: 0.2),
-                                    trackHeight: 3,
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 6,
+                                  SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      activeTrackColor: skin.red,
+                                      inactiveTrackColor: Colors.transparent,
+                                      thumbColor: skin.red,
+                                      overlayColor:
+                                          skin.red.withValues(alpha: 0.2),
+                                      trackHeight: 3,
+                                      thumbShape: const RoundSliderThumbShape(
+                                        enabledThumbRadius: 6,
+                                      ),
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
+                                        overlayRadius: 11,
+                                      ),
                                     ),
-                                    overlayShape: const RoundSliderOverlayShape(
-                                      overlayRadius: 12,
+                                    child: Slider(
+                                      value: clampedPosMs.toDouble(),
+                                      max: maxMs.toDouble(),
+                                      onChangeStart: (v) {
+                                        _hideTimer?.cancel();
+                                        setState(() {
+                                          _isScrubbing = true;
+                                          _scrubTargetPos =
+                                              Duration(milliseconds: v.round());
+                                        });
+                                      },
+                                      onChanged: (v) {
+                                        setState(() {
+                                          _scrubTargetPos =
+                                              Duration(milliseconds: v.round());
+                                        });
+                                      },
+                                      onChangeEnd: (v) {
+                                        final target =
+                                            Duration(milliseconds: v.round());
+                                        setState(() => _isScrubbing = false);
+                                        widget.onSeekTo(target);
+                                        _scheduleHideControls();
+                                      },
                                     ),
                                   ),
-                                  child: Slider(
-                                    value: clampedPosMs.toDouble(),
-                                    max: maxMs.toDouble(),
-                                    onChangeStart: (v) {
-                                      _hideTimer?.cancel();
-                                      setState(() {
-                                        _isScrubbing = true;
-                                        _scrubTargetPos =
-                                            Duration(milliseconds: v.round());
-                                      });
-                                    },
-                                    onChanged: (v) {
-                                      setState(() {
-                                        _scrubTargetPos =
-                                            Duration(milliseconds: v.round());
-                                      });
-                                    },
-                                    onChangeEnd: (v) {
-                                      final target =
-                                          Duration(milliseconds: v.round());
-                                      setState(() => _isScrubbing = false);
-                                      widget.onSeekTo(target);
-                                      _scheduleHideControls();
-                                    },
-                                  ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           Row(
                             children: [
@@ -977,7 +1346,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                 ),
                                 const SizedBox(width: 6),
                                 const Text(
-                                  'LIVE STREAM',
+                                  'LIVE',
                                   style: TextStyle(
                                     color: Colors.white,
                                     fontSize: 12,
@@ -998,7 +1367,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                           : '${_fmtDuration(displayPos)} / ${_fmtDuration(snap.duration)}',
                                       style: const TextStyle(
                                         color: Colors.white,
-                                        fontSize: 12,
+                                        fontSize: 11.5,
                                         fontWeight: FontWeight.w600,
                                         fontFeatures: [
                                           FontFeature.tabularFigures(),
@@ -1007,7 +1376,47 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                     ),
                                   ),
                                 ),
-                              const Spacer(),
+                              // Current chapter chip
+                              if (activeChapter != null && !widget.isLive) ...[
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(6),
+                                    onTap: widget.onOpenChapters,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 4, vertical: 2),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Text('· ',
+                                              style: TextStyle(
+                                                  color: Colors.white54,
+                                                  fontSize: 11.5)),
+                                          Flexible(
+                                            child: Text(
+                                              activeChapter.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                          const Icon(
+                                            Icons.chevron_right_rounded,
+                                            color: Colors.white70,
+                                            size: 15,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ] else
+                                const Spacer(),
                               IconButton(
                                 tooltip: snap.volume <= 0.01 ? 'Unmute' : 'Mute',
                                 visualDensity: VisualDensity.compact,
@@ -1018,13 +1427,13 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                           ? Icons.volume_down_rounded
                                           : Icons.volume_up_rounded),
                                   color: Colors.white,
-                                  size: 20,
+                                  size: 19,
                                 ),
                                 onPressed: _toggleMute,
                               ),
                               if (!compact)
                                 SizedBox(
-                                  width: 84,
+                                  width: 78,
                                   child: SliderTheme(
                                     data: SliderTheme.of(context).copyWith(
                                       activeTrackColor: Colors.white,
@@ -1034,7 +1443,8 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                       thumbShape: const RoundSliderThumbShape(
                                         enabledThumbRadius: 5,
                                       ),
-                                      overlayShape: const RoundSliderOverlayShape(
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
                                         overlayRadius: 10,
                                       ),
                                     ),
@@ -1058,7 +1468,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                       ? Icons.fit_screen_rounded
                                       : Icons.crop_free_rounded,
                                   color: Colors.white,
-                                  size: 20,
+                                  size: 19,
                                 ),
                                 onPressed: () {
                                   widget.onToggleFit();
@@ -1076,7 +1486,7 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                                       ? Icons.fullscreen_exit_rounded
                                       : Icons.fullscreen_rounded,
                                   color: Colors.white,
-                                  size: 22,
+                                  size: 21,
                                 ),
                                 onPressed: () {
                                   widget.onToggleFullscreen();
@@ -1161,6 +1571,78 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
         ],
       ),
     );
+  }
+}
+
+class _SeekbarDecorationsPainter extends CustomPainter {
+  const _SeekbarDecorationsPainter({
+    required this.bufferedRatio,
+    required this.durationSec,
+    required this.sponsorSegments,
+    required this.chapters,
+  });
+
+  final double bufferedRatio;
+  final double durationSec;
+  final List<SponsorBlockSegment> sponsorSegments;
+  final List<YoutubeChapter> chapters;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final trackR = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, 0.5, size.width, size.height - 1),
+      const Radius.circular(2),
+    );
+    canvas.drawRRect(trackR, Paint()..color = Colors.white24);
+
+    if (bufferedRatio > 0) {
+      final bufR = RRect.fromRectAndRadius(
+        Rect.fromLTWH(0, 0.5, size.width * bufferedRatio.clamp(0.0, 1.0), size.height - 1),
+        const Radius.circular(2),
+      );
+      canvas.drawRRect(bufR, Paint()..color = Colors.white54);
+    }
+
+    if (durationSec > 0) {
+      // SponsorBlock colored segment spans
+      for (final seg in sponsorSegments) {
+        final s = (seg.start / durationSec).clamp(0.0, 1.0);
+        final e = (seg.end / durationSec).clamp(0.0, 1.0);
+        if (e <= s) continue;
+        final rect = Rect.fromLTWH(
+          size.width * s,
+          0,
+          (size.width * (e - s)).clamp(3.0, size.width),
+          size.height,
+        );
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(rect, const Radius.circular(2)),
+          Paint()
+            ..color = YoutubeRevancedSettings.colorForCategory(seg.category)
+                .withValues(alpha: 0.92),
+        );
+      }
+
+      // Chapter divider notches
+      if (chapters.length > 1) {
+        final notchPaint = Paint()..color = Colors.black.withValues(alpha: 0.85);
+        for (var i = 1; i < chapters.length; i++) {
+          final frac = (chapters[i].startSec / durationSec).clamp(0.0, 1.0);
+          canvas.drawRect(
+            Rect.fromLTWH(size.width * frac - 0.75, 0, 1.5, size.height),
+            notchPaint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SeekbarDecorationsPainter old) {
+    return old.bufferedRatio != bufferedRatio ||
+        old.durationSec != durationSec ||
+        old.sponsorSegments.length != sponsorSegments.length ||
+        old.chapters.length != chapters.length;
   }
 }
 

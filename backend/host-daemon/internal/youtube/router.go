@@ -22,6 +22,14 @@ func RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/youtube/account-status", handleAccountStatus)
 	mux.HandleFunc("/api/v1/youtube/feed", handleFeed)
 	mux.HandleFunc("/api/v1/youtube/subscriptions", handleSubscriptions)
+	mux.HandleFunc("/api/v1/youtube/watch", handleWatch)
+	mux.HandleFunc("/api/v1/youtube/comments", handleComments)
+	mux.HandleFunc("/api/v1/youtube/channel", handleChannel)
+	mux.HandleFunc("/api/v1/youtube/sponsorblock", handleSponsorBlock)
+	mux.HandleFunc("/api/v1/youtube/ryd", handleRYD)
+	mux.HandleFunc("/api/v1/youtube/suggest", handleSuggest)
+	mux.HandleFunc("/api/v1/youtube/captions", handleCaptions)
+	mux.HandleFunc("/api/v1/youtube/action", handleAction)
 	mux.HandleFunc("/api/v1/youtube/session/start", handleSessionStart)
 	mux.HandleFunc("/api/v1/youtube/session", handleSessionStatus)
 	mux.HandleFunc("/api/v1/youtube/session/stop", handleSessionStop)
@@ -29,6 +37,10 @@ func RegisterRoutes(mux *http.ServeMux) {
 
 func handleVideos(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
+	if DB == nil {
+		_ = json.NewEncoder(w).Encode([]map[string]interface{}{})
+		return
+	}
 
 	rows, err := DB.Query("SELECT id, title, size FROM videos")
 	if err != nil {
@@ -51,30 +63,41 @@ func handleVideos(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(videos)
 }
 
-// handleSearch proxies NewPipe search to the bridge, falling back to authenticated
-// InnerTube WEB search when the JVM bridge is unavailable.
+// handleSearch searches YouTube via InnerTube WEB first (richer metadata:
+// views, publish date, channel ID/avatar, filter support) with NewPipe bridge fallback.
 func handleSearch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var payload struct {
-		Query string `json:"query"`
+		Query  string `json:"query"`
+		Filter string `json:"filter,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || strings.TrimSpace(payload.Query) == "" {
 		http.Error(w, "Missing query", http.StatusBadRequest)
 		return
 	}
 	q := strings.TrimSpace(payload.Query)
-	results, err := bridgeSearch(q)
-	if err != nil {
-		log.Printf("youtube search bridge note: %v; falling back to InnerTube WEB", err)
-		results, err = innerTubeWebSearch(r.Context(), q)
-		if err != nil {
-			log.Printf("youtube search InnerTube fallback failed: %v", err)
-			http.Error(w, `{"error":"Search failed"}`, http.StatusBadGateway)
-			return
+	filter := strings.ToLower(strings.TrimSpace(payload.Filter))
+
+	var results []searchResult
+	var err error
+	if filter != "" && filter != "all" {
+		results, err = innerTubeWebSearchFiltered(r.Context(), q, filter)
+	} else {
+		results, err = innerTubeWebSearchFiltered(r.Context(), q, "")
+		if err != nil || len(results) == 0 {
+			if bRes, bErr := bridgeSearch(q); bErr == nil && len(bRes) > 0 {
+				results = bRes
+				err = nil
+			}
 		}
+	}
+	if err != nil {
+		log.Printf("youtube search failed: %v", err)
+		http.Error(w, `{"error":"Search failed"}`, http.StatusBadGateway)
+		return
 	}
 	if results == nil {
 		results = []searchResult{}
@@ -93,7 +116,14 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": trimmed})
 }
 
-// handleStreams returns resolved stream metadata (mp4 + hls + signed stream_url).
+func signYouTubeStreamPath(rawPath, id string) string {
+	if prov := getGoogleAuthProvider(); prov != nil && prov.SignStream != nil {
+		return prov.SignStream(rawPath, id, 4*time.Hour)
+	}
+	return rawPath
+}
+
+// handleStreams returns resolved stream metadata (mp4 + hls + qualities + captions + signed stream_url).
 func handleStreams(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -106,7 +136,8 @@ func handleStreams(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Invalid video id")
 		return
 	}
-	meta, err := resolveVideoStream(r.Context(), id, false)
+	force := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	meta, err := resolveVideoStream(r.Context(), id, force)
 	if err != nil {
 		log.Printf("youtube streams %s: %v", id, err)
 		writeJSONError(w, http.StatusBadGateway, "Stream resolution failed: "+err.Error())
@@ -114,18 +145,58 @@ func handleStreams(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := *meta
 	if resp.Mp4 != "" {
-		rawStream := "/api/v1/youtube/stream?id=" + id
-		if prov := getGoogleAuthProvider(); prov != nil && prov.SignStream != nil {
-			resp.StreamURL = prov.SignStream(rawStream, id, 4*time.Hour)
-		} else {
-			resp.StreamURL = rawStream
+		resp.StreamURL = signYouTubeStreamPath("/api/v1/youtube/stream?id="+id, id)
+	}
+	if resp.AudioURL != "" {
+		resp.AudioURL = signYouTubeStreamPath("/api/v1/youtube/stream?id="+id+"&audio=1", id)
+	}
+	if len(resp.Qualities) > 0 {
+		signedQuals := make([]streamQuality, len(resp.Qualities))
+		copy(signedQuals, resp.Qualities)
+		for i := range signedQuals {
+			q := &signedQuals[i]
+			if q.IsHls {
+				continue
+			}
+			if q.AudioOnly {
+				q.StreamURL = signYouTubeStreamPath("/api/v1/youtube/stream?id="+id+"&audio=1", id)
+			} else if q.Itag > 0 {
+				q.StreamURL = signYouTubeStreamPath(fmt.Sprintf("/api/v1/youtube/stream?id=%s&itag=%d", id, q.Itag), id)
+			} else if resp.Mp4 != "" {
+				q.StreamURL = resp.StreamURL
+			}
 		}
+		resp.Qualities = signedQuals
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
 }
 
-// handleStream reverse-proxies the resolved MP4 stream with HTTP Range (206) support
+func selectStreamTargetURL(meta *streamMeta, itagStr string, audioOnly bool) string {
+	if meta == nil {
+		return ""
+	}
+	if audioOnly {
+		for _, q := range meta.Qualities {
+			if q.AudioOnly && q.URL != "" {
+				return q.URL
+			}
+		}
+		if meta.AudioURL != "" && isAllowedVideoRedirectURL(meta.AudioURL) {
+			return meta.AudioURL
+		}
+	}
+	if itagStr != "" {
+		for _, q := range meta.Qualities {
+			if fmt.Sprintf("%d", q.Itag) == itagStr && q.URL != "" && !q.IsHls {
+				return q.URL
+			}
+		}
+	}
+	return meta.Mp4
+}
+
+// handleStream reverse-proxies the resolved MP4 / audio / itag stream with HTTP Range (206) support
 // so mobile/Tailscale clients never hit GoogleVideo IP-binding 403s.
 // Only redirects when ?redirect=true is explicitly passed and host-allowlisted.
 func handleStream(w http.ResponseWriter, r *http.Request) {
@@ -146,26 +217,29 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "Invalid video id")
 		return
 	}
+	itagStr := strings.TrimSpace(r.URL.Query().Get("itag"))
+	audioOnly := r.URL.Query().Get("audio") == "1" || r.URL.Query().Get("audio") == "true"
+
 	meta, err := resolveVideoStream(r.Context(), id, false)
 	if err != nil {
 		log.Printf("youtube stream %s: %v", id, err)
 		writeJSONError(w, http.StatusBadGateway, "Stream resolution failed: "+err.Error())
 		return
 	}
-	if meta.Mp4 == "" {
+	targetURL := selectStreamTargetURL(meta, itagStr, audioOnly)
+	if targetURL == "" {
 		writeJSONError(w, http.StatusBadGateway, "No mp4 stream (live streams use /streams)")
 		return
 	}
-	if !isAllowedVideoRedirectURL(meta.Mp4) {
+	if !isAllowedVideoRedirectURL(targetURL) {
 		writeJSONError(w, http.StatusBadGateway, "Blocked untrusted stream host")
 		return
 	}
 	if r.URL.Query().Get("redirect") == "true" {
-		http.Redirect(w, r, meta.Mp4, http.StatusFound)
+		http.Redirect(w, r, targetURL, http.StatusFound)
 		return
 	}
 
-	targetURL := meta.Mp4
 	for attempt := 0; attempt < 2; attempt++ {
 		upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, nil)
 		if err != nil {
@@ -181,9 +255,11 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			evictCachedVideoStream(id)
 			if attempt == 0 && r.Context().Err() == nil {
-				if fresh, rErr := resolveVideoStream(r.Context(), id, true); rErr == nil && fresh.Mp4 != "" && isAllowedVideoRedirectURL(fresh.Mp4) {
-					targetURL = fresh.Mp4
-					continue
+				if fresh, rErr := resolveVideoStream(r.Context(), id, true); rErr == nil {
+					if next := selectStreamTargetURL(fresh, itagStr, audioOnly); next != "" && isAllowedVideoRedirectURL(next) {
+						targetURL = next
+						continue
+					}
 				}
 			}
 			log.Printf("youtube stream %s proxy error: %v", id, err)
@@ -194,9 +270,11 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		if (res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusGone || res.StatusCode == http.StatusUnauthorized) && attempt == 0 {
 			res.Body.Close()
 			evictCachedVideoStream(id)
-			if fresh, rErr := resolveVideoStream(r.Context(), id, true); rErr == nil && fresh.Mp4 != "" && isAllowedVideoRedirectURL(fresh.Mp4) {
-				targetURL = fresh.Mp4
-				continue
+			if fresh, rErr := resolveVideoStream(r.Context(), id, true); rErr == nil {
+				if next := selectStreamTargetURL(fresh, itagStr, audioOnly); next != "" && isAllowedVideoRedirectURL(next) {
+					targetURL = next
+					continue
+				}
 			}
 			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Upstream video stream rejected (HTTP %d)", res.StatusCode))
 			return
@@ -205,7 +283,11 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		defer res.Body.Close()
 		ct := res.Header.Get("Content-Type")
 		if ct == "" {
-			ct = "video/mp4"
+			if audioOnly {
+				ct = "audio/mp4"
+			} else {
+				ct = "video/mp4"
+			}
 		}
 		w.Header().Set("Content-Type", ct)
 		w.Header().Set("Accept-Ranges", "bytes")
@@ -229,27 +311,33 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload struct {
-		ID string `json:"id"`
+		ID        string `json:"id"`
+		AudioOnly bool   `json:"audio_only,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || !isValidYouTubeID(payload.ID) {
 		http.Error(w, `{"error":"Invalid video id"}`, http.StatusBadRequest)
 		return
 	}
 	videoID := strings.TrimSpace(payload.ID)
-	log.Printf("Starting YouTube download for video id: %s", videoID)
+	log.Printf("Starting YouTube download for video id: %s (audio_only=%v)", videoID, payload.AudioOnly)
 
-	go func(id string) {
+	go func(id string, audioOnly bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		meta, err := resolveVideoStream(ctx, id, false)
 		cancel()
-		if err != nil || meta.Mp4 == "" || !isAllowedVideoRedirectURL(meta.Mp4) {
+		target := selectStreamTargetURL(meta, "", audioOnly)
+		if err != nil || target == "" || !isAllowedVideoRedirectURL(target) {
 			log.Printf("youtube download %s: stream resolution failed: %v", id, err)
 			return
 		}
 		_ = os.MkdirAll("./data/media", 0755)
-		fname := filepath.Base(sanitize(meta.Title) + ".mp4")
+		ext := ".mp4"
+		if audioOnly {
+			ext = ".m4a"
+		}
+		fname := filepath.Base(sanitize(meta.Title) + ext)
 		path := filepath.Join("./data/media", fname)
-		req, err := http.NewRequest(http.MethodGet, meta.Mp4, nil)
+		req, err := http.NewRequest(http.MethodGet, target, nil)
 		if err != nil {
 			log.Printf("youtube download %s: %v", id, err)
 			return
@@ -277,16 +365,18 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		_, dbErr := DB.Exec(
-			"INSERT INTO videos (id, title, size) VALUES (?, ?, ?) "+
-				"ON CONFLICT(id) DO UPDATE SET title=excluded.title, size=excluded.size",
-			id, meta.Title, humanSize(written))
-		if dbErr != nil {
-			log.Printf("youtube download %s: db update: %v", id, dbErr)
-		} else {
-			log.Printf("youtube download finished: %s (%s)", path, humanSize(written))
+		if DB != nil {
+			_, dbErr := DB.Exec(
+				"INSERT INTO videos (id, title, size) VALUES (?, ?, ?) "+
+					"ON CONFLICT(id) DO UPDATE SET title=excluded.title, size=excluded.size",
+				id, meta.Title, humanSize(written))
+			if dbErr != nil {
+				log.Printf("youtube download %s: db update: %v", id, dbErr)
+			} else {
+				log.Printf("youtube download finished: %s (%s)", path, humanSize(written))
+			}
 		}
-	}(videoID)
+	}(videoID, payload.AudioOnly)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

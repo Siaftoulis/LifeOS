@@ -214,7 +214,7 @@ class MediaKitYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
 
   @override
   Future<void> setPlaybackSpeed(double speed) =>
-      _player.setRate(speed.clamp(0.25, 2.0));
+      _player.setRate(speed.clamp(0.25, 3.0));
 
   @override
   Future<void> setLooping(bool looping) =>
@@ -255,6 +255,17 @@ class VideoPlayerYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
   @override
   String get engineName => 'video_player';
 
+  static VideoFormat? _detectFormatHint(String url, {required bool isLive}) {
+    final low = url.toLowerCase();
+    if (low.contains('.m3u8') || low.contains('hls_variant') || isLive) {
+      return VideoFormat.hls;
+    }
+    if (low.contains('.mpd')) {
+      return VideoFormat.dash;
+    }
+    return null;
+  }
+
   void _onUpdate() {
     final c = _controller;
     if (_disposed || c == null) return;
@@ -285,7 +296,12 @@ class VideoPlayerYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
   }) async {
     final c = VideoPlayerController.networkUrl(
       Uri.parse(url),
+      formatHint: _detectFormatHint(url, isLive: isLive),
       httpHeaders: httpHeaders ?? const {},
+      videoPlayerOptions: VideoPlayerOptions(
+        allowBackgroundPlayback: true,
+        mixWithOthers: false,
+      ),
     );
     _controller = c;
     try {
@@ -329,7 +345,7 @@ class VideoPlayerYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
 
   @override
   Future<void> setPlaybackSpeed(double speed) async {
-    await _controller?.setPlaybackSpeed(speed.clamp(0.25, 2.0));
+    await _controller?.setPlaybackSpeed(speed.clamp(0.25, 3.0));
   }
 
   @override

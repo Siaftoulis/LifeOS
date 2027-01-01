@@ -69,15 +69,22 @@ func isAllowedVideoRedirectURL(raw string) bool {
 }
 
 type ytFeedItem struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Uploader  string `json:"uploader"`
-	ChannelID string `json:"channel_id,omitempty"`
-	Thumbnail string `json:"thumbnail"`
-	Duration  int64  `json:"duration"`
-	Views     string `json:"views,omitempty"`
-	Published string `json:"published,omitempty"`
-	Live      bool   `json:"live"`
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Uploader      string `json:"uploader"`
+	ChannelID     string `json:"channel_id,omitempty"`
+	ChannelAvatar string `json:"channel_avatar,omitempty"`
+	Thumbnail     string `json:"thumbnail"`
+	Duration      int64  `json:"duration"`
+	Views         string `json:"views,omitempty"`
+	Published     string `json:"published,omitempty"`
+	Live          bool   `json:"live"`
+	IsShort       bool   `json:"is_short,omitempty"`
+}
+
+type ytFeedChip struct {
+	Label string `json:"label"`
+	Token string `json:"token"`
 }
 
 type ytChannelItem struct {
@@ -160,7 +167,22 @@ func innerTubeWebPost(ctx context.Context, endpoint string, body map[string]any,
 
 // innerTubeWebSearch searches YouTube via InnerTube WEB (fallback when NewPipe bridge is offline).
 func innerTubeWebSearch(ctx context.Context, query string) ([]searchResult, error) {
-	root, err := ytWebPostFn(ctx, "search", map[string]any{"query": query}, true)
+	return innerTubeWebSearchFiltered(ctx, query, "")
+}
+
+func innerTubeWebSearchFiltered(ctx context.Context, query, filter string) ([]searchResult, error) {
+	body := map[string]any{"query": query}
+	switch strings.ToLower(strings.TrimSpace(filter)) {
+	case "videos":
+		body["params"] = "EgIQAQ%3D%3D"
+	case "live":
+		body["params"] = "EgJAAQ%3D%3D"
+	case "today":
+		body["params"] = "EgIIAg%3D%3D"
+	case "week":
+		body["params"] = "EgIIAw%3D%3D"
+	}
+	root, err := ytWebPostFn(ctx, "search", body, true)
 	if err != nil {
 		return nil, err
 	}
@@ -168,12 +190,17 @@ func innerTubeWebSearch(ctx context.Context, query string) ([]searchResult, erro
 	out := make([]searchResult, 0, len(items))
 	for _, it := range items {
 		out = append(out, searchResult{
-			ID:        it.ID,
-			Title:     it.Title,
-			Uploader:  it.Uploader,
-			Duration:  it.Duration,
-			Thumbnail: it.Thumbnail,
-			Live:      it.Live,
+			ID:            it.ID,
+			Title:         it.Title,
+			Uploader:      it.Uploader,
+			ChannelID:     it.ChannelID,
+			ChannelAvatar: it.ChannelAvatar,
+			Duration:      it.Duration,
+			Thumbnail:     it.Thumbnail,
+			Views:         it.Views,
+			Published:     it.Published,
+			Live:          it.Live,
+			IsShort:       it.IsShort,
 		})
 	}
 	return out, nil
@@ -199,13 +226,14 @@ func handleAccountStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleFeed serves GET /api/v1/youtube/feed?tab=home|subscriptions|history|watch_later|liked.
+// handleFeed serves GET /api/v1/youtube/feed?tab=home|subscriptions|history|watch_later|liked&continuation=...
 func handleFeed(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	tab := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
 	if tab == "" {
 		tab = "home"
 	}
+	continuation := strings.TrimSpace(r.URL.Query().Get("continuation"))
 
 	var browseID string
 	requiresAuth := false
@@ -248,7 +276,14 @@ func handleFeed(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 
-	root, err := ytWebPostFn(ctx, "browse", map[string]any{"browseId": browseID}, connected && authValid)
+	body := map[string]any{}
+	if continuation != "" {
+		body["continuation"] = continuation
+	} else {
+		body["browseId"] = browseID
+	}
+
+	root, err := ytWebPostFn(ctx, "browse", body, connected && authValid)
 	if err != nil {
 		code := http.StatusBadGateway
 		authReq := false
@@ -269,11 +304,20 @@ func handleFeed(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []ytFeedItem{}
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	nextCont := extractYTContinuationToken(root)
+	chips := extractYTFeedChips(root)
+	resp := map[string]any{
 		"tab":           tab,
 		"authenticated": connected && authValid,
 		"items":         items,
-	})
+	}
+	if nextCont != "" {
+		resp["continuation"] = nextCont
+	}
+	if len(chips) > 0 {
+		resp["chips"] = chips
+	}
+	_ = json.NewEncoder(w).Encode(resp)
 }
 
 // handleSubscriptions serves GET /api/v1/youtube/subscriptions from FEchannels.
@@ -350,6 +394,20 @@ func extractYTFeedItems(root map[string]any) []ytFeedItem {
 				}
 				return
 			}
+			if slvm, ok := node["shortsLockupViewModel"].(map[string]any); ok {
+				if item, ok := parseYTShortsLockup(slvm); ok && !seen[item.ID] {
+					seen[item.ID] = true
+					out = append(out, item)
+				}
+				return
+			}
+			if rir, ok := node["reelItemRenderer"].(map[string]any); ok {
+				if item, ok := parseYTReelItem(rir); ok && !seen[item.ID] {
+					seen[item.ID] = true
+					out = append(out, item)
+				}
+				return
+			}
 			for _, child := range node {
 				walk(child)
 			}
@@ -361,6 +419,158 @@ func extractYTFeedItems(root map[string]any) []ytFeedItem {
 	}
 	walk(root)
 	return out
+}
+
+func parseYTShortsLockup(slvm map[string]any) (ytFeedItem, bool) {
+	var id string
+	if onTap, ok := slvm["onTap"].(map[string]any); ok {
+		if cmd, ok := onTap["innertubeCommand"].(map[string]any); ok {
+			if rwe, ok := cmd["reelWatchEndpoint"].(map[string]any); ok {
+				id, _ = rwe["videoId"].(string)
+			}
+		}
+	}
+	id = strings.TrimSpace(id)
+	if !isValidYouTubeID(id) {
+		return ytFeedItem{}, false
+	}
+	var title, views string
+	if ov, ok := slvm["overlayMetadata"].(map[string]any); ok {
+		title = extractYTViewModelText(ov["primaryText"])
+		views = extractYTViewModelText(ov["secondaryText"])
+	}
+	if title == "" {
+		title, _ = slvm["accessibilityText"].(string)
+	}
+	if title == "" {
+		return ytFeedItem{}, false
+	}
+	thumb := extractYTBestSourceThumbnail(slvm["thumbnail"])
+	if thumb == "" {
+		thumb = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
+	}
+	return ytFeedItem{
+		ID:        id,
+		Title:     title,
+		Thumbnail: thumb,
+		Views:     views,
+		IsShort:   true,
+	}, true
+}
+
+func parseYTReelItem(rir map[string]any) (ytFeedItem, bool) {
+	id, _ := rir["videoId"].(string)
+	id = strings.TrimSpace(id)
+	if !isValidYouTubeID(id) {
+		return ytFeedItem{}, false
+	}
+	title := extractYTText(rir["headline"])
+	if title == "" {
+		return ytFeedItem{}, false
+	}
+	thumb := extractYTBestThumbnail(rir["thumbnail"])
+	if thumb == "" {
+		thumb = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
+	}
+	views := extractYTText(rir["viewCountText"])
+	return ytFeedItem{
+		ID:        id,
+		Title:     title,
+		Thumbnail: thumb,
+		Views:     views,
+		IsShort:   true,
+	}, true
+}
+
+func extractYTContinuationToken(root map[string]any) string {
+	var found string
+	var walk func(v any)
+	walk = func(v any) {
+		if found != "" {
+			return
+		}
+		switch node := v.(type) {
+		case map[string]any:
+			if cir, ok := node["continuationItemRenderer"].(map[string]any); ok {
+				if ep, ok := cir["continuationEndpoint"].(map[string]any); ok {
+					if cc, ok := ep["continuationCommand"].(map[string]any); ok {
+						if tok, ok := cc["token"].(string); ok && strings.TrimSpace(tok) != "" {
+							found = strings.TrimSpace(tok)
+							return
+						}
+					}
+				}
+			}
+			for _, child := range node {
+				walk(child)
+			}
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+	walk(root)
+	return found
+}
+
+func extractYTFeedChips(root map[string]any) []ytFeedChip {
+	var out []ytFeedChip
+	seen := make(map[string]bool)
+	var walk func(v any)
+	walk = func(v any) {
+		if len(out) >= 16 {
+			return
+		}
+		switch node := v.(type) {
+		case map[string]any:
+			if ccr, ok := node["chipCloudChipRenderer"].(map[string]any); ok {
+				label := extractYTText(ccr["text"])
+				var tok string
+				if nav, ok := ccr["navigationEndpoint"].(map[string]any); ok {
+					if cc, ok := nav["continuationCommand"].(map[string]any); ok {
+						tok, _ = cc["token"].(string)
+					}
+				}
+				label = strings.TrimSpace(label)
+				tok = strings.TrimSpace(tok)
+				if label != "" && !seen[label] {
+					seen[label] = true
+					out = append(out, ytFeedChip{Label: label, Token: tok})
+				}
+				return
+			}
+			for _, child := range node {
+				walk(child)
+			}
+		case []any:
+			for _, child := range node {
+				walk(child)
+			}
+		}
+	}
+	walk(root)
+	return out
+}
+
+func extractYTAvatarImageFromDecorated(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	dav, ok := m["decoratedAvatarViewModel"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	av, ok := dav["avatar"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	avm, ok := av["avatarViewModel"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	return extractYTBestSourceThumbnail(avm["image"])
 }
 
 // parseYTLockupViewModel extracts feed videos from YouTube's newer WEB
@@ -428,6 +638,7 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 	if channelID == "" {
 		channelID = extractYTChannelIDFromAvatar(lmm["image"])
 	}
+	channelAvatar := extractYTAvatarImageFromDecorated(lmm["image"])
 
 	thumb := ""
 	var duration int64
@@ -443,15 +654,16 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 	}
 
 	return ytFeedItem{
-		ID:        id,
-		Title:     title,
-		Uploader:  uploader,
-		ChannelID: channelID,
-		Thumbnail: thumb,
-		Duration:  duration,
-		Views:     views,
-		Published: published,
-		Live:      live,
+		ID:            id,
+		Title:         title,
+		Uploader:      uploader,
+		ChannelID:     channelID,
+		ChannelAvatar: channelAvatar,
+		Thumbnail:     thumb,
+		Duration:      duration,
+		Views:         views,
+		Published:     published,
+		Live:          live,
 	}, true
 }
 
@@ -612,6 +824,16 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 		channelID = extractYTChannelIDFromOwner(vr["shortBylineText"])
 	}
 
+	var channelAvatar string
+	if ctsr, ok := vr["channelThumbnailSupportedRenderers"].(map[string]any); ok {
+		if ctwlr, ok := ctsr["channelThumbnailWithLinkRenderer"].(map[string]any); ok {
+			channelAvatar = extractYTBestThumbnail(ctwlr["thumbnail"])
+		}
+	}
+	if channelAvatar == "" {
+		channelAvatar = extractYTBestThumbnail(vr["channelThumbnail"])
+	}
+
 	thumb := extractYTBestThumbnail(vr["thumbnail"])
 	if thumb == "" {
 		thumb = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg"
@@ -630,6 +852,26 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 		live = hasLiveBadge(vr["badges"])
 	}
 
+	isShort := false
+	if nav, ok := vr["navigationEndpoint"].(map[string]any); ok {
+		if nav["reelWatchEndpoint"] != nil {
+			isShort = true
+		}
+	}
+	if !isShort {
+		if overlays, ok := vr["thumbnailOverlays"].([]any); ok {
+			for _, ov := range overlays {
+				if om, ok := ov.(map[string]any); ok {
+					if ts, ok := om["thumbnailOverlayTimeStatusRenderer"].(map[string]any); ok {
+						if style, _ := ts["style"].(string); strings.EqualFold(style, "SHORTS") {
+							isShort = true
+						}
+					}
+				}
+			}
+		}
+	}
+
 	views := extractYTText(vr["shortViewCountText"])
 	if views == "" {
 		views = extractYTText(vr["viewCountText"])
@@ -637,15 +879,17 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 	published := extractYTText(vr["publishedTimeText"])
 
 	return ytFeedItem{
-		ID:        id,
-		Title:     title,
-		Uploader:  uploader,
-		ChannelID: channelID,
-		Thumbnail: thumb,
-		Duration:  duration,
-		Views:     views,
-		Published: published,
-		Live:      live,
+		ID:            id,
+		Title:         title,
+		Uploader:      uploader,
+		ChannelID:     channelID,
+		ChannelAvatar: channelAvatar,
+		Thumbnail:     thumb,
+		Duration:      duration,
+		Views:         views,
+		Published:     published,
+		Live:          live,
+		IsShort:       isShort,
 	}, true
 }
 
