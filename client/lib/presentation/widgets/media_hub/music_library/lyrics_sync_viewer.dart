@@ -29,6 +29,8 @@ class LyricsSyncViewer extends StatefulWidget {
 
 class _LyricsSyncViewerState extends State<LyricsSyncViewer> {
   static const double _kItemHeight = 62.0;
+  static const int _kMaxCacheEntries = 50;
+  static final Map<String, List<Map<String, dynamic>>> _lyricsCache = {};
 
   final ScrollController _scroll = ScrollController();
   StreamSubscription<Duration>? _posSub;
@@ -38,6 +40,7 @@ class _LyricsSyncViewerState extends State<LyricsSyncViewer> {
   bool _studying = false;
   int _active = -1;
   bool _isAutoScrolling = false;
+  int _fetchGen = 0;
 
   @override
   void initState() {
@@ -65,6 +68,7 @@ class _LyricsSyncViewerState extends State<LyricsSyncViewer> {
 
   @override
   void dispose() {
+    _fetchGen++;
     _posSub?.cancel();
     _scroll.dispose();
     super.dispose();
@@ -119,12 +123,43 @@ class _LyricsSyncViewerState extends State<LyricsSyncViewer> {
   }
 
   Future<void> _fetch() async {
+    final gen = ++_fetchGen;
+    final cacheKey =
+        '${widget.title.trim().toLowerCase()}|${widget.artist.trim().toLowerCase()}';
+    final cached = _lyricsCache[cacheKey];
+    if (cached != null) {
+      // Promote LRU entry
+      _lyricsCache.remove(cacheKey);
+      _lyricsCache[cacheKey] = cached;
+      if (mounted && gen == _fetchGen) {
+        setState(() {
+          _lines = cached;
+          _loading = false;
+        });
+        final curSec = widget.player.position.inMilliseconds / 1000.0;
+        _handlePosition(curSec);
+      }
+      return;
+    }
+
     try {
       final query = Uri(queryParameters: {'title': widget.title, 'artist': widget.artist}).query;
-      final res = await ApiClient.instance.getDaemon('/api/v1/music/lyrics?$query');
-      if (mounted) {
+      final res = await ApiClient.instance
+          .getDaemon('/api/v1/music/lyrics?$query')
+          .timeout(const Duration(seconds: 6));
+      final parsed = res is List
+          ? res
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList()
+          : <Map<String, dynamic>>[];
+      if (_lyricsCache.length >= _kMaxCacheEntries) {
+        _lyricsCache.remove(_lyricsCache.keys.first);
+      }
+      _lyricsCache[cacheKey] = parsed;
+      if (mounted && gen == _fetchGen) {
         setState(() {
-          _lines = res is List ? res.cast<Map<String, dynamic>>() : [];
+          _lines = parsed;
           _loading = false;
         });
         // Initial positioning
@@ -132,7 +167,7 @@ class _LyricsSyncViewerState extends State<LyricsSyncViewer> {
         _handlePosition(curSec);
       }
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && gen == _fetchGen) setState(() => _loading = false);
     }
   }
 

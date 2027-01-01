@@ -80,7 +80,7 @@ class MusicMiniPlayer extends StatelessWidget {
               if (details.primaryVelocity! < -200) {
                 playbackController.next();
               } else if (details.primaryVelocity! > 200) {
-                playbackController.previous();
+                playbackController.previous(forcePreviousTrack: true);
               }
             }
           },
@@ -246,25 +246,31 @@ class MusicMiniPlayer extends StatelessWidget {
                                 ? (pos.inMilliseconds.toDouble() / totalMs)
                                     .clamp(0.0, 1.0)
                                 : 0.0;
-                            return SizedBox(
-                              height: 2,
-                              width: double.infinity,
-                              child: Stack(
-                                children: [
-                                  Container(color: progressTrack),
-                                  FractionallySizedBox(
-                                    widthFactor: playbackController.isCrossfading
-                                        ? playbackController.crossfadeProgress
-                                            .clamp(0.05, 1.0)
-                                        : ratio,
-                                    child: Container(
-                                      color: playbackController.isCrossfading
-                                          ? skin.accent
-                                          : progressFill,
-                                    ),
+                            return ValueListenableBuilder<double>(
+                              valueListenable:
+                                  playbackController.crossfadeProgressNotifier,
+                              builder: (context, cfProgress, _) {
+                                final mixing = playbackController.isCrossfading;
+                                return SizedBox(
+                                  height: 2,
+                                  width: double.infinity,
+                                  child: Stack(
+                                    children: [
+                                      Container(color: progressTrack),
+                                      FractionallySizedBox(
+                                        widthFactor: mixing
+                                            ? cfProgress.clamp(0.05, 1.0)
+                                            : ratio,
+                                        child: Container(
+                                          color: mixing
+                                              ? skin.accent
+                                              : progressFill,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ],
-                              ),
+                                );
+                              },
                             );
                           },
                         ),

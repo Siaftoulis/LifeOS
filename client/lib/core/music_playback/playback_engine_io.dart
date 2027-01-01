@@ -911,11 +911,11 @@ class PlaybackEngine {
           _crossfadeTimer = null;
           _clearStandbyMetadata();
           try {
-            await outgoing.stop();
-            await outgoing.setSpeed(1.0);
-            await outgoing.setLoopMode(LoopMode.off);
-            await outgoing.setVolume(_masterVolume);
-            await _applyPlayerSettings(incoming);
+            await outgoing.stop().timeout(const Duration(milliseconds: 1200));
+            await outgoing.setSpeed(1.0).timeout(const Duration(milliseconds: 600));
+            await outgoing.setLoopMode(LoopMode.off).timeout(const Duration(milliseconds: 600));
+            await outgoing.setVolume(_masterVolume).timeout(const Duration(milliseconds: 600));
+            await _applyPlayerSettings(incoming).timeout(const Duration(milliseconds: 1000));
           } catch (_) {}
           if (identical(_fadingOutPlayer, outgoing)) {
             _fadingOutPlayer = null;
@@ -936,6 +936,19 @@ class PlaybackEngine {
   }
 
   void cancelCrossfade() => _cancelCrossfade(silenceStandby: true);
+
+  /// Immediately silences the active deck during a track switch without awaiting
+  /// teardown so outgoing audio never bleeds through while the new track resolves.
+  void silenceActiveForSwitch() {
+    _setUrlGen++;
+    _seekGen++;
+    _queuedSeekPosition = null;
+    _cancelCrossfade(silenceStandby: true);
+    final active = activePlayer;
+    if (active != null && active.playing) {
+      unawaited(active.pause().catchError((_) {}));
+    }
+  }
 
   void _cancelCrossfade({bool silenceStandby = true}) {
     _crossfadeGen++;
@@ -992,10 +1005,10 @@ class PlaybackEngine {
     _setUrlGen++;
     _cancelCrossfade();
     try {
-      await _playerA?.pause();
+      await _playerA?.pause().timeout(const Duration(milliseconds: 1200));
     } catch (_) {}
     try {
-      await _playerB?.pause();
+      await _playerB?.pause().timeout(const Duration(milliseconds: 1200));
     } catch (_) {}
     unawaited(_playerA?.setSpeed(1.0).catchError((_) {}));
     unawaited(_playerB?.setSpeed(1.0).catchError((_) {}));
@@ -1009,18 +1022,18 @@ class PlaybackEngine {
     _preloadGen++;
     _clearStandbyMetadata();
     try {
-      await _playerA?.stop();
+      await _playerA?.stop().timeout(const Duration(milliseconds: 1200));
     } catch (_) {}
     try {
-      await _playerB?.stop();
+      await _playerB?.stop().timeout(const Duration(milliseconds: 1200));
     } catch (_) {}
     unawaited(_playerA?.setSpeed(1.0).catchError((_) {}));
     unawaited(_playerB?.setSpeed(1.0).catchError((_) {}));
     try {
-      await _playerA?.setVolume(_masterVolume);
+      await _playerA?.setVolume(_masterVolume).timeout(const Duration(milliseconds: 600));
     } catch (_) {}
     try {
-      await _playerB?.setVolume(_masterVolume);
+      await _playerB?.setVolume(_masterVolume).timeout(const Duration(milliseconds: 600));
     } catch (_) {}
   }
 
@@ -1029,10 +1042,10 @@ class PlaybackEngine {
     if (_isCrossfading) {
       _cancelCrossfade();
       try {
-        await standbyPlayer?.stop();
+        await standbyPlayer?.stop().timeout(const Duration(milliseconds: 1200));
       } catch (_) {}
       try {
-        await activePlayer?.setVolume(_masterVolume);
+        await activePlayer?.setVolume(_masterVolume).timeout(const Duration(milliseconds: 600));
       } catch (_) {}
     }
     final p = activePlayer;
@@ -1056,7 +1069,7 @@ class PlaybackEngine {
         final active = activePlayer;
         if (active == null) break;
         try {
-          await active.seek(next);
+          await active.seek(next).timeout(const Duration(seconds: 5));
         } catch (e) {
           // Only surface an error for the newest seek if it wasn't superseded.
           if (targetGen == _seekGen && !isInterruptedLoadError(e)) {

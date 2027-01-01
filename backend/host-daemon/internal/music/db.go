@@ -5,13 +5,24 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-var DB *sql.DB
-var DataDir string
+var (
+	dbMu    sync.RWMutex
+	DB      *sql.DB
+	DataDir string
+)
+
+func getDBSafe() *sql.DB {
+	dbMu.RLock()
+	db := DB
+	dbMu.RUnlock()
+	return db
+}
 
 func InitDB(dataDir string) error {
 	DataDir = dataDir
@@ -30,7 +41,9 @@ func InitDB(dataDir string) error {
 	_, _ = db.Exec("PRAGMA journal_mode = WAL;")
 	_, _ = db.Exec("PRAGMA busy_timeout = 5000;")
 
+	dbMu.Lock()
 	DB = db
+	dbMu.Unlock()
 
 	if err := createTables(); err != nil {
 		return err

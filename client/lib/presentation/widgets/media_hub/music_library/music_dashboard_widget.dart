@@ -235,21 +235,38 @@ class _MusicDashboardWidgetState extends State<MusicDashboardWidget> {
             side: BorderSide(color: context.skin.red.withValues(alpha: 0.6)),
           ),
           backgroundColor: context.skin.bg1,
-          content: Text(
-            err,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: context.skin.fg, fontSize: 13),
+          content: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  err,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: context.skin.fg, fontSize: 13),
+                ),
+              ),
+              if (_pc.queue.length > 1)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.skin.textMuted,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () {
+                    messenger.hideCurrentSnackBar();
+                    _pc.next();
+                  },
+                  child: const Text('Skip'),
+                ),
+            ],
           ),
-          duration: const Duration(seconds: 3),
+          duration: const Duration(seconds: 4),
           action: SnackBarAction(
             label: 'Retry',
             textColor: context.skin.accent,
             onPressed: () {
-              final idx = _pc.currentIndex;
-              if (idx >= 0 && idx < _pc.queue.length) {
-                _pc.playAt(idx);
-              }
+              _pc.retryCurrentTrack();
             },
           ),
         ),

@@ -145,8 +145,9 @@ func (l *ipRateLimiter) allowAt(ip string, now time.Time) bool {
 }
 
 var (
-	resolveRateLimiter = newIPRateLimiter(20, 2.0)
-	streamRateLimiter  = newIPRateLimiter(45, 5.0)
+	fastMetaRateLimiter = newIPRateLimiter(120, 20.0)
+	resolveRateLimiter  = newIPRateLimiter(40, 5.0)
+	streamRateLimiter   = newIPRateLimiter(90, 12.0)
 )
 
 const maxSignedStreamTTL = 6 * time.Hour

@@ -296,7 +296,7 @@ void main() {
         if (req.method == 'POST') {
           final body = jsonDecode(req.body) as Map<String, dynamic>;
           final cname = body['context']['client']['clientName'] as String;
-          if (cname == 'WEB_SAFARI' && safariReturnsHls) {
+          if ((cname == 'WEB' || cname == 'WEB_SAFARI') && safariReturnsHls) {
             return http.Response(
               jsonEncode({
                 'playabilityStatus': {'status': 'OK'},
@@ -327,10 +327,15 @@ void main() {
             headers: {'content-type': 'application/json'},
           );
         }
+        final isHlsProbe = req.url.toString().contains('.m3u8');
         return http.Response.bytes(
           List<int>.filled(32, 1),
           200,
-          headers: {'content-type': 'application/vnd.apple.mpegurl'},
+          headers: {
+            'content-type': isHlsProbe
+                ? 'application/vnd.apple.mpegurl'
+                : 'audio/webm',
+          },
         );
       });
 

@@ -293,13 +293,22 @@ func StartBackgroundStreamPrefetch(videoID string, stream StreamCacheItem) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream.URL, nil)
-		if err != nil {
-			return
-		}
 		ua := stream.UserAgent
 		if ua == "" {
 			ua = defaultStreamUserAgent
+		}
+
+		// GoogleVideo throttles un-ranged GETs to ~255 kbps (~90s per track).
+		// Download in bounded `&range=start-end` windows so prefetch finishes in ~2-3s
+		// without saturating prefetch slots during rapid playback.
+		if isGoogleVideoURLFn(stream.URL) {
+			complete, expected = prefetchGoogleVideoChunked(ctx, videoID, stream.URL, ua, tee)
+			return
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, stream.URL, nil)
+		if err != nil {
+			return
 		}
 		req.Header.Set("User-Agent", ua)
 
@@ -335,4 +344,98 @@ func StartBackgroundStreamPrefetch(videoID string, stream StreamCacheItem) {
 			}
 		}
 	}()
+}
+
+func prefetchGoogleVideoChunked(ctx context.Context, videoID, rawURL, ua string, tee *streamTee) (bool, int64) {
+	chunkSize := googleVideoChunkSize
+	if chunkSize <= 0 {
+		chunkSize = 2 * 1024 * 1024
+	}
+	totalSize := parseGoogleVideoContentLength(rawURL)
+	var offset int64
+	buf := make([]byte, 32*1024)
+
+	for {
+		if ctx.Err() != nil {
+			return false, totalSize
+		}
+		if totalSize > 0 && offset >= totalSize {
+			return true, totalSize
+		}
+		chunkEnd := offset + chunkSize - 1
+		if totalSize > 0 && chunkEnd >= totalSize {
+			chunkEnd = totalSize - 1
+		}
+		expectedChunk := chunkEnd - offset + 1
+
+		chunkURL, err := withRangeQueryParam(rawURL, offset, chunkEnd)
+		if err != nil {
+			return false, totalSize
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, chunkURL, nil)
+		if err != nil {
+			return false, totalSize
+		}
+		req.Header.Set("User-Agent", ua)
+
+		resp, err := upstreamHTTPClient.Do(req)
+		if err != nil {
+			return false, totalSize
+		}
+		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			resp.Body.Close()
+			if totalSize == 0 && offset > 0 {
+				return true, offset
+			}
+			return false, totalSize
+		}
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			sc := resp.StatusCode
+			resp.Body.Close()
+			if isUpstreamRetryableStatus(sc) {
+				GlobalStreamCache.Delete(videoID)
+			}
+			return false, totalSize
+		}
+		if totalSize == 0 && resp.StatusCode == http.StatusPartialContent {
+			if _, _, crTotal, ok := parseContentRangeHeader(resp.Header.Get("Content-Range")); ok && crTotal > 0 {
+				totalSize = crTotal
+			}
+		}
+
+		var chunkWritten int64
+		lr := io.LimitReader(resp.Body, expectedChunk)
+		for {
+			n, rErr := lr.Read(buf)
+			if n > 0 {
+				tee.write(buf[:n])
+				if tee.failed {
+					resp.Body.Close()
+					return false, totalSize
+				}
+				chunkWritten += int64(n)
+				offset += int64(n)
+			}
+			if rErr != nil {
+				resp.Body.Close()
+				if rErr != io.EOF {
+					return false, totalSize
+				}
+				break
+			}
+		}
+
+		if chunkWritten == 0 {
+			if totalSize == 0 && offset > 0 {
+				return true, offset
+			}
+			return false, totalSize
+		}
+		if totalSize == 0 && chunkWritten < expectedChunk {
+			return true, offset
+		}
+		if totalSize > 0 && offset >= totalSize {
+			return true, totalSize
+		}
+	}
 }

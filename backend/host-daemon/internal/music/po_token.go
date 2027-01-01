@@ -78,16 +78,25 @@ type potInFlightCall struct {
 	err     error
 }
 
-type potTokenCache struct {
-	mu       sync.RWMutex
-	entries  map[string]potCacheEntry
-	order    []string
-	inFlight map[string]*potInFlightCall
-
-	visitorMu      sync.RWMutex
-	visitorData    string
-	visitorExpires time.Time
+type potVisitorCall struct {
+	done chan struct{}
+	val  string
 }
+
+type potTokenCache struct {
+	mu                sync.RWMutex
+	entries           map[string]potCacheEntry
+	order             []string
+	inFlight          map[string]*potInFlightCall
+	providerDownUntil time.Time
+
+	visitorMu       sync.Mutex
+	visitorData     string
+	visitorExpires  time.Time
+	visitorInFlight *potVisitorCall
+}
+
+const potProviderDownBackoff = 15 * time.Second
 
 var globalPotCache = &potTokenCache{
 	entries:  make(map[string]potCacheEntry),
@@ -99,11 +108,32 @@ func (c *potTokenCache) resetForTest() {
 	c.entries = make(map[string]potCacheEntry)
 	c.order = nil
 	c.inFlight = make(map[string]*potInFlightCall)
+	c.providerDownUntil = time.Time{}
 	c.mu.Unlock()
 	c.visitorMu.Lock()
 	c.visitorData = ""
 	c.visitorExpires = time.Time{}
+	c.visitorInFlight = nil
 	c.visitorMu.Unlock()
+}
+
+func (c *potTokenCache) isProviderBackedOff(now time.Time) bool {
+	c.mu.RLock()
+	until := c.providerDownUntil
+	c.mu.RUnlock()
+	return !until.IsZero() && now.Before(until)
+}
+
+func (c *potTokenCache) markProviderDown(now time.Time) {
+	c.mu.Lock()
+	c.providerDownUntil = now.Add(potProviderDownBackoff)
+	c.mu.Unlock()
+}
+
+func (c *potTokenCache) clearProviderDown() {
+	c.mu.Lock()
+	c.providerDownUntil = time.Time{}
+	c.mu.Unlock()
 }
 
 func (c *potTokenCache) get(key string, now time.Time) (PoTokenPayload, bool) {
@@ -143,23 +173,39 @@ func (c *potTokenCache) set(key string, payload PoTokenPayload, expiresAt time.T
 
 func (c *potTokenCache) getVisitorData(ctx context.Context) string {
 	now := time.Now()
-	c.visitorMu.RLock()
+	c.visitorMu.Lock()
 	if c.visitorData != "" && now.Before(c.visitorExpires) {
 		v := c.visitorData
-		c.visitorMu.RUnlock()
+		c.visitorMu.Unlock()
 		return v
 	}
-	c.visitorMu.RUnlock()
-
-	v, err := potVisitorFetchFn(ctx)
-	if err != nil || v == "" {
-		return ""
+	if existing := c.visitorInFlight; existing != nil {
+		c.visitorMu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.val
+		case <-ctx.Done():
+			return ""
+		}
 	}
-	c.visitorMu.Lock()
-	c.visitorData = v
-	c.visitorExpires = now.Add(visitorDataTTL)
+	call := &potVisitorCall{done: make(chan struct{})}
+	c.visitorInFlight = call
+	fetchFn := potVisitorFetchFn
 	c.visitorMu.Unlock()
-	return v
+
+	v, err := fetchFn(ctx)
+	c.visitorMu.Lock()
+	if err == nil && v != "" {
+		c.visitorData = v
+		c.visitorExpires = time.Now().Add(visitorDataTTL)
+		call.val = v
+	}
+	if c.visitorInFlight == call {
+		c.visitorInFlight = nil
+	}
+	c.visitorMu.Unlock()
+	close(call.done)
+	return call.val
 }
 
 func fetchSwVisitorData(ctx context.Context) (string, error) {
@@ -306,6 +352,11 @@ func HandleGetPoToken(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(cached)
 			return
 		}
+		if globalPotCache.isProviderBackedOff(now) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "pot_provider_unavailable"})
+			return
+		}
 	}
 
 	// Singleflight deduplication per key (bypassed keys still coalesce concurrent refreshes).
@@ -350,11 +401,13 @@ func HandleGetPoToken(w http.ResponseWriter, r *http.Request) {
 	payload, exp, err := requestBgutilPot(r.Context(), contentBinding, forceRefresh)
 	if err != nil {
 		log.Printf("music: po-token provider unavailable (binding=%s): %v", bindingType, err)
+		globalPotCache.markProviderDown(time.Now().UTC())
 		call.err = err
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "pot_provider_unavailable"})
 		return
 	}
+	globalPotCache.clearProviderDown()
 	payload.VisitorData = visitorData
 	payload.BindingType = bindingType
 

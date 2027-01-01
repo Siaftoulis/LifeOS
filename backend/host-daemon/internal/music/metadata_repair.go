@@ -94,41 +94,46 @@ var (
 	repairRunMu     sync.Mutex
 	repairStateMu   sync.Mutex
 	repairLastRun   *RepairResult
+	repairWorkerOnce sync.Once
 )
 
 // StartMetadataRepairWorker scans the library once per version marker, in the
 // background, so old wrong tags heal after a deploy without blocking startup.
 func StartMetadataRepairWorker() {
-	go func() {
-		select {
-		case <-time.After(metadataRepairStartup):
-		}
-		if DB == nil {
-			return
-		}
-		if err := ensureRepairTable(); err != nil {
-			log.Printf("music metadata repair: table: %v", err)
-			return
-		}
-		if metadataRepairDone() {
-			return
-		}
-		log.Printf("music metadata repair: starting automatic scan (%s)", metadataRepairVersion)
-		res, err := RunMetadataRepair(context.Background(), RepairOptions{})
-		if err != nil {
-			log.Printf("music metadata repair failed: %v", err)
-			return
-		}
-		log.Printf("music metadata repair: scanned=%d changed=%d covers_reset=%d failed=%d",
-			res.Scanned, res.Changed, res.Covers, res.Failed)
-	}()
+	repairWorkerOnce.Do(func() {
+		go func() {
+			select {
+			case <-time.After(metadataRepairStartup):
+			}
+			db := getDBSafe()
+			if db == nil {
+				return
+			}
+			if err := ensureRepairTable(); err != nil {
+				log.Printf("music metadata repair: table: %v", err)
+				return
+			}
+			if metadataRepairDone() {
+				return
+			}
+			log.Printf("music metadata repair: starting automatic scan (%s)", metadataRepairVersion)
+			res, err := RunMetadataRepair(context.Background(), RepairOptions{})
+			if err != nil {
+				log.Printf("music metadata repair failed: %v", err)
+				return
+			}
+			log.Printf("music metadata repair: scanned=%d changed=%d covers_reset=%d failed=%d",
+				res.Scanned, res.Changed, res.Covers, res.Failed)
+		}()
+	})
 }
 
 func ensureRepairTable() error {
-	if DB == nil {
+	db := getDBSafe()
+	if db == nil {
 		return nil
 	}
-	_, err := DB.Exec(`CREATE TABLE IF NOT EXISTS music_metadata_repair (
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS music_metadata_repair (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		version TEXT NOT NULL,
 		scanned INTEGER NOT NULL DEFAULT 0,
@@ -139,21 +144,23 @@ func ensureRepairTable() error {
 }
 
 func metadataRepairDone() bool {
-	if DB == nil {
+	db := getDBSafe()
+	if db == nil {
 		return true
 	}
 	var version string
-	if err := DB.QueryRow("SELECT version FROM music_metadata_repair WHERE id = 1").Scan(&version); err != nil {
+	if err := db.QueryRow("SELECT version FROM music_metadata_repair WHERE id = 1").Scan(&version); err != nil {
 		return false
 	}
 	return version == metadataRepairVersion
 }
 
 func markMetadataRepairDone(res RepairResult) {
-	if DB == nil {
+	db := getDBSafe()
+	if db == nil {
 		return
 	}
-	_, err := DB.Exec(`INSERT INTO music_metadata_repair (id, version, scanned, changed, ran_at)
+	_, err := db.Exec(`INSERT INTO music_metadata_repair (id, version, scanned, changed, ran_at)
 		VALUES (1, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET version=excluded.version, scanned=excluded.scanned,
 		changed=excluded.changed, ran_at=excluded.ran_at`,

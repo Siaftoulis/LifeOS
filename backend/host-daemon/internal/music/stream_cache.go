@@ -131,15 +131,31 @@ var (
 	bridgeLastErr     error
 	bridgeAliveFn     = defaultIsBridgeAlive
 	bridgeNowFn       = time.Now
+	bridgeHealthHTTP  = &http.Client{
+		Timeout: 600 * time.Millisecond,
+		Transport: &http.Transport{
+			MaxIdleConns:        8,
+			MaxIdleConnsPerHost: 4,
+			IdleConnTimeout:     30 * time.Second,
+		},
+	}
+	bridgeQueryHTTP = &http.Client{
+		Timeout: 8 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     60 * time.Second,
+		},
+	}
 )
 
 func defaultIsBridgeAlive() bool {
-	client := &http.Client{Timeout: 600 * time.Millisecond}
-	resp, err := client.Get(bridgeURL + "/health")
+	resp, err := bridgeHealthHTTP.Get(bridgeURL + "/health")
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return resp.StatusCode == http.StatusOK
 }
 
@@ -168,24 +184,32 @@ func resetBridgeFailureLocked() {
 }
 
 // ensureNewPipeBridge verifies that the in-memory JVM bridge is listening on port 18785.
-// Failed starts apply exponential backoff and a negative cache so repeated requests do not
-// stall for 5s each. Spawned child processes are always reaped in a background goroutine.
+// Failed starts apply exponential backoff and a negative cache checked BEFORE any health
+// probe so repeated rapid skips never stall waiting on a dead loopback port.
 func ensureNewPipeBridge() error {
+	bridgeLaunchMu.Lock()
+	if !bridgeNextAttempt.IsZero() && bridgeNowFn().Before(bridgeNextAttempt) && bridgeLastErr != nil {
+		err := fmt.Errorf("newpipe-bridge backoff active: %w", bridgeLastErr)
+		bridgeLaunchMu.Unlock()
+		return err
+	}
+	bridgeLaunchMu.Unlock()
+
 	if isBridgeAlive() {
 		bridgeLaunchMu.Lock()
 		resetBridgeFailureLocked()
 		bridgeLaunchMu.Unlock()
 		return nil
 	}
+
 	bridgeLaunchMu.Lock()
 	defer bridgeLaunchMu.Unlock()
+	if !bridgeNextAttempt.IsZero() && bridgeNowFn().Before(bridgeNextAttempt) && bridgeLastErr != nil {
+		return fmt.Errorf("newpipe-bridge backoff active: %w", bridgeLastErr)
+	}
 	if isBridgeAlive() {
 		resetBridgeFailureLocked()
 		return nil
-	}
-
-	if !bridgeNextAttempt.IsZero() && bridgeNowFn().Before(bridgeNextAttempt) && bridgeLastErr != nil {
-		return fmt.Errorf("newpipe-bridge backoff active: %w", bridgeLastErr)
 	}
 
 	jarPath := os.Getenv("NEWPIPE_BRIDGE_JAR")
@@ -345,9 +369,11 @@ var (
 )
 
 type inFlightResolve struct {
-	done chan struct{}
-	item StreamCacheItem
-	err  error
+	done          chan struct{}
+	item          StreamCacheItem
+	err           error
+	waiters       int
+	resolveCancel context.CancelFunc
 }
 
 func codecFromMimeType(mimeType string, itag int) string {
@@ -375,8 +401,7 @@ func resolveViaNewPipeBridge(ctx context.Context, videoID string) (StreamCacheIt
 		return StreamCacheItem{}, err
 	}
 
-	client := &http.Client{Timeout: 8 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := bridgeQueryHTTP.Do(req)
 	if err != nil {
 		return StreamCacheItem{}, fmt.Errorf("bridge query failed: %w", err)
 	}
@@ -386,7 +411,7 @@ func resolveViaNewPipeBridge(ctx context.Context, videoID string) (StreamCacheIt
 		return StreamCacheItem{}, fmt.Errorf("bridge returned HTTP %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
 		return StreamCacheItem{}, fmt.Errorf("read bridge response: %w", err)
 	}
@@ -508,6 +533,9 @@ func ResolveAudioStreamReliable(ctx context.Context, videoID string) (StreamCach
 }
 
 func resolveAudioStreamInternal(ctx context.Context, videoID string, forceReliable bool) (StreamCacheItem, error) {
+	if err := ctx.Err(); err != nil {
+		return StreamCacheItem{}, err
+	}
 	if !forceReliable {
 		if cached, ok := GlobalStreamCache.Get(videoID); ok {
 			return cached, nil
@@ -519,59 +547,85 @@ func resolveAudioStreamInternal(ctx context.Context, videoID string, forceReliab
 		flightKey = "reliable:" + videoID
 	}
 
-	// Singleflight deduplication so concurrent client/precache requests share one resolve.
+	// Waiter-counted singleflight deduplication:
+	// - Concurrent callers share one resolve.
+	// - If one caller cancels while others still wait, the resolve continues.
+	// - If ALL callers cancel (e.g. rapid track skipping), resolveCancel() fires
+	//   immediately to kill any orphaned yt-dlp subprocess and free ytDlpSlots.
 	resolveInFlightMu.Lock()
-	if existing, ok := resolveInFlight[flightKey]; ok {
-		resolveInFlightMu.Unlock()
-		select {
-		case <-existing.done:
-			return existing.item, existing.err
-		case <-ctx.Done():
-			return StreamCacheItem{}, ctx.Err()
+	call, exists := resolveInFlight[flightKey]
+	if !exists {
+		resolveCtx, resolveCancel := context.WithTimeout(context.Background(), 25*time.Second)
+		call = &inFlightResolve{
+			done:          make(chan struct{}),
+			waiters:       1,
+			resolveCancel: resolveCancel,
 		}
+		resolveInFlight[flightKey] = call
+		t1 := tier1ResolveFn
+		t2 := tier2ResolveFn
+		go func() {
+			defer func() {
+				resolveCancel()
+				resolveInFlightMu.Lock()
+				if resolveInFlight[flightKey] == call {
+					delete(resolveInFlight, flightKey)
+				}
+				resolveInFlightMu.Unlock()
+				close(call.done)
+			}()
+
+			if !forceReliable {
+				if cached, ok := GlobalStreamCache.Get(videoID); ok {
+					call.item = cached
+					return
+				}
+			}
+
+			var errs []string
+			if !forceReliable {
+				if item, err := t1(resolveCtx, videoID); err == nil && item.URL != "" {
+					GlobalStreamCache.Set(videoID, item)
+					call.item = item
+					return
+				} else if err != nil {
+					errs = append(errs, "bridge: "+err.Error())
+				}
+			}
+
+			if resolveCtx.Err() != nil {
+				call.err = resolveCtx.Err()
+				return
+			}
+
+			if item, err := t2(resolveCtx, videoID); err == nil && item.URL != "" {
+				log.Printf("music: resolved %s via yt-dlp (itag=%d, codec=%s)", videoID, item.Itag, item.StreamType)
+				GlobalStreamCache.Set(videoID, item)
+				call.item = item
+				return
+			} else if err != nil {
+				errs = append(errs, "yt-dlp: "+err.Error())
+			}
+
+			call.err = fmt.Errorf("all stream resolvers failed for %s (%s)", videoID, strings.Join(errs, "; "))
+		}()
+	} else {
+		call.waiters++
 	}
-	call := &inFlightResolve{done: make(chan struct{})}
-	resolveInFlight[flightKey] = call
 	resolveInFlightMu.Unlock()
 
-	defer func() {
+	select {
+	case <-call.done:
+		return call.item, call.err
+	case <-ctx.Done():
 		resolveInFlightMu.Lock()
-		delete(resolveInFlight, flightKey)
+		call.waiters--
+		shouldCancel := call.waiters <= 0
+		cancelFn := call.resolveCancel
 		resolveInFlightMu.Unlock()
-		close(call.done)
-	}()
-
-	if !forceReliable {
-		if cached, ok := GlobalStreamCache.Get(videoID); ok {
-			call.item = cached
-			return cached, nil
+		if shouldCancel && cancelFn != nil {
+			cancelFn()
 		}
+		return StreamCacheItem{}, ctx.Err()
 	}
-
-	resolveCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
-
-	var errs []string
-
-	if !forceReliable {
-		if item, err := tier1ResolveFn(resolveCtx, videoID); err == nil && item.URL != "" {
-			GlobalStreamCache.Set(videoID, item)
-			call.item = item
-			return item, nil
-		} else if err != nil {
-			errs = append(errs, "bridge: "+err.Error())
-		}
-	}
-
-	if item, err := tier2ResolveFn(resolveCtx, videoID); err == nil && item.URL != "" {
-		log.Printf("music: resolved %s via yt-dlp (itag=%d, codec=%s)", videoID, item.Itag, item.StreamType)
-		GlobalStreamCache.Set(videoID, item)
-		call.item = item
-		return item, nil
-	} else if err != nil {
-		errs = append(errs, "yt-dlp: "+err.Error())
-	}
-
-	call.err = fmt.Errorf("all stream resolvers failed for %s (%s)", videoID, strings.Join(errs, "; "))
-	return StreamCacheItem{}, call.err
 }

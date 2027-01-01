@@ -4,6 +4,7 @@ import 'package:lifeos_client/core/music_playback/playback_controller.dart';
 import 'package:lifeos_client/core/music_playback/playback_models.dart';
 import 'package:lifeos_client/core/repositories/models/music_models.dart';
 import 'package:lifeos_client/core/repositories/music_repository.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 PlaybackItem _item(String id, String title, {String artist = 'Artist'}) {
   return PlaybackItem(
@@ -26,6 +27,7 @@ MusicTrack _track(String id, String title, {String artist = 'Artist'}) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues({});
 
   final pc = PlaybackController.instance;
   final repo = MusicRepository.instance;

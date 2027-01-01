@@ -261,9 +261,12 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
     ));
   }
 
+  int _loadGen = 0;
+
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     _abortPendingLoad();
+    final loadGen = ++_loadGen;
     _mediaOpened = false;
     _hadLoadError = false;
     _loadingUri = _extractUri(request.audioSourceMessage, request.initialIndex ?? 0);
@@ -288,6 +291,9 @@ class LifeOSMediaKitPlayer extends AudioPlayerPlatform {
     } else {
       final playable = _convertAudioSourceIntoMediaKit(request.audioSourceMessage);
       await _player.open(playable, play: _playing);
+    }
+    if (loadGen != _loadGen) {
+      return LoadResponse(duration: null);
     }
     _mediaOpened = true;
 

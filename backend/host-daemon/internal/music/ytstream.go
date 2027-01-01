@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,12 +23,19 @@ var (
 	resolveAudioStreamFn         = ResolveAudioStream
 	resolveAudioStreamReliableFn = ResolveAudioStreamReliable
 	isGoogleVideoURLFn           = defaultIsGoogleVideoURL
+	enrichMetadataWithHintFn     = EnrichMetadataWithHint
 	googleVideoChunkSize   int64 = 2 * 1024 * 1024
 	upstreamHTTPClient           = &http.Client{
 		Transport: &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			MaxIdleConns:          100,
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   5 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			TLSHandshakeTimeout:   5 * time.Second,
+			MaxIdleConns:          128,
 			MaxIdleConnsPerHost:   16,
+			MaxConnsPerHost:       64,
 			IdleConnTimeout:       60 * time.Second,
 			ResponseHeaderTimeout: 10 * time.Second,
 		},
@@ -108,12 +116,6 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !resolveRateLimiter.allow(clientIP(r)) {
-		w.Header().Set("Retry-After", "2")
-		http.Error(w, `{"error":"Too many requests"}`, http.StatusTooManyRequests)
-		return
-	}
-
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if id == "" {
 		http.Error(w, `{"error":"Missing video id"}`, http.StatusBadRequest)
@@ -124,9 +126,28 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	cacheOnly := r.URL.Query().Get("cache_only") == "1"
+	metadataOnly := r.URL.Query().Get("metadata_only") == "1"
+	ip := clientIP(r)
+
+	// Lightweight sub-ms cache checks and metadata lookups use the generous
+	// fastMetaRateLimiter so rapid cover swiping / skipping never triggers HTTP 429.
+	if cacheOnly || metadataOnly {
+		if !fastMetaRateLimiter.allow(ip) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, `{"error":"Too many requests"}`, http.StatusTooManyRequests)
+			return
+		}
+	}
+
 	// Serve tracks already stored in the daemon's local library immediately
 	// without invoking YouTube stream resolution or background prefetch.
 	if localPath, _, ok := lookupLocalLibraryTrack(r.Context(), id); ok {
+		if !cacheOnly && !metadataOnly && !fastMetaRateLimiter.allow(ip) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, `{"error":"Too many requests"}`, http.StatusTooManyRequests)
+			return
+		}
 		var enrichedCover, enrichedAlbum, enrichedGenre string
 		var enrichedYear int
 		if DB != nil {
@@ -167,7 +188,7 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, diskCached := cachedStreamFileUsable(cacheFilePath)
-	if r.URL.Query().Get("cache_only") == "1" {
+	if cacheOnly {
 		if diskCached {
 			json.NewEncoder(w).Encode(map[string]any{
 				"url":             SignStreamURL(fmt.Sprintf("/api/v1/music/ytstream/stream?id=%s&proxy=true", id), id, 4*time.Hour),
@@ -194,7 +215,7 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 
 	// Metadata-only fast path: enriches tags without resolving an audio stream
 	// on the server (used when the device is already streaming directly via InnerTube).
-	if r.URL.Query().Get("metadata_only") == "1" {
+	if metadataOnly {
 		enrichedCover, enrichedAlbum, enrichedGenre, enrichedYear := enrichTrackFields(r.Context(), id, title, artist, albumHint, false)
 		resp := map[string]any{
 			"id":              id,
@@ -215,6 +236,12 @@ func HandleResolveStreamURL(w http.ResponseWriter, r *http.Request) {
 			resp["year"] = enrichedYear
 		}
 		json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	if !resolveRateLimiter.allow(ip) {
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, `{"error":"Too many requests"}`, http.StatusTooManyRequests)
 		return
 	}
 
@@ -276,6 +303,97 @@ func isLowResCoverURL(u string) bool {
 		strings.Contains(lower, "/default.")
 }
 
+type enrichCacheEntry struct {
+	meta      EnrichedMetadata
+	expiresAt time.Time
+}
+
+type enrichInFlightCall struct {
+	done chan struct{}
+	meta EnrichedMetadata
+}
+
+const (
+	enrichCacheMaxEntries = 512
+	enrichCacheHitTTL     = 30 * time.Minute
+	enrichCacheMissTTL    = 5 * time.Minute
+)
+
+var (
+	enrichCacheMu    sync.Mutex
+	enrichCache      = make(map[string]enrichCacheEntry)
+	enrichCacheOrder []string
+	enrichInFlight   = make(map[string]*enrichInFlightCall)
+)
+
+func resetEnrichCacheForTest() {
+	enrichCacheMu.Lock()
+	enrichCache = make(map[string]enrichCacheEntry)
+	enrichCacheOrder = nil
+	enrichInFlight = make(map[string]*enrichInFlightCall)
+	enrichCacheMu.Unlock()
+}
+
+func enrichMetadataCached(ctx context.Context, id, title, artist, albumHint string) EnrichedMetadata {
+	key := id + "|" + strings.ToLower(strings.TrimSpace(title)) + "|" + strings.ToLower(strings.TrimSpace(artist))
+	now := time.Now()
+
+	enrichCacheMu.Lock()
+	if entry, ok := enrichCache[key]; ok {
+		if now.Before(entry.expiresAt) {
+			enrichCacheMu.Unlock()
+			return entry.meta
+		}
+		delete(enrichCache, key)
+	}
+	if existing, ok := enrichInFlight[key]; ok {
+		enrichCacheMu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.meta
+		case <-ctx.Done():
+			return EnrichedMetadata{}
+		}
+	}
+	call := &enrichInFlightCall{done: make(chan struct{})}
+	enrichInFlight[key] = call
+	enrichCacheMu.Unlock()
+
+	defer func() {
+		enrichCacheMu.Lock()
+		delete(enrichInFlight, key)
+		enrichCacheMu.Unlock()
+		close(call.done)
+	}()
+
+	enrichCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	meta := enrichMetadataWithHintFn(enrichCtx, title, artist, albumHint)
+	cancel()
+
+	ttl := enrichCacheMissTTL
+	if meta.CoverArtURL != "" || meta.Album != "" || meta.Genre != "" || meta.Year > 0 {
+		ttl = enrichCacheHitTTL
+	}
+
+	enrichCacheMu.Lock()
+	if _, exists := enrichCache[key]; !exists {
+		if len(enrichCacheOrder) >= enrichCacheMaxEntries {
+			oldest := enrichCacheOrder[0]
+			enrichCacheOrder = enrichCacheOrder[1:]
+			delete(enrichCache, oldest)
+		}
+		enrichCacheOrder = append(enrichCacheOrder, key)
+	}
+	enrichCache[key] = enrichCacheEntry{
+		meta:      meta,
+		expiresAt: time.Now().Add(ttl),
+	}
+	enrichCacheMu.Unlock()
+
+	call.meta = meta
+	return meta
+}
+
 func enrichTrackFields(ctx context.Context, id, title, artist, albumHint string, skipEnrich bool) (cover, album, genre string, year int) {
 	if DB != nil {
 		_ = DB.QueryRowContext(ctx,
@@ -289,9 +407,7 @@ func enrichTrackFields(ctx context.Context, id, title, artist, albumHint string,
 	}
 	lowRes := isLowResCoverURL(cover)
 	if !skipEnrich && (lowRes || genre == "" || effectiveAlbum == "") && (title != "" || artist != "") {
-		enrichCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
-		meta := EnrichMetadataWithHint(enrichCtx, title, artist, effectiveAlbum)
-		cancel()
+		meta := enrichMetadataCached(ctx, id, title, artist, effectiveAlbum)
 		if lowRes && meta.CoverArtURL != "" {
 			cover = meta.CoverArtURL
 			if DB != nil {

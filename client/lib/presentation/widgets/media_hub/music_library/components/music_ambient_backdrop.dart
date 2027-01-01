@@ -46,7 +46,7 @@ class MusicAmbientBackdrop extends StatelessWidget {
             Positioned.fill(
               child: RepaintBoundary(
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 420),
+                  duration: const Duration(milliseconds: 220),
                   layoutBuilder: (currentChild, previousChildren) {
                     return Stack(
                       fit: StackFit.expand,

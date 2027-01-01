@@ -37,12 +37,50 @@ type recCacheEntry struct {
 	expiresAt time.Time
 }
 
+type recInFlightCall struct {
+	done   chan struct{}
+	tracks []RecommendedTrack
+	err    error
+}
+
 var (
-	recMu    sync.RWMutex
-	recCache = make(map[string]recCacheEntry)
+	recMu       sync.RWMutex
+	recCache    = make(map[string]recCacheEntry)
+	recInFlight = make(map[string]*recInFlightCall)
 )
 
-const recCacheTTL = 30 * time.Minute
+const (
+	recCacheTTL        = 30 * time.Minute
+	recCacheMaxEntries = 256
+)
+
+func storeRecCacheLocked(key string, tracks []RecommendedTrack) {
+	now := time.Now()
+	if len(recCache) >= recCacheMaxEntries {
+		for k, v := range recCache {
+			if now.After(v.expiresAt) {
+				delete(recCache, k)
+			}
+		}
+		if len(recCache) >= recCacheMaxEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, v := range recCache {
+				if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v.expiresAt
+				}
+			}
+			if oldestKey != "" {
+				delete(recCache, oldestKey)
+			}
+		}
+	}
+	recCache[key] = recCacheEntry{
+		tracks:    tracks,
+		expiresAt: now.Add(recCacheTTL),
+	}
+}
 
 // FetchYouTubeMusicRadio queries YouTube Music's algorithmic radio list (RDAMVM<seedID>)
 // with fallback to standard YouTube radio (RD<seedID>), returning enriched tracks.
@@ -70,21 +108,54 @@ func FetchYouTubeMusicRadioVibe(ctx context.Context, seedID, seedArtist, seedGen
 		cacheKey = fmt.Sprintf("%s:%s:%s:%s", seedID, seedArtist, seedGenre, seedTitle)
 	}
 
-	// 1. Check in-memory cache
-	recMu.RLock()
+	// 1. Check in-memory cache + singleflight deduplication
+	recMu.Lock()
 	entry, ok := recCache[cacheKey]
 	if !ok && cacheKey != seedID {
 		entry, ok = recCache[seedID]
 	}
 	if ok && time.Now().Before(entry.expiresAt) {
-		recMu.RUnlock()
+		recMu.Unlock()
 		if len(entry.tracks) > limit {
 			return entry.tracks[:limit], nil
 		}
 		return entry.tracks, nil
 	}
-	recMu.RUnlock()
+	if existing, inflight := recInFlight[cacheKey]; inflight {
+		recMu.Unlock()
+		select {
+		case <-existing.done:
+			if existing.err != nil {
+				return nil, existing.err
+			}
+			if len(existing.tracks) > limit {
+				return existing.tracks[:limit], nil
+			}
+			return existing.tracks, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &recInFlightCall{done: make(chan struct{})}
+	recInFlight[cacheKey] = call
+	recMu.Unlock()
 
+	tracks, err := fetchYouTubeMusicRadioVibeUncached(ctx, cacheKey, seedID, seedArtist, seedGenre, seedTitle, limit)
+
+	recMu.Lock()
+	call.tracks = tracks
+	call.err = err
+	if err == nil && len(tracks) > 0 {
+		storeRecCacheLocked(cacheKey, tracks)
+	}
+	delete(recInFlight, cacheKey)
+	recMu.Unlock()
+	close(call.done)
+
+	return tracks, err
+}
+
+func fetchYouTubeMusicRadioVibeUncached(ctx context.Context, cacheKey, seedID, seedArtist, seedGenre, seedTitle string, limit int) ([]RecommendedTrack, error) {
 	// 1b. Fast sub-second YouTube Music InnerTube /next radio (avoids yt-dlp subprocess latency)
 	if len(seedID) == 11 {
 		fastCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -94,12 +165,6 @@ func FetchYouTubeMusicRadioVibe(ctx context.Context, seedID, seedArtist, seedGen
 			if len(fastTracks) > limit {
 				fastTracks = fastTracks[:limit]
 			}
-			recMu.Lock()
-			recCache[cacheKey] = recCacheEntry{
-				tracks:    fastTracks,
-				expiresAt: time.Now().Add(recCacheTTL),
-			}
-			recMu.Unlock()
 			return fastTracks, nil
 		}
 	}
@@ -297,14 +362,6 @@ func FetchYouTubeMusicRadioVibe(ctx context.Context, seedID, seedArtist, seedGen
 		}
 		results = append(results, sc.track)
 	}
-
-	// 6. Save into cache
-	recMu.Lock()
-	recCache[cacheKey] = recCacheEntry{
-		tracks:    results,
-		expiresAt: time.Now().Add(recCacheTTL),
-	}
-	recMu.Unlock()
 
 	return results, nil
 }

@@ -199,6 +199,9 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
   int _lastSyncedQueueIndex = -1;
   int _coverSyncGen = 0;
   bool _isSyncingCoverPage = false;
+  bool _isUserScrollingCover = false;
+  int _edgeSwipeDirection = 0;
+  bool _lastIsCurrentDownloaded = false;
   final ValueNotifier<double> _dragOffsetNotifier = ValueNotifier<double>(0.0);
   bool _isDraggingDismiss = false;
   String _lastNotifiedTrackId = '';
@@ -308,6 +311,8 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     final old = _coverPageController;
     _coverSyncGen++;
     _isSyncingCoverPage = false;
+    _isUserScrollingCover = false;
+    _edgeSwipeDirection = 0;
     _coverPageController = PageController(
       initialPage: safePage,
       viewportFraction: 0.90,
@@ -328,10 +333,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     int retryCount = 0,
   }) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _cardMode != NowPlayingCardMode.artwork) return;
+      if (!mounted ||
+          _cardMode != NowPlayingCardMode.artwork ||
+          _isUserScrollingCover) {
+        return;
+      }
       final qLen = _effectiveQueue.length;
       final idx = _effectiveQueueIndex;
-      if (qLen <= 1 || idx < 0 || idx >= qLen) return;
+      if (qLen <= 0 || idx < 0 || idx >= qLen) return;
       final ctrl = _coverPageController;
       if (!ctrl.hasClients || ctrl.positions.length != 1) {
         if (retryCount < 6) {
@@ -361,7 +370,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
         ctrl
             .animateToPage(
               idx,
-              duration: const Duration(milliseconds: 280),
+              duration: const Duration(milliseconds: 240),
               curve: Curves.easeOutCubic,
             )
             .whenComplete(() {
@@ -415,6 +424,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     _lastNotifiedStreamType = PlaybackController.instance.activeStreamType;
     _lastNotifiedQueueLen = _effectiveQueue.length;
     _lastNotifiedQueueSignature = _computeQueueSignature(_effectiveQueue);
+    _lastIsCurrentDownloaded = _isCurrentDownloaded;
     _rebindPlayerStream();
     PlaybackController.instance.addListener(_onPlaybackChanged);
     MusicRepository.instance.tracks.addListener(_onTracksChanged);
@@ -445,12 +455,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     final idx = _effectiveQueueIndex;
     final qLen = q.length;
     final qSig = _computeQueueSignature(q);
-    final crossedCarouselBoundary =
-        (_lastNotifiedQueueLen <= 1 && qLen > 1) ||
-            (_lastNotifiedQueueLen > 1 && qLen <= 1);
+    // PageView.builder is mounted for any non-empty queue, so growing 1 -> N
+    // when Infinite Radio appends tracks NEVER destroys or flashes the cover.
+    final crossedEmptyBoundary =
+        (_lastNotifiedQueueLen <= 0 && qLen > 0) ||
+            (_lastNotifiedQueueLen > 0 && qLen <= 0);
     final queueFirstChanged =
-        qLen > 1 &&
-        _lastNotifiedQueueLen > 1 &&
+        qLen > 0 &&
+        _lastNotifiedQueueLen > 0 &&
         _lastNotifiedQueueSignature.isNotEmpty &&
         qSig != _lastNotifiedQueueSignature &&
         _lastNotifiedQueueSignature.split(':').elementAtOrNull(1) !=
@@ -464,11 +476,14 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
               _coverPageController.initialPage.toDouble())
           .round();
     }
-    final pageDrifted =
-        attachedPage != null && attachedPage != idx && !_isSyncingCoverPage;
-    final needsPageSync = qLen > 1 &&
+    final pageDrifted = attachedPage != null &&
+        attachedPage != idx &&
+        !_isSyncingCoverPage &&
+        !_isUserScrollingCover;
+    final needsPageSync = qLen > 0 &&
         idx >= 0 &&
         idx < qLen &&
+        !_isUserScrollingCover &&
         (idx != _lastSyncedQueueIndex || pageDrifted);
 
     final nextTrackId = _activeTrackId;
@@ -493,7 +508,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
         playerSwapped;
 
     final shouldRecreateController =
-        (crossedCarouselBoundary && qLen > 1) || queueFirstChanged;
+        (crossedEmptyBoundary && qLen > 0) || queueFirstChanged;
 
     if (changed) {
       _lastNotifiedTrackId = nextTrackId;
@@ -507,6 +522,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
       _lastNotifiedStreamType = streamType;
       _lastNotifiedQueueLen = qLen;
       _lastNotifiedQueueSignature = qSig;
+      _lastIsCurrentDownloaded = _isCurrentDownloaded;
       setState(() {
         _isShuffle = nextShuffle;
         _repeat = nextRepeat;
@@ -523,7 +539,11 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
 
   void _onTracksChanged() {
     if (!mounted) return;
-    setState(() {});
+    final nowDownloaded = _isCurrentDownloaded;
+    if (nowDownloaded != _lastIsCurrentDownloaded) {
+      _lastIsCurrentDownloaded = nowDownloaded;
+      setState(() {});
+    }
   }
 
   void _syncVisualizerWithPlayer(PlayerState state) {
@@ -760,9 +780,9 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     }
   }
 
-  void _handlePrev() {
+  void _handlePrev({bool forcePreviousTrack = false}) {
     if (PlaybackController.instance.isAvailable) {
-      PlaybackController.instance.previous();
+      PlaybackController.instance.previous(forcePreviousTrack: forcePreviousTrack);
     } else {
       widget.onPrev();
     }
@@ -1834,7 +1854,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
                       _handleNext();
                       _showFeedback('Next Track', Icons.skip_next_rounded);
                     } else if (details.primaryVelocity! > 200) {
-                      _handlePrev();
+                      _handlePrev(forcePreviousTrack: true);
                       _showFeedback('Previous Track', Icons.skip_previous_rounded);
                     }
                   }
@@ -1864,7 +1884,7 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
     switch (_cardMode) {
       case NowPlayingCardMode.artwork:
         final queue = _effectiveQueue;
-        if (queue.length <= 1) {
+        if (queue.isEmpty) {
           return SizedBox(
             key: ValueKey('artwork_single_${_activeTrackId}_$_activeThumbnail'),
             width: cardSize,
@@ -1872,7 +1892,8 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
             child: MusicCoverArt(
               url: _activeThumbnail,
               trackId: _activeTrackId,
-              filePath: _activeItem?.filePath ?? MusicRepository.instance.offlineFilePath(_activeTrackId),
+              filePath: _activeItem?.filePath ??
+                  MusicRepository.instance.offlineFilePath(_activeTrackId),
               size: cardSize,
               borderRadius: 10,
               fallback: _buildFallbackArt(skin),
@@ -1880,74 +1901,149 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
           );
         }
 
-        // Real 1:1 scroll-linked horizontal cover carousel with scale & opacity depth.
+        // Real 1:1 scroll-linked horizontal cover carousel for ANY non-empty queue
+        // (including 1-track queues so radio expansion never swaps/flashes the widget
+        // and edge overscroll smoothly triggers Next/Radio or Previous/Repeat).
         final ctrl = _coverPageController;
         return SizedBox(
           key: ValueKey('artwork_carousel_$_pageControllerRevision'),
           width: double.infinity,
           height: cardSize + 8,
-          child: PageView.builder(
-            controller: ctrl,
-            physics: const BouncingScrollPhysics(parent: PageScrollPhysics()),
-            itemCount: queue.length,
-            onPageChanged: (idx) {
-              if (!mounted || !identical(ctrl, _coverPageController)) return;
-              if (_isSyncingCoverPage || idx == _effectiveQueueIndex) return;
-              _lastSyncedQueueIndex = idx;
-              if (widget.onPlayIndex != null) {
-                widget.onPlayIndex!(idx);
-              } else {
-                PlaybackController.instance.playIndex(idx);
-              }
-            },
-            itemBuilder: (context, idx) {
-              final item = queue[idx];
-              final repoThumb = item.thumbnail.trim().isNotEmpty
-                  ? item.thumbnail
-                  : (MusicRepository.instance.getTrackMetadata(item.id)?.thumbnail ?? '');
-              final effectiveThumb = repoThumb.trim().isNotEmpty
-                  ? repoThumb
-                  : PlaybackController.fallbackThumbnailForItem(item);
-              return AnimatedBuilder(
-                key: ValueKey('cover_page_${item.id}_${effectiveThumb}_$idx'),
-                animation: ctrl,
-                builder: (context, child) {
-                  double page = ctrl.initialPage.toDouble();
-                  if (ctrl.hasClients &&
-                      ctrl.positions.length == 1 &&
-                      ctrl.position.haveDimensions) {
-                    page = ctrl.page ?? page;
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (notification) {
+              if (notification.metrics.axis != Axis.horizontal) return false;
+              if (notification is ScrollStartNotification) {
+                if (notification.dragDetails != null) {
+                  _isUserScrollingCover = true;
+                  _edgeSwipeDirection = 0;
+                  _coverSyncGen++;
+                  _isSyncingCoverPage = false;
+                }
+              } else if (notification is ScrollUpdateNotification &&
+                  _isUserScrollingCover) {
+                final m = notification.metrics;
+                if (m.pixels > m.maxScrollExtent + 56) {
+                  _edgeSwipeDirection = 1;
+                } else if (m.pixels < m.minScrollExtent - 56) {
+                  _edgeSwipeDirection = -1;
+                }
+              } else if (notification is OverscrollNotification &&
+                  _isUserScrollingCover) {
+                if (notification.overscroll > 18) {
+                  _edgeSwipeDirection = 1;
+                } else if (notification.overscroll < -18) {
+                  _edgeSwipeDirection = -1;
+                }
+              } else if (notification is ScrollEndNotification) {
+                final wasUserScroll = _isUserScrollingCover;
+                _isUserScrollingCover = false;
+                final edgeDir = _edgeSwipeDirection;
+                _edgeSwipeDirection = 0;
+                if (wasUserScroll && edgeDir == 1) {
+                  _handleNext();
+                  _showFeedback('Next Track', Icons.skip_next_rounded);
+                } else if (wasUserScroll && edgeDir == -1) {
+                  _handlePrev(forcePreviousTrack: true);
+                  _showFeedback('Previous Track', Icons.skip_previous_rounded);
+                } else if (wasUserScroll) {
+                  final expectedIdx = _effectiveQueueIndex;
+                  if (expectedIdx >= 0 &&
+                      expectedIdx < queue.length &&
+                      expectedIdx != _lastSyncedQueueIndex) {
+                    _scheduleCoverPageSync(expectedIdx);
                   }
-                  final dist = (idx - page).abs().clamp(0.0, 1.0);
-                  final scale = 1.0 - (dist * 0.12);
-                  final opacity = 1.0 - (dist * 0.45);
-                  return Center(
-                    child: Opacity(
-                      opacity: opacity,
+                }
+              }
+              return false;
+            },
+            child: PageView.builder(
+              controller: ctrl,
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              itemCount: queue.length,
+              onPageChanged: (idx) {
+                if (!mounted || !identical(ctrl, _coverPageController)) return;
+                if (_isSyncingCoverPage || idx == _effectiveQueueIndex) return;
+                _lastSyncedQueueIndex = idx;
+                final pc = PlaybackController.instance;
+                if (widget.onPlayIndex != null &&
+                    widget.onPlayIndex != pc.playIndex) {
+                  widget.onPlayIndex!(idx);
+                } else if (pc.isAvailable && pc.queue.isNotEmpty) {
+                  pc.playFromCoverSwipe(idx);
+                } else {
+                  widget.onPlayIndex?.call(idx);
+                }
+              },
+              itemBuilder: (context, idx) {
+                final item = queue[idx];
+                final repoThumb = item.thumbnail.trim().isNotEmpty
+                    ? item.thumbnail
+                    : (MusicRepository.instance
+                            .getTrackMetadata(item.id)
+                            ?.thumbnail ??
+                        '');
+                final effectiveThumb = repoThumb.trim().isNotEmpty
+                    ? repoThumb
+                    : PlaybackController.fallbackThumbnailForItem(item);
+                final coverChild = RepaintBoundary(
+                  child: SizedBox(
+                    width: cardSize,
+                    height: cardSize,
+                    child: MusicCoverArt(
+                      key: ValueKey('cover_art_${item.id}_$effectiveThumb'),
+                      url: effectiveThumb,
+                      trackId: item.id,
+                      filePath: item.filePath.isNotEmpty
+                          ? item.filePath
+                          : MusicRepository.instance.offlineFilePath(item.id),
+                      size: cardSize,
+                      borderRadius: 10,
+                      fallback: _buildFallbackArt(skin),
+                    ),
+                  ),
+                );
+                return AnimatedBuilder(
+                  key: ValueKey('cover_page_${item.id}_${effectiveThumb}_$idx'),
+                  animation: ctrl,
+                  builder: (context, child) {
+                    double page = ctrl.initialPage.toDouble();
+                    if (ctrl.hasClients &&
+                        ctrl.positions.length == 1 &&
+                        ctrl.position.haveDimensions) {
+                      page = ctrl.page ?? page;
+                    }
+                    final dist = (idx - page).abs().clamp(0.0, 1.0);
+                    final scale = 1.0 - (dist * 0.12);
+                    final dimAlpha = dist * 0.38;
+                    return Center(
                       child: Transform.scale(
                         scale: scale,
-                        child: child,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            child!,
+                            if (dimAlpha > 0.01)
+                              IgnorePointer(
+                                child: Container(
+                                  width: cardSize,
+                                  height: cardSize,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(10),
+                                    color: Colors.black.withValues(alpha: dimAlpha),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                },
-                child: SizedBox(
-                  width: cardSize,
-                  height: cardSize,
-                  child: MusicCoverArt(
-                    key: ValueKey('cover_art_${item.id}_$effectiveThumb'),
-                    url: effectiveThumb,
-                    trackId: item.id,
-                    filePath: item.filePath.isNotEmpty
-                        ? item.filePath
-                        : MusicRepository.instance.offlineFilePath(item.id),
-                    size: cardSize,
-                    borderRadius: 10,
-                    fallback: _buildFallbackArt(skin),
-                  ),
-                ),
-              );
-            },
+                    );
+                  },
+                  child: coverChild,
+                );
+              },
+            ),
           ),
         );
 
@@ -2159,19 +2255,22 @@ class _PowerampNowPlayingSheetState extends State<PowerampNowPlayingSheet>
 
   Widget _buildModeSelectorPills({required AppSkin skin}) {
     final isDark = skin.isDark;
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: isDark ? Colors.white.withValues(alpha: 0.12) : skin.bg1,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildModeChip('Song', Icons.album_rounded, NowPlayingCardMode.artwork, skin),
-          _buildModeChip('Lyrics', Icons.lyrics_rounded, NowPlayingCardMode.lyrics, skin),
-          _buildModeChip('Spectrum', Icons.graphic_eq_rounded, NowPlayingCardMode.visualizer, skin),
-        ],
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: isDark ? Colors.white.withValues(alpha: 0.12) : skin.bg1,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _buildModeChip('Song', Icons.album_rounded, NowPlayingCardMode.artwork, skin),
+            _buildModeChip('Lyrics', Icons.lyrics_rounded, NowPlayingCardMode.lyrics, skin),
+            _buildModeChip('Spectrum', Icons.graphic_eq_rounded, NowPlayingCardMode.visualizer, skin),
+          ],
+        ),
       ),
     );
   }

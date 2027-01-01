@@ -94,8 +94,11 @@ class PlaybackController extends ChangeNotifier {
   bool _djTransitions = true; // snappy DJ blend on manual skip when standby ready
   bool get djTransitions => _djTransitions;
   bool get isCrossfading => playbackEngine.isCrossfading;
-  double _crossfadeProgress = 0.0;
-  double get crossfadeProgress => _crossfadeProgress;
+
+  /// High-frequency crossfade progress [0.0..1.0] exposed via ValueNotifier so
+  /// 30fps blend ticks never trigger full-app ChangeNotifier rebuilds.
+  final ValueNotifier<double> crossfadeProgressNotifier = ValueNotifier(0.0);
+  double get crossfadeProgress => crossfadeProgressNotifier.value;
   int _lastSkipDirection = 1; // 1 = next/forward, -1 = previous/back
   int get lastSkipDirection => _lastSkipDirection;
 
@@ -293,13 +296,39 @@ class PlaybackController extends ChangeNotifier {
   }
 
   bool get isLoading =>
-      _isLoadingTrack &&
+      _isLoadingTrack ||
       (player?.processingState == ProcessingState.loading ||
           player?.processingState == ProcessingState.buffering);
 
   bool _userWantsPlay = false;
   bool _isLoadingTrack = false;
   Timer? _watchdogTimer;
+  Timer? _rapidSkipTimer;
+  Timer? _persistMetaTimer;
+  DateTime? _lastTrackSwitchAt;
+  Completer<void>? _coalescedLoadCompleter;
+  final List<String> _playHistoryIds = [];
+  static const int _maxPlayHistory = 64;
+
+  void _recordPlayHistory(String? trackId) {
+    final id = trackId?.trim() ?? '';
+    if (id.isEmpty) return;
+    if (_playHistoryIds.isNotEmpty && _playHistoryIds.last == id) return;
+    _playHistoryIds.add(id);
+    if (_playHistoryIds.length > _maxPlayHistory) {
+      _playHistoryIds.removeAt(0);
+    }
+  }
+
+  void _cancelPendingRapidSkip() {
+    _rapidSkipTimer?.cancel();
+    _rapidSkipTimer = null;
+    final pending = _coalescedLoadCompleter;
+    _coalescedLoadCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
+  }
 
   StreamSubscription<dynamic>? _processingSub;
   StreamSubscription<dynamic>? _playerStateSub;
@@ -588,7 +617,7 @@ class PlaybackController extends ChangeNotifier {
         final res = await ApiClient.instance
             .getDaemonSlow(
                 '/api/v1/music/resolve?warm=1$prefetchParam&id=${Uri.encodeComponent(item.id)}')
-            .timeout(const Duration(seconds: 22));
+            .timeout(const Duration(seconds: 10));
         _warmedTrackIds.add(item.id);
         if (res is Map) {
           if (res['disk_cached'] == true) {
@@ -1104,9 +1133,12 @@ class PlaybackController extends ChangeNotifier {
     });
   }
 
+  bool _engineInitialized = false;
+
   /// Lazily initializes the engine (called from the music UI initState).
   Future<void> ensureInitialized() async {
-    if (!isAvailable) return;
+    if (!isAvailable || loadTrackOverrideForTest != null) return;
+    if (_engineInitialized && player != null) return;
     playbackEngine.onPlayerChanged = (_) {
       _bindPlayerStreams();
       notifyListeners();
@@ -1116,22 +1148,23 @@ class PlaybackController extends ChangeNotifier {
       if (!active) {
         _isCrossfadingTrack = false;
         _crossfadeTargetIndex = null;
-        _crossfadeProgress = 0.0;
+        crossfadeProgressNotifier.value = 0.0;
         _activeAutomixPlan = null;
         mixTelemetry.value = const MixTelemetry();
       } else {
         mixTelemetry.value = MixTelemetry(
           isMixing: true,
-          progress: _crossfadeProgress,
+          progress: crossfadeProgressNotifier.value,
           planLabel: _activeAutomixPlan?.label ?? 'Automix DJ · Bass-Swap',
         );
       }
       notifyListeners();
     };
     playbackEngine.onCrossfadeProgress = (progress) {
-      if ((progress - _crossfadeProgress).abs() >= 0.03 || progress == 0.0 || progress >= 1.0) {
-        _crossfadeProgress = progress;
-        notifyListeners();
+      if ((progress - crossfadeProgressNotifier.value).abs() >= 0.03 ||
+          progress == 0.0 ||
+          progress >= 1.0) {
+        crossfadeProgressNotifier.value = progress;
       }
     };
     playbackEngine.onMixerTelemetry = (outIso, inIso, gainOut, gainIn) {
@@ -1155,26 +1188,34 @@ class PlaybackController extends ChangeNotifier {
     };
     await playbackEngine.init();
     _bindPlayerStreams();
+    _engineInitialized = true;
   }
 
   // ---------------------------------------------------------------- queue
 
   void setQueue(List<PlaybackItem> items, {int currentIndex = 0}) {
     final safeStart = items.isEmpty ? -1 : currentIndex.clamp(0, items.length - 1);
+    _cancelPendingRapidSkip();
     _queueSessionToken++;
     _skipToken++;
     _peekedShuffleNextIndex = null;
+    _playHistoryIds.clear();
     _state = _state.copyWith(queue: List.of(items), currentIndex: safeStart);
     notifyListeners();
   }
 
   Future<void> playQueue(List<PlaybackItem> items, {int startIndex = 0}) async {
     if (!isAvailable || items.isEmpty) return;
-    await ensureInitialized();
+    if (!_engineInitialized && loadTrackOverrideForTest == null) {
+      await ensureInitialized();
+    }
     final safeStart = startIndex.clamp(0, items.length - 1);
+    _cancelPendingRapidSkip();
     _queueSessionToken++;
     _skipToken++;
     _peekedShuffleNextIndex = null;
+    _playHistoryIds.clear();
+    _lastTrackSwitchAt = null;
     _state = _state.copyWith(queue: List.of(items), currentIndex: safeStart);
     notifyListeners();
     if (_infiniteRadio && safeStart >= _state.queue.length - (_lookaheadWindow + 1)) {
@@ -1188,44 +1229,147 @@ class PlaybackController extends ChangeNotifier {
   /// while the first song loads.
   Future<void> playTrackAndStartRadio(PlaybackItem item) async {
     if (!isAvailable) return;
-    await ensureInitialized();
+    if (!_engineInitialized && loadTrackOverrideForTest == null) {
+      await ensureInitialized();
+    }
     setQueue([item], currentIndex: 0);
     unawaited(_fetchAndAppendRadio());
     await _playAt(0);
   }
 
-  Future<void> playAt(int i) async {
+  /// Invoked when the user swipes the album cover carousel left/right to index [i].
+  /// Updates skip direction, records shuffle play history, silences outgoing audio,
+  /// and coalesces rapid flick bursts so intermediate tracks never stall playback.
+  Future<void> playFromCoverSwipe(int i) async {
     if (!isAvailable) return;
     if (i < 0 || i >= _state.queue.length) return;
-    await ensureInitialized();
+    final prevIdx = _state.currentIndex;
+    if (i == prevIdx && (isPlaying || _isLoadingTrack) && _playbackError == null) {
+      return;
+    }
+    final dir = i >= prevIdx ? 1 : -1;
+    _lastSkipDirection = dir;
+    _recordCurrentTrackTelemetry(skipped: true);
+    if (prevIdx >= 0 && prevIdx < _state.queue.length && prevIdx != i) {
+      _recordPlayHistory(_state.queue[prevIdx].id);
+    }
+    await playAt(
+      i,
+      fromCoverSwipe: true,
+      skipDirection: dir,
+      recordHistory: false,
+    );
+  }
+
+  Future<void> playAt(
+    int i, {
+    bool isAutoSkip = false,
+    bool fromCoverSwipe = false,
+    int? skipDirection,
+    bool recordHistory = true,
+  }) async {
+    if (!isAvailable) return;
+    if (i < 0 || i >= _state.queue.length) return;
+    if (!_engineInitialized && loadTrackOverrideForTest == null) {
+      await ensureInitialized();
+      if (i < 0 || i >= _state.queue.length) return;
+    }
+
+    final prevIdx = _state.currentIndex;
+    if (recordHistory &&
+        !isAutoSkip &&
+        prevIdx >= 0 &&
+        prevIdx < _state.queue.length &&
+        prevIdx != i) {
+      _recordPlayHistory(_state.queue[prevIdx].id);
+    }
+    if (skipDirection != null) {
+      _lastSkipDirection = skipDirection;
+    } else if (prevIdx >= 0 && prevIdx != i) {
+      _lastSkipDirection = i > prevIdx ? 1 : -1;
+    }
+
+    final now = DateTime.now();
+    final burstWindow =
+        rapidSkipBurstWindowForTest ?? const Duration(milliseconds: 280);
+    final coalesceDelay =
+        rapidSkipCoalesceDelayForTest ?? const Duration(milliseconds: 160);
+    final isRapidBurst = !isAutoSkip &&
+        _lastTrackSwitchAt != null &&
+        now.difference(_lastTrackSwitchAt!) < burstWindow;
+    _lastTrackSwitchAt = now;
+
+    _cancelPendingRapidSkip();
     _skipToken++;
     _peekedShuffleNextIndex = null;
-    _consecutiveFailures = 0;
-    _playbackError = null;
+    if (!isAutoSkip) {
+      _consecutiveFailures = 0;
+      _playbackError = null;
+    }
     _isCrossfadingTrack = false;
+    _crossfadeTargetIndex = null;
     _state = _state.copyWith(currentIndex: i);
     _optimisticPlaying = true;
     _userWantsPlay = true;
+    _isLoadingTrack = true;
+
+    // Immediately silence outgoing audio when switching to a track that isn't
+    // already primed on standby so the previous song never bleeds underneath.
+    final targetItem = _state.queue[i];
+    if (loadTrackOverrideForTest == null) {
+      playbackEngine.cancelCrossfade();
+      if (!_isStandbyReadyFor(targetItem)) {
+        playbackEngine.silenceActiveForSwitch();
+      }
+    }
+
+    // Invalidate any in-flight load of a previous track right away on frame 0.
+    final pendingToken = ++_playToken;
     notifyListeners();
-    await _playAt(i);
+
+    if (isRapidBurst && coalesceDelay > Duration.zero) {
+      final completer = Completer<void>();
+      _coalescedLoadCompleter = completer;
+      _rapidSkipTimer = Timer(coalesceDelay, () {
+        _rapidSkipTimer = null;
+        if (pendingToken != _playToken ||
+            !_userWantsPlay ||
+            i < 0 ||
+            i >= _state.queue.length) {
+          if (!completer.isCompleted) completer.complete();
+          return;
+        }
+        _playAt(i, isAutoSkip: isAutoSkip).whenComplete(() {
+          if (!completer.isCompleted) completer.complete();
+        });
+      });
+      await completer.future;
+      return;
+    }
+
+    await _playAt(i, isAutoSkip: isAutoSkip);
   }
 
   void _persistLastTrackMeta(PlaybackItem item, {required bool resetPosition}) {
-    SharedPreferences.getInstance().then((p) {
-      p.setString('music_last_track_id', item.id);
-      p.setString('music_last_track_url', item.url);
-      p.setString('music_last_track_title', item.title);
-      p.setString('music_last_track_artist', item.artist);
-      p.setString('music_last_track_artist_id', item.artistId);
-      p.setString('music_last_track_thumbnail', item.thumbnail);
-      p.setString('music_last_track_album', item.album);
-      p.setString('music_last_track_album_id', item.albumId);
-      p.setString('music_last_track_genre', item.genre);
-      p.setString('music_last_track_filepath', item.filePath);
-      if (resetPosition) {
-        p.setInt('music_last_track_position_ms', 0);
-      }
-    }).catchError((_) => null);
+    _persistMetaTimer?.cancel();
+    _persistMetaTimer = Timer(const Duration(milliseconds: 350), () {
+      _persistMetaTimer = null;
+      SharedPreferences.getInstance().then((p) {
+        p.setString('music_last_track_id', item.id);
+        p.setString('music_last_track_url', item.url);
+        p.setString('music_last_track_title', item.title);
+        p.setString('music_last_track_artist', item.artist);
+        p.setString('music_last_track_artist_id', item.artistId);
+        p.setString('music_last_track_thumbnail', item.thumbnail);
+        p.setString('music_last_track_album', item.album);
+        p.setString('music_last_track_album_id', item.albumId);
+        p.setString('music_last_track_genre', item.genre);
+        p.setString('music_last_track_filepath', item.filePath);
+        if (resetPosition) {
+          p.setInt('music_last_track_position_ms', 0);
+        }
+      }).catchError((_) => null);
+    });
   }
 
   void _updateActiveStreamMetadataForItem(PlaybackItem item) {
@@ -1294,6 +1438,9 @@ class PlaybackController extends ChangeNotifier {
     if (error is TimeoutException) {
       return isDirect ? 'Timed out (direct)' : 'Timed out (server)';
     }
+    if (error is StateError && error.message.trim().isNotEmpty) {
+      return error.message.trim();
+    }
     final msg = error.toString();
     final lower = msg.toLowerCase();
     if (msg.contains('401') || lower.contains('unauthorized')) {
@@ -1308,6 +1455,19 @@ class PlaybackController extends ChangeNotifier {
       return isDirect ? 'Direct connection failed' : 'Server unreachable';
     }
     return isDirect ? 'Direct playback failed' : 'Playback failed';
+  }
+
+  /// Explicitly retries the current track after a failure, clearing any cached
+  /// negative unplayable entry so the user can force a fresh resolution.
+  Future<void> retryCurrentTrack() async {
+    final idx = _state.currentIndex;
+    if (idx < 0 || idx >= _state.queue.length) return;
+    final item = _state.queue[idx];
+    DirectYouTubeStreamResolver.instance.evict(item.id);
+    _warmedTrackIds.remove(item.id);
+    _directProxyUrlsByTrackId.remove(item.id);
+    _serverPreferredTrackIds.remove(item.id);
+    await playAt(idx, recordHistory: false);
   }
 
   Future<void> _playAt(
@@ -1348,12 +1508,40 @@ class PlaybackController extends ChangeNotifier {
       _consecutiveFailures = 0;
     }
 
-    // Fast cancel any ongoing crossfades and silence standby track
+    if (loadTrackOverrideForTest != null) {
+      notifyListeners();
+      try {
+        await loadTrackOverrideForTest!(i, item, token, isAutoSkip: isAutoSkip);
+        if (token != _playToken) return;
+        _isLoadingTrack = false;
+        _optimisticPlaying = true;
+        _playbackError = null;
+        _consecutiveFailures = 0;
+        notifyListeners();
+      } catch (e) {
+        if (token == _playToken) {
+          await _handlePlaybackFailure(
+            token,
+            i,
+            item,
+            e,
+            isAutoSkip: isAutoSkip,
+          );
+        }
+      }
+      return;
+    }
+
+    // Fast cancel any ongoing crossfades and immediately silence outgoing audio
+    // if standby is not primed for this target so the previous song never bleeds.
     playbackEngine.cancelCrossfade();
+    if (!isSeekRecovery && !_isStandbyReadyFor(item)) {
+      playbackEngine.silenceActiveForSwitch();
+    }
 
     final playUrl = _resolvePlaybackUrl(item);
 
-    // Persist last played track for cold start resume (e.g. from Android widget or after OS kill)
+    // Persist last played track for cold start resume (debounced to avoid disk thrash during rapid skips)
     final shouldResetSavedPos = _pendingResumeTrackId != item.id;
     _persistLastTrackMeta(item, resetPosition: shouldResetSavedPos);
     _updateActiveStreamMetadataForItem(item);
@@ -1424,8 +1612,13 @@ class PlaybackController extends ChangeNotifier {
 
     final isLocalOrOffline = _isDeviceLocalItem(item);
     final isDaemonLocal = _isDaemonLibraryLocal(item.id);
+    bool streamResolved = kIsWeb || isLocalOrOffline || isDaemonLocal;
     final useServerFirst =
         preferServer || (!forceDirectRefresh && _serverPreferredTrackIds.contains(item.id));
+
+    // Start watchdog before network resolution so stuck resolvers can never hang the UI.
+    _startWatchdog(token, i, item, isAutoSkip: isAutoSkip);
+
     if (!kIsWeb && !isLocalOrOffline && !isDaemonLocal) {
       // Step 1: Fast disk-cache check (skipped when explicitly forcing a fresh
       // direct PO-token retry after a mid-track 403).
@@ -1440,6 +1633,7 @@ class PlaybackController extends ChangeNotifier {
       if (token != _playToken) return;
       if (serverHit != null) {
         targetUrl = serverHit.url;
+        streamResolved = true;
         _activeStreamType = serverHit.streamType;
         _activeDirectClientName = null;
         _activeBitrate = serverHit.streamType == 'VAULT' ? 320000 : 160000;
@@ -1451,6 +1645,7 @@ class PlaybackController extends ChangeNotifier {
         if (token != _playToken) return;
         if (warmed != null) {
           targetUrl = warmed.url;
+          streamResolved = true;
           _activeDirectClientName = null;
           if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
           if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
@@ -1476,6 +1671,7 @@ class PlaybackController extends ChangeNotifier {
             targetHeaders = prepared.headers;
             usedDirectMpd = prepared.usedDashMpd;
             usingDirectStream = true;
+            streamResolved = true;
             _activeStreamType = 'DIRECT';
             _activeDirectClientName = direct.clientName;
             _activeBitrate = direct.bitrate;
@@ -1510,6 +1706,7 @@ class PlaybackController extends ChangeNotifier {
           targetHeaders = prepared.headers;
           usedDirectMpd = prepared.usedDashMpd;
           usingDirectStream = true;
+          streamResolved = true;
           _activeStreamType = 'DIRECT';
           _activeDirectClientName = direct.clientName;
           _activeBitrate = direct.bitrate;
@@ -1518,6 +1715,23 @@ class PlaybackController extends ChangeNotifier {
           }
           notifyListeners();
         } else {
+          // Fast-fail immediately if YouTube confirmed the video is permanently
+          // unplayable (private, removed, copyright/region blocked) — never burn
+          // another 10-20s retrying the server proxy.
+          final terminalReason =
+              DirectYouTubeStreamResolver.instance.getUnplayableReason(item.id);
+          if (terminalReason != null && !forceDirectRefresh) {
+            await _handlePlaybackFailure(
+              token,
+              i,
+              item,
+              StateError(terminalReason),
+              isAutoSkip: isAutoSkip,
+              isDirect: true,
+              keepUnplayableCache: true,
+            );
+            return;
+          }
           // Step 3: Direct extraction unavailable — fall back to server disk cache / live proxy.
           final lateCache = forceDirectRefresh
               ? await _checkServerDiskCache(
@@ -1528,6 +1742,7 @@ class PlaybackController extends ChangeNotifier {
           if (token != _playToken) return;
           if (lateCache != null) {
             targetUrl = lateCache.url;
+            streamResolved = true;
             _activeStreamType = lateCache.streamType;
             _activeDirectClientName = null;
             _activeBitrate = lateCache.streamType == 'VAULT' ? 320000 : 160000;
@@ -1537,6 +1752,7 @@ class PlaybackController extends ChangeNotifier {
             if (token != _playToken) return;
             if (warmed != null) {
               targetUrl = warmed.url;
+              streamResolved = true;
               _activeDirectClientName = null;
               if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
               if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
@@ -1549,12 +1765,33 @@ class PlaybackController extends ChangeNotifier {
         if (token != _playToken) return;
         if (warmed != null) {
           targetUrl = warmed.url;
+          streamResolved = true;
           _activeDirectClientName = null;
           if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
           if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
           notifyListeners();
         }
       }
+
+      if (token != _playToken) return;
+
+      // If direct resolution AND server warm-up both failed to locate a stream,
+      // fail fast here instead of stalling another 15s inside playbackEngine.setUrl.
+      if (!streamResolved) {
+        final terminalReason =
+            DirectYouTubeStreamResolver.instance.getUnplayableReason(item.id);
+        await _handlePlaybackFailure(
+          token,
+          i,
+          item,
+          StateError(terminalReason ?? 'Stream unavailable'),
+          isAutoSkip: isAutoSkip,
+          isDirect: false,
+          keepUnplayableCache: terminalReason != null,
+        );
+        return;
+      }
+
       // If placeholder title/artist OR empty cover remain after stream selection, heal in background.
       final latestItem = (i >= 0 && i < _state.queue.length) ? _state.queue[i] : item;
       if (DirectYouTubeStreamResolver.isPlaceholderTitle(latestItem.title, latestItem.id) ||
@@ -1577,8 +1814,7 @@ class PlaybackController extends ChangeNotifier {
         ? (usingDirectStream ? (usedDirectMpd ? 3 : 2) : 1)
         : 1;
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
-      final attemptTimeout =
-          usingDirectStream ? loadTimeout : const Duration(seconds: 20);
+      final attemptTimeout = loadTimeout;
       _startWatchdog(token, i, item, isAutoSkip: isAutoSkip);
       try {
         await playbackEngine
@@ -1665,6 +1901,9 @@ class PlaybackController extends ChangeNotifier {
               if (warmed.streamType.isNotEmpty) _activeStreamType = warmed.streamType;
               if (warmed.bitrate > 0) _activeBitrate = warmed.bitrate;
               notifyListeners();
+            } else {
+              // Server could not resolve a fallback stream either — stop immediately.
+              break;
             }
           }
         }
@@ -1823,6 +2062,7 @@ class PlaybackController extends ChangeNotifier {
     Object error, {
     bool isAutoSkip = false,
     bool isDirect = false,
+    bool keepUnplayableCache = false,
   }) async {
     if (token != _playToken) return;
     _watchdogTimer?.cancel();
@@ -1831,24 +2071,29 @@ class PlaybackController extends ChangeNotifier {
     _crossfadeTargetIndex = null;
     _optimisticPlaying = null;
 
-    try {
-      await playbackEngine.stop().timeout(const Duration(milliseconds: 1500));
-    } catch (_) {}
+    if (loadTrackOverrideForTest == null) {
+      try {
+        await playbackEngine.stop().timeout(const Duration(milliseconds: 1500));
+      } catch (_) {}
+    }
 
     if (token != _playToken) return;
 
     final reason = _shortErrorReason(error, isDirect: isDirect);
     _consecutiveFailures++;
-    // The cached stream URL may be stale: resolve it again on the next try.
+    // The cached stream URL may be stale: resolve it again on the next try,
+    // unless YouTube already reported a terminal unplayable reason.
     _warmedTrackIds.remove(item.id);
     _directPendingServerCacheIds.remove(item.id);
     _directProxyUrlsByTrackId.remove(item.id);
-    DirectYouTubeStreamResolver.instance.evict(item.id);
+    if (!keepUnplayableCache) {
+      DirectYouTubeStreamResolver.instance.evict(item.id);
+    }
 
     // Only auto-skip during background/auto-advance playback — never silently
     // jump past a track the user explicitly tapped before it ever started.
     if (isAutoSkip && _userWantsPlay && _consecutiveFailures <= maxConsecutiveAutoSkips) {
-      final nextIdx = computeNextIndex();
+      final nextIdx = computeNextIndex(fromIndex: failedIndex);
       if (nextIdx != null && nextIdx != failedIndex && nextIdx < _state.queue.length) {
         debugPrint('Music auto-skipping "${item.title}" ($reason) -> index $nextIdx');
         _playbackError = 'Skipped "${item.title}" ($reason)';
@@ -2352,10 +2597,14 @@ class PlaybackController extends ChangeNotifier {
     if (p.audioSource == null ||
         p.processingState == ProcessingState.idle ||
         (!p.playing && _playbackError != null)) {
+      final hadError = _playbackError != null;
       _playbackError = null;
       _consecutiveFailures = 0;
       final idx = _state.currentIndex.clamp(0, _state.queue.length - 1);
       final cur = _state.queue[idx];
+      if (hadError) {
+        DirectYouTubeStreamResolver.instance.evict(cur.id);
+      }
       if (shouldResumeOnIdlePlay(
         currentTrackId: cur.id,
         lastKnownTrackId: _lastKnownPositionTrackId,
@@ -2385,6 +2634,7 @@ class PlaybackController extends ChangeNotifier {
     notifyListeners(); // Immediate 0ms UI reaction!
 
     if (!target) {
+      _cancelPendingRapidSkip();
       if (_isLoadingTrack) {
         _playToken++;
       }
@@ -2447,12 +2697,31 @@ class PlaybackController extends ChangeNotifier {
     return null;
   }
 
-  int? computePreviousIndex({int? fromIndex}) {
+  int? computePreviousIndex({int? fromIndex, bool consumeHistory = false}) {
     if (_state.queue.isEmpty) return null;
     final q = _state.queue;
     final idx = fromIndex ?? _state.currentIndex;
     if (_state.shuffle && q.length > 1) {
-      return _rng.nextInt(q.length);
+      // Walk backward through play history so Shuffle Previous returns to the
+      // actual previously played songs before falling back to a non-self random pick.
+      for (int h = _playHistoryIds.length - 1; h >= 0; h--) {
+        final histId = _playHistoryIds[h];
+        final foundIdx = q.indexWhere((item) => item.id == histId);
+        if (foundIdx >= 0 && foundIdx != idx) {
+          if (consumeHistory) {
+            _playHistoryIds.removeRange(h, _playHistoryIds.length);
+          }
+          return foundIdx;
+        }
+      }
+      if (consumeHistory) {
+        _playHistoryIds.clear();
+      }
+      int target;
+      do {
+        target = _rng.nextInt(q.length);
+      } while (target == idx);
+      return target;
     } else if (idx > 0) {
       return idx - 1;
     } else if (_state.repeat == PlaybackRepeat.all) {
@@ -2461,13 +2730,41 @@ class PlaybackController extends ChangeNotifier {
     return 0;
   }
 
+  /// Pure helper deciding whether pressing Previous should restart the current
+  /// track at 0:00 instead of jumping to the previous track.
+  @visibleForTesting
+  static bool shouldRestartCurrentTrackOnPrevious({
+    required bool forcePreviousTrack,
+    required bool isLoadingTrack,
+    required bool hadError,
+    required bool playerIdle,
+    required Duration currentPosition,
+    required Duration? seekGuardTarget,
+    required DateTime? seekGuardUntil,
+    required DateTime now,
+  }) {
+    if (forcePreviousTrack || isLoadingTrack || hadError || playerIdle) {
+      return false;
+    }
+    // A second quick Previous tap right after seeking to 0:00 must immediately
+    // jump back even if ExoPlayer hasn't emitted a 0:00 position tick yet.
+    if (seekGuardTarget != null &&
+        seekGuardUntil != null &&
+        now.isBefore(seekGuardUntil) &&
+        seekGuardTarget <= const Duration(seconds: 3)) {
+      return false;
+    }
+    return currentPosition > const Duration(seconds: 3);
+  }
+
   void _recordCurrentTrackTelemetry({bool skipped = false}) {
     final cur = currentItem;
     final p = player;
     if (cur == null || p == null) return;
     final posMs = p.position.inMilliseconds;
     final durMs = (p.duration ?? Duration.zero).inMilliseconds;
-    if (durMs <= 0 && posMs <= 3000) return;
+    // Skip logging telemetry for tracks flipped past in under 3 seconds.
+    if (posMs < 3000) return;
 
     final compRate = durMs > 0 ? (posMs / durMs).clamp(0.0, 1.0) : 1.0;
     MusicRepository.instance.recordListening(
@@ -2492,6 +2789,7 @@ class PlaybackController extends ChangeNotifier {
     final wasPlaying = isPlaying;
     final wasCrossfading = _isCrossfadingTrack || playbackEngine.isCrossfading;
     final baseIdx = _crossfadeTargetIndex ?? _state.currentIndex;
+    final isAutoSkip = !userInitiated;
     if (userInitiated) {
       _consecutiveFailures = 0;
       _playbackError = null;
@@ -2500,22 +2798,26 @@ class PlaybackController extends ChangeNotifier {
     final target = computeNextIndex(fromIndex: baseIdx);
 
     if (target == null) {
+      _cancelPendingRapidSkip();
       _isCrossfadingTrack = false;
       _crossfadeTargetIndex = null;
-      playbackEngine.cancelCrossfade();
+      if (loadTrackOverrideForTest == null) {
+        playbackEngine.cancelCrossfade();
+      }
       if (_infiniteRadio) {
         final mySkip = ++_skipToken;
         final mySession = _queueSessionToken;
         await _fetchAndAppendRadio();
         if (mySkip != _skipToken || mySession != _queueSessionToken) return;
-        final nextIdx = computeNextIndex(fromIndex: _crossfadeTargetIndex ?? _state.currentIndex);
+        final nextIdx =
+            computeNextIndex(fromIndex: _crossfadeTargetIndex ?? _state.currentIndex);
         if (nextIdx != null &&
             nextIdx < _state.queue.length &&
             nextIdx != _state.currentIndex) {
-          await playAt(nextIdx);
+          await playAt(nextIdx, isAutoSkip: isAutoSkip, skipDirection: 1);
         }
       } else if (_state.queue.length > 1 && _state.repeat == PlaybackRepeat.all) {
-        await playAt(0);
+        await playAt(0, isAutoSkip: isAutoSkip, skipDirection: 1);
       }
       return;
     }
@@ -2523,6 +2825,7 @@ class PlaybackController extends ChangeNotifier {
     // Crisp 2.2s DJ bass-swap blend on manual skip only when NOT already
     // crossfading/rapid-skipping and standby deck is already primed.
     if (!kIsWeb &&
+        loadTrackOverrideForTest == null &&
         userInitiated &&
         wasPlaying &&
         !wasCrossfading &&
@@ -2532,6 +2835,7 @@ class PlaybackController extends ChangeNotifier {
       if (_isStandbyReadyFor(_state.queue[target])) {
         _skipToken++;
         final curItem = currentItem;
+        if (curItem != null) _recordPlayHistory(curItem.id);
         final skipPlan = AutomixPlanner.build(
           outgoing: curItem != null ? _audioFeaturesCache[curItem.id] : null,
           incoming: _audioFeaturesCache[_state.queue[target].id],
@@ -2563,9 +2867,11 @@ class PlaybackController extends ChangeNotifier {
 
     _isCrossfadingTrack = false;
     _crossfadeTargetIndex = null;
-    playbackEngine.cancelCrossfade();
+    if (loadTrackOverrideForTest == null) {
+      playbackEngine.cancelCrossfade();
+    }
     // Instant switch when standby isn't primed, rapid-skipping, or DJ skip blend is disabled
-    await playAt(target);
+    await playAt(target, isAutoSkip: isAutoSkip, skipDirection: 1);
   }
 
   /// Immediately buffers the next track (if not yet primed) and executes a full
@@ -2652,32 +2958,65 @@ class PlaybackController extends ChangeNotifier {
     return null;
   }
 
-  Future<void> previous() async {
+  /// Steps backward in the queue (or restarts the current song if >3s elapsed,
+  /// unless [forcePreviousTrack] is true, the track is still loading, failed,
+  /// or the user double-tapped Previous within the seek-guard window).
+  Future<void> previous({bool forcePreviousTrack = false}) async {
     if (!isAvailable || _state.queue.isEmpty) return;
     _lastSkipDirection = -1;
-    _skipToken++;
     final baseIdx = _crossfadeTargetIndex ?? _state.currentIndex;
+    final wasLoading = _isLoadingTrack || _rapidSkipTimer != null;
+    final hadError = _playbackError != null;
     _isCrossfadingTrack = false;
     _crossfadeTargetIndex = null;
     _consecutiveFailures = 0;
-    final hadError = _playbackError != null;
     _playbackError = null;
-    playbackEngine.cancelCrossfade();
+    if (loadTrackOverrideForTest == null) {
+      playbackEngine.cancelCrossfade();
+    }
+
     final p = player;
-    if (p != null &&
-        !hadError &&
-        p.processingState != ProcessingState.idle &&
-        p.position > const Duration(seconds: 3)) {
+    final playerIdle = p == null || p.processingState == ProcessingState.idle;
+    final effectivePos = p != null ? p.position : _lastKnownPosition;
+    if (shouldRestartCurrentTrackOnPrevious(
+      forcePreviousTrack: forcePreviousTrack,
+      isLoadingTrack: wasLoading,
+      hadError: hadError,
+      playerIdle: playerIdle,
+      currentPosition: effectivePos,
+      seekGuardTarget: _seekGuardTarget,
+      seekGuardUntil: _seekGuardUntil,
+      now: DateTime.now(),
+    )) {
+      _skipToken++;
       await seek(Duration.zero);
       return;
     }
-    final target = computePreviousIndex(fromIndex: baseIdx);
-    if (target != null) {
-      _pendingResumeTrackId = null;
-      _pendingResumePositionMs = 0;
-      _lastKnownPosition = Duration.zero;
-      await playAt(target);
+
+    final target = computePreviousIndex(fromIndex: baseIdx, consumeHistory: true);
+    if (target == null) return;
+
+    // At track 0 with Repeat Off and Shuffle Off, restart locally via seek(0)
+    // instead of tearing down and re-resolving the YouTube stream from scratch.
+    if (target == baseIdx &&
+        !hadError &&
+        !wasLoading &&
+        !playerIdle &&
+        loadTrackOverrideForTest == null) {
+      _skipToken++;
+      await seek(Duration.zero);
+      if (_userWantsPlay && !(player?.playing ?? false)) {
+        try {
+          await playbackEngine.play();
+        } catch (_) {}
+      }
+      return;
     }
+
+    _pendingResumeTrackId = null;
+    _pendingResumePositionMs = 0;
+    _lastKnownPosition = Duration.zero;
+    await playAt(target, skipDirection: -1, recordHistory: false);
   }
 
   Future<void> seek(Duration position) async {
@@ -2770,7 +3109,8 @@ class PlaybackController extends ChangeNotifier {
 
     final target = computeNextIndex();
     if (target != null && target < _state.queue.length) {
-      if (_isStandbyReadyFor(_state.queue[target])) {
+      if (loadTrackOverrideForTest == null &&
+          _isStandbyReadyFor(_state.queue[target])) {
         // Standby player is confirmed ready: 0ms gapless transition!
         await _performCrossfadeTransition(target, Duration.zero);
         return;
@@ -2810,6 +3150,7 @@ class PlaybackController extends ChangeNotifier {
     final idx = _state.currentIndex;
     q.removeAt(index);
     if (idx == index) {
+      _cancelPendingRapidSkip();
       _state = _state.copyWith(queue: q, currentIndex: -1);
       _userWantsPlay = false;
       _isLoadingTrack = false;
@@ -2876,12 +3217,19 @@ class PlaybackController extends ChangeNotifier {
   void reorderQueue(int oldIndex, int newIndex) => reorder(oldIndex, newIndex);
 
   void clearQueue() {
+    _cancelPendingRapidSkip();
+    _persistMetaTimer?.cancel();
+    _persistMetaTimer = null;
     _playToken++;
     _queueSessionToken++;
     _skipToken++;
     _peekedShuffleNextIndex = null;
+    _playHistoryIds.clear();
+    _lastTrackSwitchAt = null;
     _pendingSeekTarget = null;
     _pendingSeekAt = null;
+    _seekGuardTarget = null;
+    _seekGuardUntil = null;
     _lastKnownPosition = Duration.zero;
     _lastKnownPositionTrackId = null;
     _seekRecoveryCountForTrack = 0;
@@ -2900,7 +3248,9 @@ class PlaybackController extends ChangeNotifier {
     _consecutiveFailures = 0;
     _watchdogTimer?.cancel();
     _state = const PlaybackQueueState();
-    playbackEngine.stop();
+    if (loadTrackOverrideForTest == null) {
+      playbackEngine.stop();
+    }
     notifyListeners();
   }
 
@@ -2939,8 +3289,8 @@ class PlaybackController extends ChangeNotifier {
           timer.cancel();
           return;
         }
-        // Fail fast if player dropped to idle with zero progress after ~20s
-        if (ticks >= 80 &&
+        // Fail fast if player dropped to idle with zero progress after ~16s
+        if (ticks >= 64 &&
             p.processingState == ProcessingState.idle &&
             !p.playing &&
             p.position == Duration.zero) {
@@ -2955,8 +3305,8 @@ class PlaybackController extends ChangeNotifier {
           return;
         }
       }
-      // Hard upper bound (~30s) with no audio progress
-      if (ticks >= 120) {
+      // Hard upper bound (~24s) with no audio progress
+      if (ticks >= 96) {
         timer.cancel();
         unawaited(_handlePlaybackFailure(
           token,
@@ -3020,6 +3370,32 @@ class PlaybackController extends ChangeNotifier {
     int limit,
   })? radioFetcherForTest;
 
+  /// Optional test seam replacing engine/network loading inside `_playAt`
+  /// so stress tests can exercise rapid skips, cover swipes, and auto-skip
+  /// failure chains deterministically.
+  @visibleForTesting
+  Future<void> Function(
+    int index,
+    PlaybackItem item,
+    int token, {
+    required bool isAutoSkip,
+  })? loadTrackOverrideForTest;
+
+  @visibleForTesting
+  Duration? rapidSkipCoalesceDelayForTest;
+
+  @visibleForTesting
+  Duration? rapidSkipBurstWindowForTest;
+
+  @visibleForTesting
+  List<String> get playHistoryIdsForTest => List.unmodifiable(_playHistoryIds);
+
+  @visibleForTesting
+  int get consecutiveFailuresForTest => _consecutiveFailures;
+
+  @visibleForTesting
+  Future<void> triggerTrackCompletedForTest() => _onTrackCompleted();
+
   @visibleForTesting
   Future<int> fetchAndAppendRadioForTest() => _fetchAndAppendRadio();
 
@@ -3060,6 +3436,9 @@ class PlaybackController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _cancelPendingRapidSkip();
+    _persistMetaTimer?.cancel();
+    _persistMetaTimer = null;
     _userWantsPlay = false;
     _isLoadingTrack = false;
     _watchdogTimer?.cancel();
@@ -3068,6 +3447,8 @@ class PlaybackController extends ChangeNotifier {
     _positionSub?.cancel();
     _playbackEventSub?.cancel();
     _errorSub?.cancel();
+    crossfadeProgressNotifier.dispose();
+    mixTelemetry.dispose();
     playbackEngine.dispose();
     super.dispose();
   }

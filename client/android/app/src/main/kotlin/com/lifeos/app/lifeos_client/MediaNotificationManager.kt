@@ -17,7 +17,6 @@ import androidx.core.app.NotificationCompat
 import com.lifeos.app.LifeOSWidgetProvider
 import java.io.File
 import java.net.URL
-import kotlin.concurrent.thread
 
 object MediaNotificationManager {
     private const val CHANNEL_ID = "lifeos_playback_channel"
@@ -156,9 +155,9 @@ object MediaNotificationManager {
             lastIsPlaying = isPlaying
             lastIsLiked = isLiked
             if (!isSameThumbnail) {
-                cachedBitmap = null
+                cachedBitmap = LifeOSWidgetProvider.getCachedArt(thumbnail, 384)
             }
-            initialBitmap = if (isSameThumbnail && cachedBitmap != null && !cachedBitmap!!.isRecycled) {
+            initialBitmap = if (cachedBitmap != null && !cachedBitmap!!.isRecycled) {
                 cachedBitmap
             } else {
                 null
@@ -283,11 +282,13 @@ object MediaNotificationManager {
         // Post immediately with cached bitmap only when it matches the current thumbnail
         updateNotificationAndMetadata(initialBitmap, allowServiceUpdate = true)
 
-        // Load thumbnail asynchronously with embedded ID3 & MediaStore support if new thumbnail
+        // Load thumbnail asynchronously on bounded pool; skip stale generations before I/O
         if (thumbnail.isNotEmpty() && initialBitmap == null) {
-            thread(name = "LifeOS-MediaArt-$myGen") {
+            val appCtx = context.applicationContext
+            LifeOSWidgetProvider.artExecutor.execute {
+                if (myGen != updateGen) return@execute
                 try {
-                    val bmp = LifeOSWidgetProvider.decodeAndScaleBitmap(context.applicationContext, thumbnail, 384)
+                    val bmp = LifeOSWidgetProvider.decodeAndScaleBitmap(appCtx, thumbnail, 384)
                     if (bmp != null && !bmp.isRecycled) {
                         val stillCurrent = synchronized(stateLock) {
                             if (myGen == updateGen) {

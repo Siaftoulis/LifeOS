@@ -14,6 +14,10 @@ class PlaybackEngine {
   bool _disposed = false;
   double _masterVolume = 1.0;
   bool _repeatOne = false;
+  int _setUrlGen = 0;
+  int _seekGen = 0;
+  bool _seekInFlight = false;
+  Duration? _queuedSeekPosition;
 
   void Function(AudioPlayer)? onPlayerChanged;
   bool Function()? shouldAutoPlay;
@@ -58,6 +62,18 @@ class PlaybackEngine {
     onPlayerChanged?.call(_player!);
   }
 
+  /// Immediately silences active audio during a track switch without awaiting
+  /// teardown so rapid skips never bleed old audio or stall.
+  void silenceActiveForSwitch() {
+    _setUrlGen++;
+    _seekGen++;
+    _queuedSeekPosition = null;
+    final p = _player;
+    if (p != null && p.playing) {
+      unawaited(p.pause().catchError((_) {}));
+    }
+  }
+
   /// Immediately silences any active stream and binds the new stream URL.
   Future<void> setUrl(
     String url, {
@@ -70,20 +86,31 @@ class PlaybackEngine {
     final p = _player;
     if (p == null) return;
 
+    final gen = ++_setUrlGen;
+    _seekGen++;
+    _queuedSeekPosition = null;
+
     // Hard stop any ongoing playback to guarantee no buffer collision in browser
     try {
-      await p.stop();
+      await p.stop().timeout(const Duration(milliseconds: 1200));
     } catch (_) {}
+    if (gen != _setUrlGen || _disposed) return;
 
     debugPrint('PlaybackEngine (web) setUrl: $url');
     try {
       await p.setVolume(_masterVolume);
       await p.setLoopMode(_repeatOne ? LoopMode.one : LoopMode.off);
+      if (gen != _setUrlGen || _disposed) return;
       await p.setUrl(url, initialPosition: initialPosition).timeout(timeout);
-      if (autoPlay) {
+      if (gen != _setUrlGen || _disposed) return;
+      if (autoPlay && (shouldAutoPlay?.call() ?? true)) {
         unawaited(p.play().catchError((e) => debugPrint('PlaybackEngine (web) play error: $e')));
       }
     } catch (e) {
+      if (gen != _setUrlGen || _disposed || isInterruptedLoadError(e)) {
+        debugPrint('PlaybackEngine (web) setUrl superseded/interrupted: $e');
+        rethrow;
+      }
       debugPrint('PlaybackEngine (web) setUrl error: $e');
       unawaited(p.stop().catchError((_) {}));
       rethrow;
@@ -134,21 +161,54 @@ class PlaybackEngine {
   }
 
   Future<void> pause() async {
+    _setUrlGen++;
     final p = _player;
     if (p == null) return;
-    await p.pause();
+    try {
+      await p.pause().timeout(const Duration(milliseconds: 1200));
+    } catch (_) {}
   }
 
   Future<void> stop() async {
+    _setUrlGen++;
+    _seekGen++;
+    _queuedSeekPosition = null;
     final p = _player;
     if (p == null) return;
-    await p.stop();
+    try {
+      await p.stop().timeout(const Duration(milliseconds: 1200));
+    } catch (_) {}
   }
 
   Future<void> seek(Duration position) async {
+    if (_disposed) return;
     final p = _player;
     if (p == null) return;
-    await p.seek(position);
+    final myGen = ++_seekGen;
+    _queuedSeekPosition = position;
+    if (_seekInFlight) return;
+    _seekInFlight = true;
+    try {
+      while (!_disposed) {
+        final next = _queuedSeekPosition;
+        final targetGen = _seekGen;
+        if (next == null) break;
+        _queuedSeekPosition = null;
+        final active = _player;
+        if (active == null) break;
+        try {
+          await active.seek(next).timeout(const Duration(seconds: 5));
+        } catch (e) {
+          if (targetGen == _seekGen && !isInterruptedLoadError(e)) {
+            debugPrint('PlaybackEngine (web) seek error: $e');
+            if (myGen == _seekGen) rethrow;
+          }
+        }
+        if (_queuedSeekPosition == null && targetGen == _seekGen) break;
+      }
+    } finally {
+      _seekInFlight = false;
+    }
   }
 
   Future<void> setRepeatOne(bool one) async {

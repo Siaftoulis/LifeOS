@@ -136,6 +136,7 @@ class DirectYouTubeStreamResolver {
     http.Client? client,
     this.perClientTimeout = const Duration(milliseconds: 4000),
     this.probeTimeout = const Duration(milliseconds: 3000),
+    this.totalResolveTimeout = const Duration(seconds: 9),
     this.enableVisitorData = true,
     PoTokenManager? poTokenManager,
     ServerDirectUrlFetcher? serverDirectUrlFetcher,
@@ -149,6 +150,7 @@ class DirectYouTubeStreamResolver {
   final http.Client _client;
   final Duration perClientTimeout;
   final Duration probeTimeout;
+  final Duration totalResolveTimeout;
   final bool enableVisitorData;
   final PoTokenManager _poTokenManager;
   final ServerDirectUrlFetcher? _serverDirectUrlFetcher;
@@ -156,6 +158,7 @@ class DirectYouTubeStreamResolver {
 
   final Map<String, DirectAudioStream> _cache = {};
   final Map<String, DirectVideoMetadata> _metadataCache = {};
+  final Map<String, ({String reason, DateTime expiresAt})> _unplayableCache = {};
   final Map<String, Future<DirectAudioStream?>> _inFlight = {};
 
   String? _visitorData;
@@ -326,9 +329,115 @@ class DirectYouTubeStreamResolver {
   DirectVideoMetadata? getCachedMetadata(String videoId) =>
       _metadataCache[videoId.trim()];
 
+  /// Returns a cached terminal unplayable reason for [videoId] if YouTube
+  /// recently reported the video as permanently unavailable/private/blocked.
+  String? getUnplayableReason(String videoId) {
+    final key = videoId.trim();
+    if (key.isEmpty) return null;
+    final entry = _unplayableCache[key];
+    if (entry == null) return null;
+    if (DateTime.now().isAfter(entry.expiresAt)) {
+      _unplayableCache.remove(key);
+      return null;
+    }
+    return entry.reason;
+  }
+
+  void _rememberUnplayable(String videoId, String reason) {
+    final key = videoId.trim();
+    if (key.isEmpty) return;
+    if (_unplayableCache.length >= 128) {
+      _unplayableCache.remove(_unplayableCache.keys.first);
+    }
+    _unplayableCache[key] = (
+      reason: reason.trim().isEmpty ? 'Track unavailable' : reason.trim(),
+      expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+    );
+  }
+
+  /// Extracts a terminal unplayable reason when YouTube's `playabilityStatus`
+  /// indicates the track cannot be played on any client (e.g., private,
+  /// deleted, copyright-blocked, region-blocked, members-only).
+  ///
+  /// Returns `null` for playable (`OK`) or transient/bot-check responses so
+  /// fallback clients and server resolvers still get a chance to succeed.
+  @visibleForTesting
+  static String? parseTerminalUnplayableReason(Map<String, dynamic> payload) {
+    final ps = payload['playabilityStatus'];
+    if (ps is! Map) return null;
+    final status = (ps['status']?.toString() ?? '').trim().toUpperCase();
+    if (status.isEmpty || status == 'OK') return null;
+
+    var reason = (ps['reason']?.toString() ?? '').trim();
+    if (reason.isEmpty) {
+      final errScreen = ps['errorScreen'];
+      if (errScreen is Map) {
+        final renderer = errScreen['playerErrorMessageRenderer'];
+        if (renderer is Map) {
+          reason = _extractTextField(renderer['reason']).trim();
+          if (reason.isEmpty) {
+            reason = _extractTextField(renderer['subreason']).trim();
+          }
+        }
+      }
+    }
+    final lower = reason.toLowerCase();
+
+    // Never classify anti-bot / temporary rate-limit checks as terminal —
+    // another InnerTube client or the server resolver can still play the track.
+    const transientMarkers = [
+      'not a bot',
+      'confirm you’re not a bot',
+      "confirm you're not a bot",
+      'sign in to confirm',
+      'too many requests',
+      'try again later',
+      'temporarily unavailable',
+    ];
+    for (final marker in transientMarkers) {
+      if (lower.contains(marker)) return null;
+    }
+
+    if (status == 'ERROR') {
+      return reason.isNotEmpty ? reason : 'Video unavailable';
+    }
+
+    const terminalMarkers = [
+      'private video',
+      'video is private',
+      'video unavailable',
+      'video is unavailable',
+      'has been removed',
+      'no longer available',
+      'copyright',
+      'blocked it',
+      'not available in your country',
+      'uploader has not made this video available',
+      'terminated',
+      'members-only',
+      'members only',
+      'music premium',
+      'this live event',
+      'premieres in',
+      'upcoming',
+      'cannot be played',
+    ];
+    for (final marker in terminalMarkers) {
+      if (lower.contains(marker)) {
+        return reason.isNotEmpty ? reason : 'Track unavailable';
+      }
+    }
+
+    if (status == 'UNPLAYABLE' || status == 'LIVE_STREAM_OFFLINE') {
+      return reason.isNotEmpty ? reason : 'Track unavailable';
+    }
+    return null;
+  }
+
   void evict(String videoId) {
     _cache.remove(_cacheKey(videoId, false));
     _cache.remove(_cacheKey(videoId, true));
+    _unplayableCache.remove(videoId.trim());
   }
 
   /// Evicts any cached stream for [videoId] and resolves a fresh direct stream.
@@ -352,6 +461,7 @@ class DirectYouTubeStreamResolver {
   void clearCache() {
     _cache.clear();
     _metadataCache.clear();
+    _unplayableCache.clear();
     _visitorData = null;
     _visitorExpiresAt = null;
   }
@@ -445,6 +555,7 @@ class DirectYouTubeStreamResolver {
     if (excludeClients.isEmpty && !forcePoRefresh) {
       final cached = getCached(videoId, dataSaver: dataSaver);
       if (cached != null) return cached;
+      if (getUnplayableReason(videoId) != null) return null;
       final running = _inFlight[key];
       if (running != null) return running;
     }
@@ -454,7 +565,11 @@ class DirectYouTubeStreamResolver {
       dataSaver: dataSaver,
       excludeClients: excludeClients,
       forcePoRefresh: forcePoRefresh,
-    );
+    ).timeout(totalResolveTimeout, onTimeout: () {
+      debugPrint(
+          'DirectYouTubeStreamResolver: resolve($videoId) hit ${totalResolveTimeout.inSeconds}s cap');
+      return null;
+    });
     if (excludeClients.isEmpty && !forcePoRefresh) {
       _inFlight[key] = future;
     }
@@ -467,7 +582,7 @@ class DirectYouTubeStreamResolver {
     }
   }
 
-  Future<DirectAudioStream?> _resolveWave(
+  Future<({DirectAudioStream? stream, String? terminalReason, bool anyStatusOk})> _resolveWave(
     String videoId,
     List<_InnerTubeClientSpec> rawWave, {
     required bool dataSaver,
@@ -479,7 +594,9 @@ class DirectYouTubeStreamResolver {
     final wave = excludedUpper.isEmpty
         ? rawWave
         : rawWave.where((s) => !excludedUpper.contains(s.name.toUpperCase())).toList();
-    if (wave.isEmpty) return Future<DirectAudioStream?>.value(null);
+    if (wave.isEmpty) {
+      return Future.value((stream: null, terminalReason: null, anyStatusOk: false));
+    }
 
     // Fetch a videoId-bound BotGuard PO Token once per wave if any client needs it.
     Future<PoTokenResult?>? sharedPoFuture;
@@ -492,9 +609,12 @@ class DirectYouTubeStreamResolver {
       );
     }
 
-    final completer = Completer<DirectAudioStream?>();
+    final completer =
+        Completer<({DirectAudioStream? stream, String? terminalReason, bool anyStatusOk})>();
     int remaining = wave.length;
     bool primaryDone = false;
+    bool anyStatusOk = false;
+    String? terminalReason;
     DirectAudioStream? bestFallback;
     int bestFallbackIdx = wave.length;
     Timer? graceTimer;
@@ -503,7 +623,11 @@ class DirectYouTubeStreamResolver {
       graceTimer?.cancel();
       graceTimer = null;
       if (!completer.isCompleted) {
-        completer.complete(result);
+        completer.complete((
+          stream: result,
+          terminalReason: result == null ? terminalReason : null,
+          anyStatusOk: anyStatusOk || result != null,
+        ));
       }
     }
 
@@ -519,13 +643,19 @@ class DirectYouTubeStreamResolver {
           final effectiveVisitor = (po != null && po.visitorData.isNotEmpty)
               ? po.visitorData
               : visitorData;
-          final candidate = await _queryClient(
+          final outcome = await _queryClient(
             videoId,
             spec,
             dataSaver: dataSaver,
             visitorData: effectiveVisitor,
             poToken: po?.poToken,
           );
+          if (outcome.statusOk) {
+            anyStatusOk = true;
+          } else if (outcome.terminalReason != null && terminalReason == null) {
+            terminalReason = outcome.terminalReason;
+          }
+          final candidate = outcome.stream;
           if (candidate != null && !completer.isCompleted) {
             final ok = await _probeStream(candidate);
             if (ok && !completer.isCompleted) {
@@ -633,7 +763,7 @@ class DirectYouTubeStreamResolver {
     final key = _cacheKey(videoId, dataSaver);
     final visitor = await _getVisitorData();
     for (final wave in const [_primaryWave, _fallbackWave]) {
-      final winner = await _resolveWave(
+      final result = await _resolveWave(
         videoId,
         wave,
         dataSaver: dataSaver,
@@ -641,12 +771,23 @@ class DirectYouTubeStreamResolver {
         excludeClients: excludeClients,
         forcePoRefresh: forcePoRefresh,
       );
+      final winner = result.stream;
       if (winner != null) {
         if (_cache.length >= 120) {
           _cache.remove(_cache.keys.first);
         }
         _cache[key] = winner;
+        _unplayableCache.remove(videoId.trim());
         return winner;
+      }
+      // Fast-fail when every responding InnerTube client confirmed the track
+      // is permanently unplayable (private, removed, copyright/geo-blocked).
+      // Skipping WEB_SAFARI and server /direct-url saves 10-15s on dead tracks.
+      if (!result.anyStatusOk && result.terminalReason != null) {
+        debugPrint(
+            'DirectYouTubeStreamResolver: fast-failing terminal unplayable $videoId (${result.terminalReason})');
+        _rememberUnplayable(videoId, result.terminalReason!);
+        return null;
       }
     }
 
@@ -661,6 +802,7 @@ class DirectYouTubeStreamResolver {
         _cache.remove(_cache.keys.first);
       }
       _cache[key] = serverDirect;
+      _unplayableCache.remove(videoId.trim());
       return serverDirect;
     }
     return null;
@@ -990,7 +1132,7 @@ class DirectYouTubeStreamResolver {
     return decoded;
   }
 
-  Future<DirectAudioStream?> _queryClient(
+  Future<({DirectAudioStream? stream, String? terminalReason, bool statusOk})> _queryClient(
     String videoId,
     _InnerTubeClientSpec spec, {
     required bool dataSaver,
@@ -1003,14 +1145,19 @@ class DirectYouTubeStreamResolver {
       visitorData: visitorData,
       poToken: poToken,
     );
-    if (decoded == null) return null;
+    if (decoded == null) {
+      return (stream: null, terminalReason: null, statusOk: false);
+    }
     // Always retain videoDetails metadata so placeholder tracks self-heal even
     // if googlevideo.com stream probing fails and falls back to the server.
     _rememberMetadata(videoId, parseVideoDetails(decoded));
     final ps = decoded['playabilityStatus'];
-    if (ps is Map && ps['status'] != 'OK') {
+    final statusOk = ps is Map && ps['status'] == 'OK';
+    String? terminalReason;
+    if (ps is Map && !statusOk) {
       debugPrint(
           'DirectYouTubeStreamResolver ${spec.name} $videoId status=${ps['status']} reason=${ps['reason']}');
+      terminalReason = parseTerminalUnplayableReason(decoded);
     }
     final parsed = parsePlayerAudioFormat(
       decoded,
@@ -1022,7 +1169,7 @@ class DirectYouTubeStreamResolver {
       extraHeaders: spec.extraHeaders,
       allowHlsOnly: spec.allowHlsOnly,
     );
-    return parsed;
+    return (stream: parsed, terminalReason: terminalReason, statusOk: statusOk);
   }
 
   /// Extracts clean title, artist, duration, and highest-res thumbnail from an

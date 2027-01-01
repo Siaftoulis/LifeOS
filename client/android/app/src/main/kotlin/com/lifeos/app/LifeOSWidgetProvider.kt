@@ -82,6 +82,26 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
         private var cachedBitmap: Bitmap? = null
         private var cachedRoundedBitmap: Bitmap? = null
 
+        val artExecutor: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+                Thread(r, "LifeOS-ArtWorker").apply { isDaemon = true }
+            }
+
+        private val artCache = object : android.util.LruCache<String, Bitmap>(20) {}
+
+        fun getCachedArt(thumbnail: String, maxDim: Int): Bitmap? {
+            if (thumbnail.isEmpty()) return null
+            val key = "$thumbnail@$maxDim"
+            val bmp = synchronized(artCache) { artCache.get(key) }
+            return if (bmp != null && !bmp.isRecycled) bmp else null
+        }
+
+        private fun putCachedArt(thumbnail: String, maxDim: Int, bmp: Bitmap) {
+            if (thumbnail.isEmpty() || bmp.isRecycled) return
+            val key = "$thumbnail@$maxDim"
+            synchronized(artCache) { artCache.put(key, bmp) }
+        }
+
         fun updateWidget(
             context: Context,
             title: String,
@@ -269,8 +289,13 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
                 if (!isSameThumbnail) {
                     cachedBitmap = null
                     cachedRoundedBitmap = null
+                    val lruHit = getCachedArt(thumbnail, 256)
+                    if (lruHit != null) {
+                        cachedBitmap = lruHit
+                        cachedRoundedBitmap = getRoundedCornerBitmap(lruHit, 16)
+                    }
                 }
-                initialRounded = if (isSameThumbnail && cachedRoundedBitmap != null && !cachedRoundedBitmap!!.isRecycled) {
+                initialRounded = if (cachedRoundedBitmap != null && !cachedRoundedBitmap!!.isRecycled) {
                     cachedRoundedBitmap
                 } else {
                     null
@@ -290,15 +315,17 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
             }
             manager.updateAppWidget(widgetId, views)
 
-            // Asynchronous album artwork decoding with downsampling (Binder limit safe)
+            // Asynchronous album artwork decoding with bounded executor + generation pre-check
             if (showArtwork && thumbnail.isNotEmpty() && initialRounded == null) {
                 val appCtx = context.applicationContext
-                Thread {
+                artExecutor.execute {
+                    if (myGen != renderGen) return@execute
                     try {
                         val bmp = decodeAndScaleBitmap(appCtx, thumbnail, 256)
+                        if (myGen != renderGen) return@execute
                         val rounded = if (bmp != null && !bmp.isRecycled) getRoundedCornerBitmap(bmp, 16) else null
                         synchronized(widgetLock) {
-                            if (myGen != renderGen) return@Thread
+                            if (myGen != renderGen) return@execute
                             if (rounded != null && !rounded.isRecycled) {
                                 cachedBitmap = bmp
                                 cachedRoundedBitmap = rounded
@@ -312,18 +339,67 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
                         }
                     } catch (_: Throwable) {
                         synchronized(widgetLock) {
-                            if (myGen != renderGen) return@Thread
+                            if (myGen != renderGen) return@execute
                             cachedBitmap = null
                             cachedRoundedBitmap = null
                             views.setImageViewResource(R.id.widget_album_art, R.drawable.ic_music_play)
                             runCatching { manager.updateAppWidget(widgetId, views) }
                         }
                     }
-                }.start()
+                }
             }
         }
 
+        private fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+            var sample = 1
+            if (width > maxDim || height > maxDim) {
+                var halfW = width / 2
+                var halfH = height / 2
+                while ((halfW / sample) >= maxDim && (halfH / sample) >= maxDim) {
+                    sample *= 2
+                }
+            }
+            return sample.coerceAtLeast(1)
+        }
+
+        private fun decodeDownsampledBytes(data: ByteArray, maxDim: Int): Bitmap? {
+            if (data.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            return BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+        }
+
+        private fun decodeDownsampledFile(path: String, maxDim: Int): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            return BitmapFactory.decodeFile(path, opts)
+        }
+
+        private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int = 4 * 1024 * 1024): ByteArray? {
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+
         fun decodeAndScaleBitmap(context: Context, thumbnail: String, maxDim: Int = 256): Bitmap? {
+            val cached = getCachedArt(thumbnail, maxDim)
+            if (cached != null) return cached
             try {
                 val cleanPath = thumbnail.removePrefix("file://")
                 val lower = cleanPath.lowercase()
@@ -332,10 +408,13 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
                 if (thumbnail.startsWith("http://") || thumbnail.startsWith("https://")) {
                     val url = URL(thumbnail)
                     val conn = url.openConnection()
-                    conn.connectTimeout = 4000
-                    conn.readTimeout = 4000
+                    conn.connectTimeout = 3500
+                    conn.readTimeout = 3500
                     conn.getInputStream().use { stream ->
-                        rawBmp = BitmapFactory.decodeStream(stream)
+                        val bytes = readBoundedBytes(stream)
+                        if (bytes != null) {
+                            rawBmp = decodeDownsampledBytes(bytes, maxDim)
+                        }
                     }
                 } else if (File(cleanPath).exists()) {
                     if (lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".flac") || lower.endsWith(".wav") || lower.endsWith(".ogg") || lower.endsWith(".opus") || lower.endsWith(".aac")) {
@@ -345,11 +424,11 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
                             val art = mmr.embeddedPicture
                             mmr.release()
                             if (art != null && art.isNotEmpty()) {
-                                rawBmp = BitmapFactory.decodeByteArray(art, 0, art.size)
+                                rawBmp = decodeDownsampledBytes(art, maxDim)
                             }
                         } catch (_: Exception) {}
                     } else {
-                        rawBmp = BitmapFactory.decodeFile(cleanPath)
+                        rawBmp = decodeDownsampledFile(cleanPath, maxDim)
                     }
                 } else if (thumbnail.startsWith("phone_")) {
                     val songId = thumbnail.removePrefix("phone_").toLongOrNull()
@@ -367,27 +446,28 @@ class LifeOSWidgetProvider : AppWidgetProvider() {
                                 mmr.release()
                                 pfd.close()
                                 if (art != null && art.isNotEmpty()) {
-                                    rawBmp = BitmapFactory.decodeByteArray(art, 0, art.size)
+                                    rawBmp = decodeDownsampledBytes(art, maxDim)
                                 }
                             }
                         } catch (_: Exception) {}
                     }
                 }
 
-                if (rawBmp == null) return null
-
-                val w = rawBmp!!.width
-                val h = rawBmp!!.height
-                return if (w > maxDim || h > maxDim) {
+                val bmp = rawBmp ?: return null
+                val w = bmp.width
+                val h = bmp.height
+                val result = if (w > maxDim || h > maxDim) {
                     val scale = maxDim.toFloat() / maxOf(w, h)
                     val sw = (w * scale).toInt().coerceAtLeast(1)
                     val sh = (h * scale).toInt().coerceAtLeast(1)
-                    val scaled = Bitmap.createScaledBitmap(rawBmp!!, sw, sh, true)
-                    if (scaled != rawBmp) rawBmp!!.recycle()
+                    val scaled = Bitmap.createScaledBitmap(bmp, sw, sh, true)
+                    if (scaled != bmp) bmp.recycle()
                     scaled
                 } else {
-                    rawBmp
+                    bmp
                 }
+                putCachedArt(thumbnail, maxDim, result)
+                return result
             } catch (_: Exception) {
                 return null
             }
