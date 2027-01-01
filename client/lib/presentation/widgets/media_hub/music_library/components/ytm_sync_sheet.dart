@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../../../../core/repositories/music_repository.dart';
 import '../../../../../theme/app_skin_manager.dart';
 import '../../../../../theme/life_tokens.dart';
+import '../../../common/google_login_webview.dart';
 import 'poweramp_motion.dart';
 
 /// Clean, skin-reactive YouTube Music bidirectional sync screen.
@@ -71,6 +72,18 @@ class _YtmSyncSheetState extends State<YtmSyncSheet> {
     });
   }
 
+  Future<void> _signInWithGoogle() async {
+    if (_busy) return;
+    final result = await GoogleLoginWebView.show(context);
+    if (!mounted || result == null) return;
+    _authUserCtrl.text = result.authUser;
+    await _connectWithCookies(
+      cookies: result.cookies,
+      authUser: result.authUser,
+      fromWebView: true,
+    );
+  }
+
   Future<void> _connect() async {
     final raw = _cookieCtrl.text.trim();
     if (raw.isEmpty) {
@@ -80,17 +93,31 @@ class _YtmSyncSheetState extends State<YtmSyncSheet> {
       });
       return;
     }
+    await _connectWithCookies(
+      cookies: raw,
+      authUser: _authUserCtrl.text.trim().isEmpty ? '0' : _authUserCtrl.text.trim(),
+      fromWebView: false,
+    );
+  }
+
+  Future<void> _connectWithCookies({
+    required String cookies,
+    required String authUser,
+    required bool fromWebView,
+  }) async {
     setState(() {
       _busy = true;
       _bannerMessage = null;
     });
     final res = await MusicRepository.instance.connectYtm(
-      cookies: raw,
-      authUser: _authUserCtrl.text.trim().isEmpty ? '0' : _authUserCtrl.text.trim(),
+      cookies: cookies,
+      authUser: authUser.isEmpty ? '0' : authUser,
     );
     if (!mounted) return;
     if (res.status != null) {
-      _cookieCtrl.clear();
+      if (!fromWebView) {
+        _cookieCtrl.clear();
+      }
       final connectedStatus = res.status!;
       setState(() {
         _status = connectedStatus;
@@ -501,6 +528,71 @@ class _YtmSyncSheetState extends State<YtmSyncSheet> {
   }
 
   Widget _buildConnectCard(AppSkin skin, Color onAccent) {
+    final bool hasWebView = GoogleLoginWebView.isSupportedPlatform;
+
+    final manualForm = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '1. Open music.youtube.com signed in on desktop browser.\n'
+          '2. Open DevTools -> Network -> click any /browse request -> copy Request Headers (Cookie) or headers_auth.json.\n'
+          '3. Paste below. Stored encrypted (AES-256-GCM) only on your LifeOS server.',
+          style: TextStyle(color: skin.textMuted, fontSize: 12, height: 1.4),
+        ),
+        const SizedBox(height: LifeTokens.s12),
+        TextField(
+          controller: _cookieCtrl,
+          maxLines: 3,
+          style: TextStyle(color: skin.fg, fontSize: 12.5),
+          decoration: InputDecoration(
+            hintText: 'Paste Cookie header or headers_auth.json...',
+            hintStyle: TextStyle(color: skin.textMuted),
+            filled: true,
+            fillColor: skin.bg0,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(LifeTokens.r12),
+              borderSide: BorderSide(color: skin.fg.withValues(alpha: 0.14)),
+            ),
+          ),
+        ),
+        const SizedBox(height: LifeTokens.s8),
+        Row(
+          children: [
+            SizedBox(
+              width: 110,
+              child: TextField(
+                controller: _authUserCtrl,
+                style: TextStyle(color: skin.fg, fontSize: 13),
+                decoration: InputDecoration(
+                  labelText: 'AuthUser',
+                  labelStyle: TextStyle(color: skin.textMuted, fontSize: 12),
+                  filled: true,
+                  fillColor: skin.bg0,
+                  isDense: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(LifeTokens.r12),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: LifeTokens.s12),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: _busy ? null : _connect,
+                style: FilledButton.styleFrom(
+                  backgroundColor: skin.accent,
+                  foregroundColor: onAccent,
+                  minimumSize: const Size(0, 44),
+                ),
+                icon: const Icon(Icons.link_rounded, size: 18),
+                label: Text(_status.connected ? 'Update Session' : 'Connect Account'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+
     return Container(
       padding: const EdgeInsets.all(LifeTokens.s16),
       decoration: BoxDecoration(
@@ -515,64 +607,69 @@ class _YtmSyncSheetState extends State<YtmSyncSheet> {
             _status.connected ? 'Update / Reconnect Session' : 'Connect Google / YouTube Music',
             style: TextStyle(color: skin.fg, fontSize: 15, fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: LifeTokens.s6),
-          Text(
-            '1. Open music.youtube.com signed in on desktop browser.\n'
-            '2. Open DevTools -> Network -> click any /browse request -> copy Request Headers (Cookie) or headers_auth.json.\n'
-            '3. Paste below. Stored encrypted (AES-256-GCM) only on your LifeOS server.',
-            style: TextStyle(color: skin.textMuted, fontSize: 12, height: 1.4),
-          ),
-          const SizedBox(height: LifeTokens.s12),
-          TextField(
-            controller: _cookieCtrl,
-            maxLines: 3,
-            style: TextStyle(color: skin.fg, fontSize: 12.5),
-            decoration: InputDecoration(
-              hintText: 'Paste Cookie header or headers_auth.json...',
-              hintStyle: TextStyle(color: skin.textMuted),
-              filled: true,
-              fillColor: skin.bg0,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(LifeTokens.r12),
-                borderSide: BorderSide(color: skin.fg.withValues(alpha: 0.14)),
+          const SizedBox(height: LifeTokens.s8),
+          if (hasWebView) ...[
+            Text(
+              'Sign in directly inside LifeOS (${GoogleLoginWebView.engineLabel}). '
+              'Session cookies are captured automatically and stored encrypted (AES-256-GCM) '
+              'on your server for both YouTube & YouTube Music.',
+              style: TextStyle(color: skin.textMuted, fontSize: 12.5, height: 1.4),
+            ),
+            const SizedBox(height: LifeTokens.s12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _busy ? null : _signInWithGoogle,
+                style: FilledButton.styleFrom(
+                  backgroundColor: skin.accent,
+                  foregroundColor: onAccent,
+                  minimumSize: const Size(0, 46),
+                ),
+                icon: _busy
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: onAccent,
+                        ),
+                      )
+                    : const Icon(Icons.login_rounded, size: 20),
+                label: Text(
+                  _status.connected ? 'Reconnect with Google' : 'Sign in with Google',
+                  style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: LifeTokens.s8),
-          Row(
-            children: [
-              SizedBox(
-                width: 110,
-                child: TextField(
-                  controller: _authUserCtrl,
-                  style: TextStyle(color: skin.fg, fontSize: 13),
-                  decoration: InputDecoration(
-                    labelText: 'AuthUser',
-                    labelStyle: TextStyle(color: skin.textMuted, fontSize: 12),
-                    filled: true,
-                    fillColor: skin.bg0,
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(LifeTokens.r12),
-                    ),
+            const SizedBox(height: LifeTokens.s12),
+            Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(top: LifeTokens.s8),
+                initiallyExpanded: false,
+                iconColor: skin.textMuted,
+                collapsedIconColor: skin.textMuted,
+                title: Text(
+                  'Manual Cookie / headers_auth.json (Advanced)',
+                  style: TextStyle(
+                    color: skin.textMuted,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
+                children: [manualForm],
               ),
-              const SizedBox(width: LifeTokens.s12),
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _busy ? null : _connect,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: skin.accent,
-                    foregroundColor: onAccent,
-                    minimumSize: const Size(0, 44),
-                  ),
-                  icon: const Icon(Icons.link_rounded, size: 18),
-                  label: Text(_status.connected ? 'Update Session' : 'Connect Account'),
-                ),
-              ),
-            ],
-          ),
+            ),
+          ] else ...[
+            Text(
+              'In-app WebView login is available on the Android and Windows apps. '
+              'Paste your Cookie header or headers_auth.json below to connect from this device.',
+              style: TextStyle(color: skin.textMuted, fontSize: 12.5, height: 1.4),
+            ),
+            const SizedBox(height: LifeTokens.s12),
+            manualForm,
+          ],
         ],
       ),
     );

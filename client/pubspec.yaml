@@ -1,7 +1,7 @@
 name: lifeos_client
 description: A new Flutter project.
 publish_to: 'none'
-version: 2.3.1+125
+version: 2.3.2+126
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -59,6 +59,11 @@ dependencies:
   # Audio analysis for waveforms and metadata
   fft: ^0.4.0
   audio_waveforms: ^1.0.4
+
+  # In-app Google Sign-In WebView (Android System WebView + Windows WebView2)
+  webview_flutter: ^4.14.1
+  webview_flutter_android: ^4.14.1
+  webview_flutter_windows: ^1.4.0
 
 dependency_overrides:
   intl: 0.20.2

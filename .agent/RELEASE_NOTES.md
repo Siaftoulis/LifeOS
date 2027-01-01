@@ -1,3 +1,17 @@
+## LifeOS v2.3.2 (Build #126)
+
+### One-Tap In-App Google Sign-In WebView (Android & Windows)
+* **Embedded Google Login via `webview_flutter` (Android) & Edge WebView2 (Windows) (`google_login_webview.dart`, `google_login_webview_io.dart`, `google_login_webview_web.dart`)**: Added a native fullscreen Google Sign-In flow that automatically captures `HttpOnly` authentication cookies (`SAPISID`/`__Secure-3PAPISID` plus `SID`/`__Secure-3PSID`/`__Secure-1PSID`/`LOGIN_INFO`) and the active `authuser` index after returning to YouTube or YouTube Music, then uploads them encrypted (`AES-256-GCM`) to the LifeOS daemon and triggers library sync for both YouTube and YouTube Music.
+* **Android System WebView User-Agent & Raw Cookie Bridge (`MainActivity.kt`, `google_login_webview_io.dart`)**: Strips Android `; wv` and `Version/X.Y` tokens so Google Sign-In does not block the embedded WebView with `403 disallowed_useragent`, enables third-party cookies, and adds the `com.lifeos.app/cookies` native `CookieManager` channel to read exact raw cookie headers without `webview_flutter_android`'s `split('=').last` truncation bug on values containing `=`. Includes Clear Cookies, Reload, and manual Done controls.
+* **Windows Microsoft Edge WebView2 Integration (`webview_flutter_windows`, `google_login_webview_io.dart`)**: Checks `WebviewController.getWebViewVersion()` at launch, offers a direct Evergreen WebView2 Runtime installer button if missing, keeps sign-in popups in-window (`sameWindow`), reads native `HttpOnly` cookies via `getCookies()`, and releases Win32 focus on close.
+* **Streamlined Google Account Screen (`ytm_sync_sheet.dart`)**: Promotes `Sign in with Google` as the primary action on Android and Windows while keeping manual `Cookie` / `headers_auth.json` paste inside an expandable fallback section (expanded automatically on Web).
+
+### Dependency Pinning & CI Compatibility
+* **Pinned Flutter 3.44.9 Lockfile Hygiene (`client/pubspec.yaml`, `client/pubspec.lock`)**: Added `webview_flutter: ^4.14.1`, `webview_flutter_android: ^4.14.1`, and `webview_flutter_windows: ^1.4.0` while keeping `client/pubspec.lock` strictly aligned with Dart `>=3.12.0 <4.0.0` / Flutter `>=3.44.0` (`webview_flutter_wkwebview: 3.26.2`, no `3.47+` SDK bumps).
+* **Tests & CI Verification (`client/test/google_login_webview_test.dart`, `.github/workflows/release.yml`)**: Added 8 unit/widget tests covering cookie parsing with `=`, domain precedence, auth validation, host matching, `authuser` extraction, Android UA sanitization, and `YtmSyncSheet` rendering, and registered the test file in the pinned Flutter `3.44.9` GitHub Actions release workflow.
+
+---
+
 ## LifeOS v2.3.1 (Build #125)
 
 ### Feed, Shorts & Android Navigation Fixes

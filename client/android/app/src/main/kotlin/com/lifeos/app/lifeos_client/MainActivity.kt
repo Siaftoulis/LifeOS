@@ -10,6 +10,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.webkit.CookieManager
 import androidx.core.content.FileProvider
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.lifeos.app.LifeOSWidgetProvider
@@ -21,6 +22,7 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.lifeos.app/ota_installer"
+    private val COOKIE_CHANNEL = "com.lifeos.app/cookies"
     private val dspBridge = AndroidDspBridge()
     private val poTokenBridge = PoTokenWebViewBridge()
     private var pendingLaunchArgs: Map<String, Any>? = null
@@ -170,6 +172,34 @@ class MainActivity : FlutterActivity() {
         }
         dspBridge.register(flutterEngine.dartExecutor.binaryMessenger)
         poTokenBridge.register(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
+
+        // Raw WebView CookieManager bridge preserves HttpOnly cookies and values containing '='
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, COOKIE_CHANNEL).setMethodCallHandler { call, result ->
+            val cookieManager = CookieManager.getInstance()
+            when (call.method) {
+                "getCookieHeader" -> {
+                    val url = call.argument<String>("url")
+                    if (url.isNullOrBlank()) {
+                        result.success("")
+                    } else {
+                        runCatching { cookieManager.getCookie(url) ?: "" }
+                            .onSuccess { result.success(it) }
+                            .onFailure { result.error("COOKIE_ERROR", it.message, null) }
+                    }
+                }
+                "flush" -> {
+                    runCatching { cookieManager.flush() }
+                    result.success(true)
+                }
+                "clearAll" -> {
+                    cookieManager.removeAllCookies {
+                        runCatching { cookieManager.flush() }
+                        result.success(true)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
