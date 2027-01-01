@@ -123,7 +123,6 @@ class _VideoClientSpec {
     this.extraHeaders = const {},
     this.requiresPoToken = false,
     this.allowHlsOnly = false,
-    this.isEmbed = false,
   });
 
   final String name;
@@ -134,7 +133,6 @@ class _VideoClientSpec {
   final Map<String, String> extraHeaders;
   final bool requiresPoToken;
   final bool allowHlsOnly;
-  final bool isEmbed;
 }
 
 class _ParsedVideoCandidate {
@@ -226,19 +224,19 @@ class DirectYouTubeVideoResolver {
       requiresPoToken: false,
     ),
     _VideoClientSpec(
-      name: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-      clientId: '85',
-      version: '2.0',
-      userAgent: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+      name: 'IOS',
+      clientId: '5',
+      version: '20.10.4',
+      userAgent:
+          'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
       extraClientFields: {
-        'clientScreen': 'EMBED',
-      },
-      extraHeaders: {
-        'Origin': 'https://www.youtube.com',
-        'Referer': 'https://www.youtube.com/',
+        'deviceMake': 'Apple',
+        'deviceModel': 'iPhone16,2',
+        'osName': 'iPhone',
+        'osVersion': '18.3.2.22D82',
       },
       requiresPoToken: false,
-      isEmbed: true,
+      allowHlsOnly: true,
     ),
     _VideoClientSpec(
       name: 'WEB_SAFARI',
@@ -806,7 +804,6 @@ class DirectYouTubeVideoResolver {
 
     final contextMap = <String, dynamic>{
       'client': clientMap,
-      if (spec.isEmbed) 'thirdParty': {'embedUrl': 'https://www.youtube.com/'},
     };
 
     final body = jsonEncode({

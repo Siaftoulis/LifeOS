@@ -109,8 +109,8 @@ func handleSearch(w http.ResponseWriter, r *http.Request) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	trimmed := strings.TrimSpace(msg)
-	if len(trimmed) > 200 {
-		trimmed = trimmed[:200] + "..."
+	if len(trimmed) > 260 {
+		trimmed = trimmed[:260] + "..."
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

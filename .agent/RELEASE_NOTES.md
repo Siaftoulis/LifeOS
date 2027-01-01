@@ -1,3 +1,17 @@
+## LifeOS v2.3.2-a (Build #127)
+
+### YouTube Playback & Authenticated Stream Resolution Fixes
+* **Authenticated InnerTube `/player` Fallback (`innertube_player.go`)**: Retries `/youtubei/v1/player` with the connected Google Account `Cookie`, `Authorization: SAPISIDHASH`, `X-Origin`, and `X-Goog-AuthUser` headers across `MWEB`, `WEB_SAFARI`, and `VISIONOS` when unauthenticated clients return non-`OK` playability (unlocking playback for members-only, age-restricted, private, and login-gated videos when the signed-in account has access).
+* **Replaced Dead `TVHTML5_SIMPLY_EMBEDDED_PLAYER` with Verified `IOS` 20.10.4 HLS (`innertube_player.go`, `direct_youtube_video_resolver.dart`)**: Removed `TVHTML5_SIMPLY_EMBEDDED_PLAYER` (now returning `HTTP 403 Forbidden` from YouTube) and added `IOS` `20.10.4` (`hlsOnly`, zero-PO fast path) alongside `VISIONOS` `1.02` on both the Go daemon and Flutter client. Removed the unused `isEmbed` parameter from `_VideoClientSpec`.
+* **Human-Readable Playability Errors & VOD HLS Fix (`innertube_player.go`, `bridge.go`, `router.go`)**: Extracted `playabilityStatus.reason` (plus `errorScreen` offer/message fallbacks) into a typed `innerTubePlayabilityError`, surfaced clean reasons (such as channel membership tier requirements) instead of truncated `bridge /streams?... 500 Internal Server Error` dumps, skipped the 18-second live HLS fallback on terminal VOD errors, raised `writeJSONError` truncation from `200` to `260` characters, and stopped `runYtDlpResolveStream` from falsely marking non-live VOD `.m3u8` streams as `Live`.
+* **Unclipped 16:9 Mobile Error Overlay (`youtube_player_screen.dart`)**: Tightened padding, icon size, font sizes, and button density in the playback error card so the `Retry` and `Open on YouTube` buttons remain fully visible inside 16:9 mobile player containers.
+
+### Tests
+* Added `TestParsePlayabilityReasonMembersOnly` and `TestInnerTubeClientsDropDeadEmbedAndIncludeIOS` in `backend/host-daemon/internal/youtube/innertube_player_test.go` (`go test -race ./internal/youtube/...` 17/17 pass, `go vet`, and Linux cross-compile pass).
+* Verified `flutter analyze --no-fatal-infos` and `flutter test` across `youtube_revanced_overhaul_test.dart`, `youtube_revanced_controls_test.dart`, `youtube_revanced_v231_test.dart`, and `google_login_webview_test.dart` (23/23 pass).
+
+---
+
 ## LifeOS v2.3.2 (Build #126)
 
 ### One-Tap In-App Google Sign-In WebView (Android & Windows)

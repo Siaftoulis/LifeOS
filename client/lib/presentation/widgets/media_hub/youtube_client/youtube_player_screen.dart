@@ -1702,66 +1702,70 @@ class _YoutubePlayerScreenState extends State<YoutubePlayerScreen> {
       return Container(
         color: Colors.black,
         alignment: Alignment.center,
-        padding: const EdgeInsets.all(LifeTokens.s16),
+        padding: const EdgeInsets.symmetric(horizontal: LifeTokens.s12, vertical: LifeTokens.s8),
         child: SingleChildScrollView(
           child: Container(
             constraints: const BoxConstraints(maxWidth: 460),
-            padding: const EdgeInsets.all(LifeTokens.s16),
+            padding: const EdgeInsets.symmetric(horizontal: LifeTokens.s12, vertical: 10),
             decoration: BoxDecoration(
               color: skin.bg1,
-              borderRadius: BorderRadius.circular(LifeTokens.r16),
+              borderRadius: BorderRadius.circular(LifeTokens.r12),
               border: Border.all(color: skin.fg.withValues(alpha: 0.08)),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.play_disabled_rounded, color: skin.textMuted, size: 40),
-                const SizedBox(height: LifeTokens.s8),
+                Icon(Icons.play_disabled_rounded, color: skin.textMuted, size: 28),
+                const SizedBox(height: LifeTokens.s4),
                 Text(
                   'Could not play this video',
                   style: TextStyle(
                     color: skin.fg,
-                    fontSize: 15,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 if (_errorMessage.isNotEmpty) ...[
-                  const SizedBox(height: LifeTokens.s6),
+                  const SizedBox(height: LifeTokens.s4),
                   Text(
                     _errorMessage,
                     textAlign: TextAlign.center,
-                    maxLines: 4,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: skin.textMuted,
-                      fontSize: 12,
-                      height: 1.35,
+                      fontSize: 11.5,
+                      height: 1.3,
                     ),
                   ),
                 ],
-                const SizedBox(height: LifeTokens.s12),
+                const SizedBox(height: LifeTokens.s8),
                 Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
+                  spacing: 8,
+                  runSpacing: 6,
                   alignment: WrapAlignment.center,
                   children: [
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: skin.accent,
                         foregroundColor: LifeTokens.contrastOn(skin.accent),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       ),
                       onPressed: () => _resolveAndPlay(forceRefresh: true),
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
-                      label: const Text('Retry'),
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Retry', style: TextStyle(fontSize: 12.5)),
                     ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         foregroundColor: skin.fg,
                         side: BorderSide(color: skin.fg.withValues(alpha: 0.2)),
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       ),
                       onPressed: _openExternal,
-                      icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                      label: const Text('Open on YouTube'),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                      label: const Text('Open on YouTube', style: TextStyle(fontSize: 12.5)),
                     ),
                   ],
                 ),

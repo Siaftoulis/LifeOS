@@ -99,3 +99,77 @@ func TestResolveVideoStreamTriesInnerTubeBeforeYtDlp(t *testing.T) {
 		t.Fatalf("expected HLS url, got %+v", got)
 	}
 }
+
+func TestParsePlayabilityReasonMembersOnly(t *testing.T) {
+	payload := map[string]any{
+		"playabilityStatus": map[string]any{
+			"status": "UNPLAYABLE",
+			"reason": "This video is available to this channel's members on level: Legend (or any higher level).",
+		},
+	}
+	_, err := parseInnerTubeVideoPayload("X21-LqHPk64", payload, false)
+	if err == nil {
+		t.Fatalf("expected playability error")
+	}
+	var pe *innerTubePlayabilityError
+	if !errors.As(err, &pe) {
+		t.Fatalf("expected *innerTubePlayabilityError, got %T (%v)", err, err)
+	}
+	if !pe.isTerminal() {
+		t.Fatalf("expected members-only error to be terminal: %+v", pe)
+	}
+	if pe.Error() != "This video is available to this channel's members on level: Legend (or any higher level)." {
+		t.Fatalf("unexpected error text: %q", pe.Error())
+	}
+
+	// Ensure resolveVideoStream surfaces clean playability error and skips liveHlsFallback.
+	origBridge := bridgeStreamsFn
+	origIT := innerTubeVideoFn
+	origYt := ytDlpVodStreamFn
+	origHls := liveHlsFallbackFn
+	defer func() {
+		bridgeStreamsFn = origBridge
+		innerTubeVideoFn = origIT
+		ytDlpVodStreamFn = origYt
+		liveHlsFallbackFn = origHls
+		evictCachedVideoStream("X21-LqHPk64")
+	}()
+	evictCachedVideoStream("X21-LqHPk64")
+	bridgeStreamsFn = func(id string) (*streamMeta, error) {
+		return nil, errors.New("bridge /streams?id=X21-LqHPk64: 500 Internal Server Error")
+	}
+	innerTubeVideoFn = func(ctx context.Context, id string) (*streamMeta, error) {
+		return nil, pe
+	}
+	ytDlpVodStreamFn = func(ctx context.Context, id string) (*streamMeta, error) {
+		return nil, errors.New("join this channel to get access")
+	}
+	liveCalled := false
+	liveHlsFallbackFn = func(ctx context.Context, id string) (string, error) {
+		liveCalled = true
+		return "", errors.New("should not run")
+	}
+	_, rErr := resolveVideoStream(context.Background(), "X21-LqHPk64", true)
+	if rErr == nil || rErr.Error() != pe.Error() {
+		t.Fatalf("expected clean playability error %q, got %v", pe.Error(), rErr)
+	}
+	if liveCalled {
+		t.Fatalf("expected liveHlsFallback to be skipped for terminal members-only error")
+	}
+}
+
+func TestInnerTubeClientsDropDeadEmbedAndIncludeIOS(t *testing.T) {
+	hasIOS := false
+	for _, c := range ytInnerTubeVideoClients {
+		if c.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
+			t.Fatalf("dead TVHTML5_SIMPLY_EMBEDDED_PLAYER client should be removed")
+		}
+		if c.name == "IOS" {
+			hasIOS = true
+		}
+	}
+	if !hasIOS {
+		t.Fatalf("expected IOS client to be present")
+	}
+}
+

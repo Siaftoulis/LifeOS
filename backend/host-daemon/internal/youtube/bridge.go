@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -265,13 +266,15 @@ func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*str
 		errs = append(errs, "bridge: "+err.Error())
 	}
 
-	// Fallback 1: pure-Go InnerTube VISIONOS / WEB_SAFARI direct resolver (no JVM or yt-dlp needed).
+	// Fallback 1: pure-Go InnerTube VISIONOS / IOS / WEB_SAFARI / MWEB resolver (with Google session retry).
 	itMeta, itErr := innerTubeVideoFn(ctx, id)
 	if itErr == nil && itMeta != nil && (itMeta.Mp4 != "" || itMeta.Hls != "") {
 		setCachedVideoStream(id, *itMeta)
 		return itMeta, nil
 	}
+	var playabilityErr *innerTubePlayabilityError
 	if itErr != nil {
+		errors.As(itErr, &playabilityErr)
 		errs = append(errs, "innertube: "+itErr.Error())
 	}
 
@@ -285,6 +288,12 @@ func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*str
 		errs = append(errs, "yt-dlp: "+yErr.Error())
 	}
 
+	// Skip live HLS fallback when InnerTube already gave a terminal VOD reason
+	// (e.g. Members-only, private, unavailable, copyright) so errors return fast.
+	if playabilityErr != nil && playabilityErr.isTerminal() {
+		return nil, playabilityErr
+	}
+
 	// Fallback 3: yt-dlp HLS manifest specifically for live streams (18s timeout).
 	hls, herr := liveHlsFallbackFn(ctx, id)
 	if herr == nil && hls != "" {
@@ -296,6 +305,9 @@ func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*str
 		errs = append(errs, "hls: "+herr.Error())
 	}
 
+	if playabilityErr != nil && strings.TrimSpace(playabilityErr.reason) != "" {
+		return nil, playabilityErr
+	}
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("%s", strings.Join(errs, " | "))
 	}
@@ -447,7 +459,6 @@ func runYtDlpResolveStream(ctx context.Context, id, cookiePath string) (*streamM
 	}
 	m := &streamMeta{ID: id, Title: title, Live: isLive}
 	if isLive || strings.Contains(strings.ToLower(streamURL), ".m3u8") {
-		m.Live = true
 		m.Hls = streamURL
 	} else {
 		m.Mp4 = streamURL

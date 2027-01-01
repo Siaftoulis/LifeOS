@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,43 @@ type ytInnerTubeClientSpec struct {
 	hlsOnly   bool
 }
 
+// innerTubePlayabilityError preserves YouTube's human-readable playabilityStatus
+// reason (e.g. Members-only tier, private, unavailable, login required).
+type innerTubePlayabilityError struct {
+	status string
+	reason string
+}
+
+func (e *innerTubePlayabilityError) Error() string {
+	r := strings.TrimSpace(e.reason)
+	if r != "" {
+		return r
+	}
+	return fmt.Sprintf("playability=%s", e.status)
+}
+
+func (e *innerTubePlayabilityError) isTerminal() bool {
+	if e == nil {
+		return false
+	}
+	low := strings.ToLower(e.reason)
+	if strings.Contains(low, "members") ||
+		strings.Contains(low, "join this channel") ||
+		strings.Contains(low, "private video") ||
+		strings.Contains(low, "this video is unavailable") ||
+		strings.Contains(low, "has been removed") ||
+		strings.Contains(low, "copyright") ||
+		strings.Contains(low, "requires payment") ||
+		strings.Contains(low, "buy or rent") ||
+		strings.Contains(low, "age-restricted") ||
+		strings.Contains(low, "sign in to confirm") ||
+		strings.Contains(low, "live event will begin") ||
+		strings.Contains(low, "premieres in") {
+		return true
+	}
+	return false
+}
+
 var ytInnerTubeVideoClients = []ytInnerTubeClientSpec{
 	{
 		name:      "VISIONOS",
@@ -37,19 +75,20 @@ var ytInnerTubeVideoClients = []ytInnerTubeClientSpec{
 			"osName":      "visionOS",
 			"osVersion":   "26.5.23O471",
 		},
+		hlsOnly: false,
 	},
 	{
-		name:      "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-		clientID:  "85",
-		version:   "2.0",
-		userAgent: "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+		name:      "IOS",
+		clientID:  "5",
+		version:   "20.10.4",
+		userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
 		extra: map[string]any{
-			"clientScreen": "EMBED",
+			"deviceMake":  "Apple",
+			"deviceModel": "iPhone16,2",
+			"osName":      "iPhone",
+			"osVersion":   "18.3.2.22D82",
 		},
-		headers: map[string]string{
-			"Origin":  "https://www.youtube.com",
-			"Referer": "https://www.youtube.com/",
-		},
+		hlsOnly: true,
 	},
 	{
 		name:      "WEB_SAFARI",
@@ -81,21 +120,76 @@ var ytInnerTubeVideoClients = []ytInnerTubeClientSpec{
 	},
 }
 
+func hasActiveGoogleSession() bool {
+	prov := getGoogleAuthProvider()
+	if prov == nil || prov.GetSession == nil {
+		return false
+	}
+	cookie, sapisid, _, _, authValid, ok := prov.GetSession()
+	return ok && authValid && strings.TrimSpace(cookie) != "" && strings.TrimSpace(sapisid) != ""
+}
+
 // resolveViaInnerTubeVideo queries InnerTube directly in pure Go (no JVM bridge
-// or yt-dlp subprocess required) for HLS master manifests, multi-quality MP4,
-// audio-only streams, and captions.
+// or yt-dlp subprocess required). Tries fast cookieless zero-PO clients first
+// (VISIONOS, IOS), then retries with the connected Google Account session for
+// members-only, age-restricted, private, or login-gated videos.
 func resolveViaInnerTubeVideo(ctx context.Context, id string) (*streamMeta, error) {
 	var errs []string
+	var bestPlayability *innerTubePlayabilityError
 	client := &http.Client{Timeout: 6 * time.Second}
 
+	recordPlayability := func(err error) {
+		var pe *innerTubePlayabilityError
+		if err != nil && errors.As(err, &pe) {
+			if bestPlayability == nil || (bestPlayability.reason == "" && pe.reason != "") {
+				bestPlayability = pe
+			}
+		}
+	}
+
+	// Pass 1: fast unauthenticated clients (VISIONOS, IOS, WEB_SAFARI, MWEB).
 	for _, spec := range ytInnerTubeVideoClients {
-		meta, err := fetchInnerTubeVideoWithSpec(ctx, client, id, spec)
+		meta, err := fetchInnerTubeVideoWithSpec(ctx, client, id, spec, false)
 		if err == nil && meta != nil && (meta.Mp4 != "" || meta.Hls != "") {
 			return meta, nil
 		}
 		if err != nil {
+			recordPlayability(err)
 			errs = append(errs, spec.name+": "+err.Error())
 		}
+	}
+
+	// Pass 2: if a Google session is connected and unauthenticated calls failed
+	// (e.g. members-only, age-restricted, private, login-required), retry with
+	// Cookie + SAPISIDHASH on auth-capable clients.
+	if hasActiveGoogleSession() {
+		authClients := []string{"MWEB", "WEB_SAFARI", "VISIONOS"}
+		for _, name := range authClients {
+			var spec ytInnerTubeClientSpec
+			found := false
+			for _, s := range ytInnerTubeVideoClients {
+				if s.name == name {
+					spec = s
+					found = true
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+			meta, err := fetchInnerTubeVideoWithSpec(ctx, client, id, spec, true)
+			if err == nil && meta != nil && (meta.Mp4 != "" || meta.Hls != "") {
+				return meta, nil
+			}
+			if err != nil {
+				recordPlayability(err)
+				errs = append(errs, spec.name+"(auth): "+err.Error())
+			}
+		}
+	}
+
+	if bestPlayability != nil && bestPlayability.reason != "" {
+		return nil, bestPlayability
 	}
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("%s", strings.Join(errs, "; "))
@@ -108,6 +202,7 @@ func fetchInnerTubeVideoWithSpec(
 	client *http.Client,
 	id string,
 	spec ytInnerTubeClientSpec,
+	attachAuth bool,
 ) (*streamMeta, error) {
 	apiClientName := spec.name
 	if apiClientName == "WEB_SAFARI" {
@@ -129,12 +224,6 @@ func fetchInnerTubeVideoWithSpec(
 		"racyCheckOk":    true,
 		"context":        map[string]any{"client": clientMap},
 	}
-	if spec.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
-		reqPayload["context"] = map[string]any{
-			"client":     clientMap,
-			"thirdParty": map[string]any{"embedUrl": "https://www.youtube.com/"},
-		}
-	}
 
 	body, err := json.Marshal(reqPayload)
 	if err != nil {
@@ -154,6 +243,26 @@ func fetchInnerTubeVideoWithSpec(
 	req.Header.Set("X-YouTube-Client-Version", spec.version)
 	for k, v := range spec.headers {
 		req.Header.Set(k, v)
+	}
+	if attachAuth {
+		if prov := getGoogleAuthProvider(); prov != nil && prov.GetSession != nil {
+			cookie, sapisid, authUser, _, authValid, ok := prov.GetSession()
+			if ok && authValid && cookie != "" && sapisid != "" {
+				origin := spec.headers["Origin"]
+				if origin == "" {
+					origin = ytWebOrigin
+				}
+				req.Header.Set("Cookie", cookie)
+				req.Header.Set("X-Origin", origin)
+				if prov.SignOrigin != nil {
+					req.Header.Set("Authorization", prov.SignOrigin(sapisid, origin, time.Now()))
+				}
+				if authUser == "" {
+					authUser = "0"
+				}
+				req.Header.Set("X-Goog-AuthUser", authUser)
+			}
+		}
 	}
 
 	resp, err := client.Do(req)
@@ -223,11 +332,37 @@ func extractCaptionTracksFromPlayer(payload map[string]any) []captionTrack {
 	return out
 }
 
+func extractPlayabilityReason(ps map[string]any) string {
+	if r, ok := ps["reason"].(string); ok && strings.TrimSpace(r) != "" {
+		return strings.TrimSpace(r)
+	}
+	if es, ok := ps["errorScreen"].(map[string]any); ok {
+		if offer, ok := es["playerLegacyDesktopYpcOfferRenderer"].(map[string]any); ok {
+			if desc, ok := offer["offerDescription"].(string); ok && strings.TrimSpace(desc) != "" {
+				return strings.TrimSpace(desc)
+			}
+		}
+		if em, ok := es["playerErrorMessageRenderer"].(map[string]any); ok {
+			if txt := extractYTText(em["reason"]); txt != "" {
+				return txt
+			}
+			if txt := extractYTText(em["subreason"]); txt != "" {
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
 func parseInnerTubeVideoPayload(id string, payload map[string]any, hlsOnly bool) (*streamMeta, error) {
 	if ps, ok := payload["playabilityStatus"].(map[string]any); ok {
-		status := strings.ToUpper(strings.TrimSpace(fmt.Sprint(ps["status"])))
+		rawStatus, _ := ps["status"].(string)
+		status := strings.ToUpper(strings.TrimSpace(rawStatus))
 		if status != "" && status != "OK" {
-			return nil, fmt.Errorf("playability=%s", status)
+			return nil, &innerTubePlayabilityError{
+				status: status,
+				reason: extractPlayabilityReason(ps),
+			}
 		}
 	}
 	sd, ok := payload["streamingData"].(map[string]any)
