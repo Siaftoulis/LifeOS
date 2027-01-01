@@ -97,18 +97,21 @@ void main() {
   });
 
   testWidgets('YtmSyncSheet renders Google Account view cleanly', (tester) async {
-    addTearDown(() => MusicRepository.instance.dispose());
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData.dark().copyWith(
-          extensions: [AppSkinExtension(AppSkinManager.currentSkin)],
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark().copyWith(
+            extensions: [AppSkinExtension(AppSkinManager.currentSkin)],
+          ),
+          home: const YtmSyncSheet(),
         ),
-        home: const YtmSyncSheet(),
-      ),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
+      );
+      await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.text('Google Account'), findsOneWidget);
-    expect(find.text('Connect Google / YouTube Music'), findsOneWidget);
+      expect(find.text('Google Account'), findsOneWidget);
+      expect(find.text('Connect Google / YouTube Music'), findsOneWidget);
+    } finally {
+      MusicRepository.instance.dispose();
+    }
   });
 }
