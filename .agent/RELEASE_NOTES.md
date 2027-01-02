@@ -1,3 +1,16 @@
+## LifeOS v2.3.3 (Build #128)
+
+### SemVer 2.0 Patch Promotion (Replaces v2.3.2-a for OTA)
+* **Promoted `v2.3.2-a` Fixes to `v2.3.3`**: Under strict SemVer 2.0.0 precedence (`OtaUpdateService.isNewer` and daemon `SemVer.Compare`), a pre-release tag `2.3.2-a` sorts lower than `2.3.2`, preventing automatic OTA detection on clients already running `v2.3.2`. `v2.3.3` (`Build #128`) supersedes `v2.3.2-a` with the exact same verified fixes so all `v2.3.2` devices receive the update automatically.
+
+### YouTube Playback & Authenticated Stream Resolution Fixes (Included from v2.3.2-a)
+* **Authenticated InnerTube `/player` Fallback (`innertube_player.go`)**: Retries `/youtubei/v1/player` with the connected Google Account `Cookie`, `Authorization: SAPISIDHASH`, `X-Origin`, and `X-Goog-AuthUser` headers across `MWEB`, `WEB_SAFARI`, and `VISIONOS` when unauthenticated clients return non-`OK` playability.
+* **Replaced Dead `TVHTML5_SIMPLY_EMBEDDED_PLAYER` with Verified `IOS` 20.10.4 HLS (`innertube_player.go`, `direct_youtube_video_resolver.dart`)**: Removed `TVHTML5_SIMPLY_EMBEDDED_PLAYER` (`HTTP 403 Forbidden`) and added `IOS` `20.10.4` (`hlsOnly`, zero-PO fast path) alongside `VISIONOS` `1.02`.
+* **Human-Readable Playability Errors & VOD HLS Fix (`innertube_player.go`, `bridge.go`, `router.go`)**: Preserves `playabilityStatus.reason` (and `errorScreen` fallbacks), skips the 18s live HLS fallback on terminal VOD errors, raises `writeJSONError` truncation from `200` to `260` characters, and stops `runYtDlpResolveStream` from marking non-live VOD `.m3u8` streams as `Live`.
+* **Unclipped 16:9 Mobile Error Overlay (`youtube_player_screen.dart`)**: Compact layout keeping `Retry` and `Open on YouTube` buttons fully visible inside 16:9 mobile player containers.
+
+---
+
 ## LifeOS v2.3.2-a (Build #127)
 
 ### YouTube Playback & Authenticated Stream Resolution Fixes
