@@ -1,10 +1,43 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import '../../../../core/music_playback/direct_youtube_video_resolver.dart';
 import '../../../../core/music_playback/playback_controller.dart';
 import '../../../../core/repositories/models/youtube_models.dart';
 import 'youtube_player_controller_adapter.dart';
 import 'youtube_revanced_settings.dart';
+
+/// Shared YouTube-style smooth slide-up route transition used for opening the
+/// Watch Page, expanding the mini-player, and opening the Shorts Viewer.
+Route<T> buildYoutubeSlideUpRoute<T>(Widget page, {bool opaque = true}) {
+  return PageRouteBuilder<T>(
+    opaque: opaque,
+    transitionDuration: const Duration(milliseconds: 240),
+    reverseTransitionDuration: const Duration(milliseconds: 200),
+    pageBuilder: (context, animation, secondaryAnimation) => page,
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0.0, 0.14),
+          end: Offset.zero,
+        ).animate(curved),
+        child: FadeTransition(
+          opacity: Tween<double>(begin: 0.0, end: 1.0).animate(
+            CurvedAnimation(
+              parent: animation,
+              curve: const Interval(0.0, 0.65, curve: Curves.easeOut),
+            ),
+          ),
+          child: child,
+        ),
+      );
+    },
+  );
+}
 
 /// Snapshot of a minimized YouTube watch session kept alive so the user can
 /// browse Home / Subscriptions / Search / Channels while listening or watching
@@ -99,8 +132,6 @@ class YoutubePlaybackCoordinator extends ChangeNotifier {
         unawaited(m.adapter.seekTo(Duration(milliseconds: (seg.end * 1000).round())));
       }
     }
-
-    notifyListeners();
   }
 
   /// Docks a live [YoutubePlaybackAdapter] into the persistent bottom mini-player

@@ -13,6 +13,7 @@ import 'youtube_playback_coordinator.dart';
 import 'youtube_player_controller_adapter.dart';
 import 'youtube_player_screen.dart';
 import 'youtube_revanced_settings.dart';
+import 'youtube_shorts_viewer.dart';
 
 /// 100% Authentic YouTube + YouTube ReVanced Dashboard infused with LifeOS
 /// skin theming, Focus Session points chip, and Server Vault downloads.
@@ -388,27 +389,52 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
     int initialIndex = 0,
   }) async {
     if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => YoutubePlayerScreen(
-        video: v,
-        playlist: playlist,
-        initialIndex: initialIndex,
+    if (v.isShort && !YoutubeRevancedSettings.instance.hideShorts) {
+      final shortsList = (playlist != null && playlist.every((it) => it.isShort))
+          ? playlist
+          : [v];
+      final idx = shortsList.indexWhere((it) => it.id == v.id);
+      await _openShorts(shortsList, idx >= 0 ? idx : 0);
+      return;
+    }
+    await Navigator.of(context).push(
+      buildYoutubeSlideUpRoute<void>(
+        YoutubePlayerScreen(
+          video: v,
+          playlist: playlist,
+          initialIndex: initialIndex,
+        ),
       ),
-    ));
+    );
     if (mounted) setState(() {}); // Refresh watch progress bars
+  }
+
+  Future<void> _openShorts(List<YoutubeVideo> shorts, int initialIndex) async {
+    if (!mounted || shorts.isEmpty) return;
+    await Navigator.of(context).push(
+      buildYoutubeSlideUpRoute<void>(
+        YoutubeShortsViewer(
+          shorts: shorts,
+          initialIndex: initialIndex,
+        ),
+      ),
+    );
+    if (mounted) setState(() {}); // Refresh watch progress & Shorts toggle state
   }
 
   Future<void> _expandMinimizedPlayer() async {
     final session = YoutubePlaybackCoordinator.instance.takeMinimized();
     if (session == null || !mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => YoutubePlayerScreen(
-        video: session.currentVideo,
-        playlist: session.queue,
-        initialIndex: session.currentIndex,
-        resumeSession: session,
+    await Navigator.of(context).push(
+      buildYoutubeSlideUpRoute<void>(
+        YoutubePlayerScreen(
+          video: session.currentVideo,
+          playlist: session.queue,
+          initialIndex: session.currentIndex,
+          resumeSession: session,
+        ),
       ),
-    ));
+    );
     if (mounted) setState(() {});
   }
 
@@ -1419,40 +1445,40 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                   width: cardW,
                   child: InkWell(
                     borderRadius: BorderRadius.circular(12),
-                    onTap: () => unawaited(
-                      _play(sh, playlist: shorts, initialIndex: i),
-                    ),
+                    onTap: () => unawaited(_openShorts(shorts, i)),
                     onLongPress: () => _showVideoMenu(
                       sh,
                       skin,
                       playlist: shorts,
                       index: i,
                     ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          ColoredBox(
-                            color: _surfaceBg2(skin),
-                            child: thumbUrl.isNotEmpty
-                                ? Image.network(
-                                    thumbUrl,
-                                    fit: BoxFit.cover,
-                                    cacheWidth: 480,
-                                    gaplessPlayback: false,
-                                    errorBuilder: (_, __, ___) => sh.id.length == 11
-                                        ? Image.network(
-                                            'https://i.ytimg.com/vi/${sh.id}/hqdefault.jpg',
-                                            fit: BoxFit.cover,
-                                            errorBuilder: (_, __, ___) => Icon(
+                    child: RepaintBoundary(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            ColoredBox(
+                              color: _surfaceBg2(skin),
+                              child: thumbUrl.isNotEmpty
+                                  ? Image.network(
+                                      thumbUrl,
+                                      fit: BoxFit.cover,
+                                      cacheWidth: 320,
+                                      gaplessPlayback: false,
+                                      errorBuilder: (_, __, ___) => sh.id.length == 11
+                                          ? Image.network(
+                                              'https://i.ytimg.com/vi/${sh.id}/hqdefault.jpg',
+                                              fit: BoxFit.cover,
+                                              cacheWidth: 320,
+                                              errorBuilder: (_, __, ___) => Icon(
+                                                Icons.bolt_rounded,
+                                                color: skin.red,
+                                                size: 32,
+                                              ),
+                                            )
+                                          : Icon(
                                               Icons.bolt_rounded,
-                                              color: skin.red,
-                                              size: 32,
-                                            ),
-                                          )
-                                        : Icon(
-                                            Icons.bolt_rounded,
                                             color: skin.red,
                                             size: 32,
                                           ),
@@ -1559,7 +1585,8 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
                       ),
                     ),
                   ),
-                );
+                ),
+              );
               },
             ),
           ),
@@ -1607,7 +1634,8 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
         final cardRounded = isGrid || s.roundedFeedThumbnails;
 
         // Place the Shorts shelf authentically after 1 video (mobile) or 1 grid row.
-        final showShortsShelf = shorts.isNotEmpty;
+        final showShortsShelf =
+            shorts.isNotEmpty && !s.hideShorts && !s.hideShortsShelf;
         final leadCount = showShortsShelf
             ? (isGrid ? cols : 1).clamp(0, items.length)
             : items.length;
@@ -1968,92 +1996,94 @@ class _YoutubeClientDashboardState extends State<YoutubeClientDashboard> {
             ? (snap.position.inMilliseconds / durMs).clamp(0.0, 1.0)
             : 0.0;
 
-        return Material(
-          color: bg1,
-          elevation: 6,
-          child: InkWell(
-            key: const Key('yt_mini_player_bar'),
-            onTap: _expandMinimizedPlayer,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                LinearProgressIndicator(
-                  value: session.isLive ? null : ratio,
-                  minHeight: 2.5,
-                  backgroundColor: skin.fg.withValues(alpha: 0.12),
-                  valueColor: AlwaysStoppedAnimation<Color>(barColor),
-                ),
-                SizedBox(
-                  height: 58,
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 102,
-                        height: 58,
-                        child: ColoredBox(
-                          color: Colors.black,
-                          child: session.audioOnly
-                              ? _thumbnail(v.thumbnail, v.id, skin)
-                              : session.adapter.buildVideoView(fit: BoxFit.cover),
+        return RepaintBoundary(
+          child: Material(
+            color: bg1,
+            elevation: 6,
+            child: InkWell(
+              key: const Key('yt_mini_player_bar'),
+              onTap: _expandMinimizedPlayer,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  LinearProgressIndicator(
+                    value: session.isLive ? null : ratio,
+                    minHeight: 2.5,
+                    backgroundColor: skin.fg.withValues(alpha: 0.12),
+                    valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                  ),
+                  SizedBox(
+                    height: 58,
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 102,
+                          height: 58,
+                          child: ColoredBox(
+                            color: Colors.black,
+                            child: session.audioOnly
+                                ? _thumbnail(v.thumbnail, v.id, skin)
+                                : session.adapter.buildVideoView(fit: BoxFit.cover),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              v.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: skin.fg,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            if (v.uploader.isNotEmpty)
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
                               Text(
-                                s.showCaptionsInMiniPlayer &&
-                                        snap.playing &&
-                                        session.activeQualityLabel.isNotEmpty
-                                    ? '${v.uploader} · ${session.activeQualityLabel}'
-                                    : v.uploader,
+                                v.title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  color: skin.textMuted,
-                                  fontSize: 11.5,
+                                  color: skin.fg,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                          ],
+                              if (v.uploader.isNotEmpty)
+                                Text(
+                                  s.showCaptionsInMiniPlayer &&
+                                          snap.playing &&
+                                          session.activeQualityLabel.isNotEmpty
+                                      ? '${v.uploader} · ${session.activeQualityLabel}'
+                                      : v.uploader,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: skin.textMuted,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        tooltip: snap.playing ? 'Pause' : 'Play',
-                        icon: Icon(
-                          snap.playing
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                          color: skin.fg,
+                        IconButton(
+                          tooltip: snap.playing ? 'Pause' : 'Play',
+                          icon: Icon(
+                            snap.playing
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                            color: skin.fg,
+                          ),
+                          onPressed: () => unawaited(
+                              YoutubePlaybackCoordinator.instance
+                                  .togglePlayPause()),
                         ),
-                        onPressed: () => unawaited(
-                            YoutubePlaybackCoordinator.instance
-                                .togglePlayPause()),
-                      ),
-                      IconButton(
-                        tooltip: 'Close player',
-                        icon: Icon(Icons.close_rounded,
-                            color: skin.textMuted, size: 20),
-                        onPressed: () => unawaited(
-                            YoutubePlaybackCoordinator.instance
-                                .closeAndDispose()),
-                      ),
-                    ],
+                        IconButton(
+                          tooltip: 'Close player',
+                          icon: Icon(Icons.close_rounded,
+                              color: skin.textMuted, size: 20),
+                          onPressed: () => unawaited(
+                              YoutubePlaybackCoordinator.instance
+                                  .closeAndDispose()),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );

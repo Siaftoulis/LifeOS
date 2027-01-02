@@ -258,15 +258,18 @@ class YoutubeRevancedSettings extends ChangeNotifier {
   bool hideLiveInFeed = false;
   bool hideUpcomingInFeed = false;
   bool hideMixPlaylists = false;
-  bool hideMembersOnly = false;
+  bool hideMembersOnly = true;
+  bool hidePremiumContent = true;
   List<String> keywordFilters = [];
   List<String> blockedChannels = [];
 
   // ── 4. Shorts ──
-  bool hideShorts = false; // master + Home
+  bool hideShorts = false; // master kill switch across ALL surfaces
   bool hideShortsInSubs = false;
   bool hideShortsInSearch = false;
   bool hideShortsShelf = false;
+  bool hideShortsOnChannels = false;
+  bool hideShortsInRelated = false;
   String shortsLayout = 'Shelf'; // Shelf | Compact
   bool hideShortsBadge = false;
 
@@ -465,9 +468,12 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     String context = 'home',
   }) {
     if (v.isShort) {
-      if (context == 'home' && (hideShorts || hideShortsShelf)) return true;
+      if (hideShorts) return true; // Master kill switch across ALL surfaces
+      if (context == 'home' && hideShortsShelf) return true;
       if (context == 'subscriptions' && hideShortsInSubs) return true;
       if (context == 'search' && hideShortsInSearch) return true;
+      if (context == 'channel' && hideShortsOnChannels) return true;
+      if (context == 'related' && hideShortsInRelated) return true;
     }
     if (hideWatchedVideos && (v.isWatched || getProgressRatio(v.id) >= 0.94)) {
       return true;
@@ -475,7 +481,23 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     if (hideLiveInFeed && v.live) return true;
     if (hideUpcomingInFeed && v.isUpcoming) return true;
     if (hideMixPlaylists && v.isMix) return true;
-    if (hideMembersOnly && v.isMembersOnly) return true;
+    if (hideMembersOnly) {
+      if (v.isMembersOnly) return true;
+      final metaLow = '${v.views} ${v.published}'.toLowerCase();
+      if (metaLow.contains('members only') || metaLow.contains('members-only')) {
+        return true;
+      }
+    }
+    if (hidePremiumContent) {
+      if (v.isPaid || v.isPremium) return true;
+      final metaLow = '${v.title} ${v.views} ${v.published}'.toLowerCase();
+      if (metaLow.contains('buy or rent') ||
+          metaLow.contains('rent or buy') ||
+          metaLow.contains('youtube premium') ||
+          metaLow.contains('available for purchase')) {
+        return true;
+      }
+    }
 
     if (blockedChannels.isNotEmpty) {
       final lowUp = v.uploader.toLowerCase();
@@ -530,12 +552,15 @@ class YoutubeRevancedSettings extends ChangeNotifier {
         'hide_upcoming': hideUpcomingInFeed,
         'hide_mix': hideMixPlaylists,
         'hide_members': hideMembersOnly,
+        'hide_premium_paid': hidePremiumContent,
         'keywords': keywordFilters,
         'blocked_channels': blockedChannels,
         // Shorts
         'hide_shorts': hideShorts,
         'hide_shorts_subs': hideShortsInSubs,
         'hide_shorts_search': hideShortsInSearch,
+        'hide_shorts_channels': hideShortsOnChannels,
+        'hide_shorts_related': hideShortsInRelated,
         'hide_shorts_shelf': hideShortsShelf,
         'shorts_layout': shortsLayout,
         'hide_shorts_badge': hideShortsBadge,
@@ -683,6 +708,7 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     hideUpcomingInFeed = b('hide_upcoming', hideUpcomingInFeed);
     hideMixPlaylists = b('hide_mix', hideMixPlaylists);
     hideMembersOnly = b('hide_members', hideMembersOnly);
+    hidePremiumContent = b('hide_premium_paid', hidePremiumContent);
     if (map['keywords'] is List) {
       keywordFilters = (map['keywords'] as List)
           .map((e) => e.toString().trim())
@@ -699,6 +725,8 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     hideShorts = b('hide_shorts', hideShorts);
     hideShortsInSubs = b('hide_shorts_subs', hideShortsInSubs);
     hideShortsInSearch = b('hide_shorts_search', hideShortsInSearch);
+    hideShortsOnChannels = b('hide_shorts_channels', hideShortsOnChannels);
+    hideShortsInRelated = b('hide_shorts_related', hideShortsInRelated);
     hideShortsShelf = b('hide_shorts_shelf', hideShortsShelf);
     shortsLayout = shortsLayoutChoices.contains(s('shorts_layout', shortsLayout))
         ? s('shorts_layout', shortsLayout)
@@ -863,12 +891,15 @@ class YoutubeRevancedSettings extends ChangeNotifier {
     hideLiveInFeed = false;
     hideUpcomingInFeed = false;
     hideMixPlaylists = false;
-    hideMembersOnly = false;
+    hideMembersOnly = true;
+    hidePremiumContent = true;
     keywordFilters = [];
     blockedChannels = [];
     hideShorts = false;
     hideShortsInSubs = false;
     hideShortsInSearch = false;
+    hideShortsOnChannels = false;
+    hideShortsInRelated = false;
     hideShortsShelf = false;
     shortsLayout = 'Shelf';
     hideShortsBadge = false;

@@ -69,6 +69,8 @@ type searchResult struct {
 	IsShort       bool   `json:"is_short,omitempty"`
 	IsMix         bool   `json:"is_mix,omitempty"`
 	IsMembersOnly bool   `json:"is_members_only,omitempty"`
+	IsPaid        bool   `json:"is_paid,omitempty"`
+	IsPremium     bool   `json:"is_premium,omitempty"`
 	IsUpcoming    bool   `json:"is_upcoming,omitempty"`
 	IsWatched     bool   `json:"is_watched,omitempty"`
 }
@@ -247,6 +249,8 @@ func evictCachedVideoStream(id string) {
 // resolveVideoStream resolves a YouTube video/live stream using an in-memory cache,
 // NewPipe bridge first, then timeout-bounded yt-dlp VOD/HLS fallbacks.
 func resolveVideoStream(ctx context.Context, id string, forceRefresh bool) (*streamMeta, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	if !forceRefresh {
 		if cached, ok := getCachedVideoStream(id); ok {
 			return cached, nil
@@ -416,7 +420,7 @@ func activeGoogleCookiePath() (string, func()) {
 }
 
 func runYtDlpResolveStream(ctx context.Context, id, cookiePath string) (*streamMeta, error) {
-	runCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
 
 	args := []string{
@@ -488,7 +492,7 @@ func ytDlpResolveStream(ctx context.Context, id string) (*streamMeta, error) {
 }
 
 func runYtDlpLiveHls(ctx context.Context, id, cookiePath string) (string, error) {
-	runCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
 
 	args := []string{

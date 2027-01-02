@@ -284,9 +284,11 @@ class YoutubeRepository extends DaemonRepository {
     for (int attempt = 0; attempt < 2; attempt++) {
       try {
         final suffix = refresh ? '&refresh=1' : '';
-        final res = await ApiClient.instance.getDaemonSlow(
-          '/api/v1/youtube/streams?id=${Uri.encodeComponent(id)}$suffix',
-        );
+        final res = await ApiClient.instance
+            .getDaemonSlow(
+              '/api/v1/youtube/streams?id=${Uri.encodeComponent(id)}$suffix',
+            )
+            .timeout(const Duration(seconds: 14));
         if (res is Map) {
           return YoutubeStreamMeta.fromJson(Map<String, dynamic>.from(res));
         }

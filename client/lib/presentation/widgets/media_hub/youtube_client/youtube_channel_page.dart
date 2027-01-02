@@ -3,8 +3,10 @@ import '../../../../core/domain_repositories.dart';
 import '../../../../theme/app_skin_manager.dart';
 import '../../../../theme/life_tokens.dart';
 import '../music_library/music_formatters.dart';
+import 'youtube_playback_coordinator.dart';
 import 'youtube_player_screen.dart';
 import 'youtube_revanced_settings.dart';
+import 'youtube_shorts_viewer.dart';
 
 /// Full YouTube Channel Page (banner, avatar, handle, subscriber count,
 /// Subscribe toggle, Videos / Shorts / Live / Playlists tabs, pagination).
@@ -132,13 +134,30 @@ class _YoutubeChannelPageState extends State<YoutubeChannelPage> {
   }
 
   void _openVideo(YoutubeVideo v, int index) {
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => YoutubePlayerScreen(
-        video: v,
-        playlist: _items,
-        initialIndex: index,
+    final source = _items
+        .where((it) => !YoutubeRevancedSettings.instance
+            .shouldHideVideo(it, context: 'channel'))
+        .toList();
+    final safeList = source.isNotEmpty ? source : [v];
+    final safeIdx = safeList.indexWhere((it) => it.id == v.id);
+    final idx = safeIdx >= 0 ? safeIdx : index.clamp(0, safeList.length - 1);
+    if (_selectedTab == 'shorts' || v.isShort) {
+      Navigator.of(context).push(
+        buildYoutubeSlideUpRoute<void>(
+          YoutubeShortsViewer(shorts: safeList, initialIndex: idx),
+        ),
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      buildYoutubeSlideUpRoute<void>(
+        YoutubePlayerScreen(
+          video: v,
+          playlist: safeList,
+          initialIndex: idx,
+        ),
       ),
-    ));
+    );
   }
 
   @override
@@ -300,36 +319,44 @@ class _YoutubeChannelPageState extends State<YoutubeChannelPage> {
                     ),
 
                     // Channel Tabs
-                    SizedBox(
-                      height: 42,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        itemCount: _tabs.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (context, i) {
-                          final t = _tabs[i];
-                          final sel = _selectedTab == t.key;
-                          return ChoiceChip(
-                            label: Text(
-                              t.label,
-                              style: TextStyle(
-                                color: sel
-                                    ? LifeTokens.contrastOn(skin.accent)
-                                    : skin.fg,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 12.5,
-                              ),
-                            ),
-                            selected: sel,
-                            selectedColor: skin.accent,
-                            backgroundColor: bg1,
-                            side: BorderSide(
-                                color: skin.fg.withValues(alpha: 0.08)),
-                            onSelected: (_) => _loadTab(t.key),
-                          );
-                        },
-                      ),
+                    Builder(
+                      builder: (context) {
+                        final visibleTabs = (settings.hideShorts ||
+                                settings.hideShortsOnChannels)
+                            ? _tabs.where((t) => t.key != 'shorts').toList()
+                            : _tabs;
+                        return SizedBox(
+                          height: 42,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            itemCount: visibleTabs.length,
+                            separatorBuilder: (_, __) => const SizedBox(width: 8),
+                            itemBuilder: (context, i) {
+                              final t = visibleTabs[i];
+                              final sel = _selectedTab == t.key;
+                              return ChoiceChip(
+                                label: Text(
+                                  t.label,
+                                  style: TextStyle(
+                                    color: sel
+                                        ? LifeTokens.contrastOn(skin.accent)
+                                        : skin.fg,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                                selected: sel,
+                                selectedColor: skin.accent,
+                                backgroundColor: bg1,
+                                side: BorderSide(
+                                    color: skin.fg.withValues(alpha: 0.08)),
+                                onSelected: (_) => _loadTab(t.key),
+                              );
+                            },
+                          ),
+                        );
+                      },
                     ),
                     Divider(
                       height: 16,
@@ -441,9 +468,11 @@ class _YoutubeChannelPageState extends State<YoutubeChannelPage> {
               child: Image.network(
                 thumbUrl,
                 fit: BoxFit.cover,
+                cacheWidth: 320,
                 errorBuilder: (_, __, ___) => Image.network(
                   'https://i.ytimg.com/vi/${v.id}/hqdefault.jpg',
                   fit: BoxFit.cover,
+                  cacheWidth: 320,
                   errorBuilder: (_, __, ___) => Icon(
                     Icons.bolt_rounded,
                     color: skin.red,

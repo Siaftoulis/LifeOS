@@ -83,6 +83,8 @@ type ytFeedItem struct {
 	IsShort       bool   `json:"is_short,omitempty"`
 	IsMix         bool   `json:"is_mix,omitempty"`
 	IsMembersOnly bool   `json:"is_members_only,omitempty"`
+	IsPaid        bool   `json:"is_paid,omitempty"`
+	IsPremium     bool   `json:"is_premium,omitempty"`
 	IsUpcoming    bool   `json:"is_upcoming,omitempty"`
 	IsWatched     bool   `json:"is_watched,omitempty"`
 }
@@ -208,6 +210,8 @@ func innerTubeWebSearchFiltered(ctx context.Context, query, filter string) ([]se
 			IsShort:       it.IsShort,
 			IsMix:         it.IsMix,
 			IsMembersOnly: it.IsMembersOnly,
+			IsPaid:        it.IsPaid,
+			IsPremium:     it.IsPremium,
 			IsUpcoming:    it.IsUpcoming,
 			IsWatched:     it.IsWatched,
 		})
@@ -902,6 +906,8 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 
 	var uploader, channelID, views, published string
 	isMembersOnly := false
+	isPaid := false
+	isPremium := false
 	isUpcoming := false
 	if cmeta, ok := lmm["metadata"].(map[string]any); ok {
 		if cmvm, ok := cmeta["contentMetadataViewModel"].(map[string]any); ok {
@@ -922,8 +928,16 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 							continue
 						}
 						lower := strings.ToLower(txt)
-						if strings.Contains(lower, "members only") {
+						if strings.Contains(lower, "members only") || strings.Contains(lower, "sponsors only") {
 							isMembersOnly = true
+							continue
+						}
+						if strings.Contains(lower, "buy or rent") || strings.Contains(lower, "rent or buy") || strings.Contains(lower, "available for purchase") || strings.HasPrefix(lower, "from $") || strings.HasPrefix(lower, "from €") {
+							isPaid = true
+							continue
+						}
+						if strings.Contains(lower, "youtube premium") || lower == "premium" {
+							isPremium = true
 							continue
 						}
 						if strings.Contains(lower, "upcoming") || strings.Contains(lower, "premieres") {
@@ -999,6 +1013,8 @@ func parseYTLockupViewModel(lvm map[string]any) (ytFeedItem, bool) {
 		IsShort:       isShort,
 		IsMix:         isMix,
 		IsMembersOnly: isMembersOnly,
+		IsPaid:        isPaid,
+		IsPremium:     isPremium,
 		IsUpcoming:    isUpcoming,
 	}, true
 }
@@ -1213,7 +1229,18 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 	if !live {
 		live = hasLiveBadge(vr["badges"])
 	}
-	isMembersOnly := hasBadgeLabel(vr["badges"], "members")
+	isMembersOnly := hasBadgeLabel(vr["badges"], "members") || hasBadgeLabel(vr["badges"], "sponsors")
+	isPaid := hasBadgeLabel(vr["badges"], "buy") ||
+		hasBadgeLabel(vr["badges"], "rent") ||
+		hasBadgeLabel(vr["badges"], "paid") ||
+		hasBadgeLabel(vr["badges"], "ypc") ||
+		hasBadgeLabel(vr["badges"], "purchase")
+	isPremium := hasBadgeLabel(vr["badges"], "premium")
+	if nav, ok := vr["navigationEndpoint"].(map[string]any); ok {
+		if nav["ypcGetOffersEndpoint"] != nil || nav["commerceActionEndpoint"] != nil {
+			isPaid = true
+		}
+	}
 	isUpcoming := vr["upcomingEventData"] != nil || hasBadgeLabel(vr["badges"], "upcoming")
 	isWatched := false
 	isShort := false
@@ -1271,6 +1298,8 @@ func parseYTVideoRenderer(vr map[string]any) (ytFeedItem, bool) {
 		IsShort:       isShort,
 		IsMix:         isMix,
 		IsMembersOnly: isMembersOnly,
+		IsPaid:        isPaid,
+		IsPremium:     isPremium,
 		IsUpcoming:    isUpcoming,
 		IsWatched:     isWatched,
 	}, true

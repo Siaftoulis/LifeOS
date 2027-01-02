@@ -598,3 +598,91 @@ func TestHandleDeArrow(t *testing.T) {
 	}
 }
 
+func TestParsePaidAndPremiumDetection(t *testing.T) {
+	paidRenderer := map[string]any{
+		"videoId": "paidMovie01",
+		"title":   map[string]any{"simpleText": "Dune: Part Two"},
+		"badges": []any{
+			map[string]any{
+				"metadataBadgeRenderer": map[string]any{
+					"style": "BADGE_STYLE_TYPE_YPC",
+					"label": "Buy or rent",
+				},
+			},
+		},
+	}
+	paidItem, ok := parseYTVideoRenderer(paidRenderer)
+	if !ok || !paidItem.IsPaid {
+		t.Fatalf("expected paid movie videoRenderer to set IsPaid=true, got ok=%v item=%+v", ok, paidItem)
+	}
+
+	premiumRenderer := map[string]any{
+		"videoId": "premShow001",
+		"title":   map[string]any{"simpleText": "Originals Special"},
+		"badges": []any{
+			map[string]any{
+				"metadataBadgeRenderer": map[string]any{
+					"label": "YouTube Premium",
+				},
+			},
+		},
+	}
+	premItem, ok := parseYTVideoRenderer(premiumRenderer)
+	if !ok || !premItem.IsPremium {
+		t.Fatalf("expected premium videoRenderer to set IsPremium=true, got ok=%v item=%+v", ok, premItem)
+	}
+
+	lockupPaid := map[string]any{
+		"contentId": "lockPaid001",
+		"metadata": map[string]any{
+			"lockupMetadataViewModel": map[string]any{
+				"title": map[string]any{"content": "Paid Documentary"},
+				"metadata": map[string]any{
+					"contentMetadataViewModel": map[string]any{
+						"metadataRows": []any{
+							map[string]any{
+								"metadataParts": []any{
+									map[string]any{
+										"text": map[string]any{"content": "Buy or rent · From $3.99"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	lpItem, ok := parseYTLockupViewModel(lockupPaid)
+	if !ok || !lpItem.IsPaid {
+		t.Fatalf("expected lockupViewModel paid detection IsPaid=true, got ok=%v item=%+v", ok, lpItem)
+	}
+
+	lockupMembers := map[string]any{
+		"contentId": "lockMemb001",
+		"metadata": map[string]any{
+			"lockupMetadataViewModel": map[string]any{
+				"title": map[string]any{"content": "Member Q&A"},
+				"metadata": map[string]any{
+					"contentMetadataViewModel": map[string]any{
+						"metadataRows": []any{
+							map[string]any{
+								"metadataParts": []any{
+									map[string]any{
+										"text": map[string]any{"content": "Members only"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	lmItem, ok := parseYTLockupViewModel(lockupMembers)
+	if !ok || !lmItem.IsMembersOnly {
+		t.Fatalf("expected lockupViewModel members-only detection IsMembersOnly=true, got ok=%v item=%+v", ok, lmItem)
+	}
+}
+
+

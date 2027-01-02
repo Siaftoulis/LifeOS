@@ -5,6 +5,7 @@ import 'package:lifeos_client/core/repositories/youtube_repository.dart';
 import 'package:lifeos_client/presentation/widgets/media_hub/youtube_client/revanced_settings_page.dart';
 import 'package:lifeos_client/presentation/widgets/media_hub/youtube_client/youtube_client_dashboard.dart';
 import 'package:lifeos_client/presentation/widgets/media_hub/youtube_client/youtube_revanced_settings.dart';
+import 'package:lifeos_client/presentation/widgets/media_hub/youtube_client/youtube_shorts_viewer.dart';
 import 'package:lifeos_client/theme/app_skin_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -181,20 +182,66 @@ void main() {
         channelId: 'UCgopher123',
       );
 
-      // Default: nothing hidden
+      // Per-surface Shorts toggles work independently when master kill switch is off
       expect(s.shouldHideVideo(shortVid, context: 'home'), isFalse);
+      expect(s.shouldHideVideo(shortVid, context: 'channel'), isFalse);
+      expect(s.shouldHideVideo(shortVid, context: 'related'), isFalse);
       expect(s.shouldHideVideo(liveVid), isFalse);
 
-      // Shorts per surface
-      s.hideShorts = true;
+      // Default ON: Members-only and Premium/Paid content are hidden automatically
+      expect(s.hideMembersOnly, isTrue);
+      expect(s.hidePremiumContent, isTrue);
+      expect(s.shouldHideVideo(membersVid), isTrue);
+      const paidVid = YoutubeVideo(
+        id: 'paid0000001',
+        title: 'Blockbuster Movie',
+        uploader: 'YouTube Movies',
+        isPaid: true,
+      );
+      const premiumVid = YoutubeVideo(
+        id: 'prem0000001',
+        title: 'Originals Series',
+        uploader: 'YouTube',
+        isPremium: true,
+      );
+      const rentTextVid = YoutubeVideo(
+        id: 'rent0000001',
+        title: 'Indie Film (Buy or rent)',
+        uploader: 'Cinema',
+      );
+      expect(s.shouldHideVideo(paidVid), isTrue);
+      expect(s.shouldHideVideo(premiumVid), isTrue);
+      expect(s.shouldHideVideo(rentTextVid), isTrue);
+      s.hidePremiumContent = false;
+      expect(s.shouldHideVideo(paidVid), isFalse);
+      expect(s.shouldHideVideo(premiumVid), isFalse);
+      s.hidePremiumContent = true;
+
+      s.hideShortsShelf = true;
       expect(s.shouldHideVideo(shortVid, context: 'home'), isTrue);
       expect(s.shouldHideVideo(shortVid, context: 'subscriptions'), isFalse);
-      expect(s.shouldHideVideo(shortVid, context: 'search'), isFalse);
+      s.hideShortsShelf = false;
 
       s.hideShortsInSubs = true;
       s.hideShortsInSearch = true;
+      s.hideShortsOnChannels = true;
+      s.hideShortsInRelated = true;
       expect(s.shouldHideVideo(shortVid, context: 'subscriptions'), isTrue);
       expect(s.shouldHideVideo(shortVid, context: 'search'), isTrue);
+      expect(s.shouldHideVideo(shortVid, context: 'channel'), isTrue);
+      expect(s.shouldHideVideo(shortVid, context: 'related'), isTrue);
+      s.hideShortsInSubs = false;
+      s.hideShortsInSearch = false;
+      s.hideShortsOnChannels = false;
+      s.hideShortsInRelated = false;
+
+      // Master kill switch hides Shorts across ALL surfaces
+      s.hideShorts = true;
+      expect(s.shouldHideVideo(shortVid, context: 'home'), isTrue);
+      expect(s.shouldHideVideo(shortVid, context: 'subscriptions'), isTrue);
+      expect(s.shouldHideVideo(shortVid, context: 'search'), isTrue);
+      expect(s.shouldHideVideo(shortVid, context: 'channel'), isTrue);
+      expect(s.shouldHideVideo(shortVid, context: 'related'), isTrue);
 
       // Flags
       s.hideLiveInFeed = true;
@@ -420,5 +467,52 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Swipe & Gesture Controls'), findsNothing);
+  });
+
+  testWidgets(
+      'YoutubeShortsViewer renders Short metadata and recovers cleanly on missing stream',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    const items = [
+      YoutubeVideo(
+        id: 'short000001',
+        title: 'First Vertical Short',
+        uploader: 'DemoCreator',
+        views: '12K views',
+        isShort: true,
+      ),
+      YoutubeVideo(
+        id: 'short000002',
+        title: 'Second Vertical Short',
+        uploader: 'DemoCreator',
+        isShort: true,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark().copyWith(
+          extensions: [AppSkinExtension(AppSkinManager.currentSkin)],
+        ),
+        home: YoutubeShortsViewer(
+          shorts: items,
+          streamResolver: (id) async => const YoutubeStreamMeta(
+            id: 'short000001',
+            live: false,
+            error: 'Stream unavailable',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Shorts'), findsOneWidget);
+    expect(find.text('First Vertical Short'), findsOneWidget);
+    expect(find.text('DemoCreator'), findsOneWidget);
+    expect(find.text('Could not play this Short'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Next'), findsOneWidget);
   });
 }

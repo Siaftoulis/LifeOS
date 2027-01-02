@@ -83,19 +83,19 @@ class _MediaHubDashboardState extends State<MediaHubDashboard>
                     parent: AlwaysScrollableScrollPhysics(),
                   ),
                   children: [
-                    KeyedSubtree(
+                    _KeepAliveTab(
                       key: ValueKey('media_music_${skin.id}'),
                       child: const MusicDashboardWidget(),
                     ),
-                    KeyedSubtree(
+                    _KeepAliveTab(
                       key: ValueKey('media_movies_${skin.id}'),
                       child: const MovieLibraryDashboard(),
                     ),
-                    KeyedSubtree(
+                    _KeepAliveTab(
                       key: ValueKey('media_gallery_${skin.id}'),
                       child: const GalleryHomeView(),
                     ),
-                    KeyedSubtree(
+                    _KeepAliveTab(
                       key: ValueKey('media_youtube_${skin.id}'),
                       child: const YoutubeClientDashboard(),
                     ),
@@ -107,5 +107,26 @@ class _MediaHubDashboardState extends State<MediaHubDashboard>
         );
       },
     );
+  }
+}
+
+class _KeepAliveTab extends StatefulWidget {
+  const _KeepAliveTab({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<_KeepAliveTab> createState() => _KeepAliveTabState();
+}
+
+class _KeepAliveTabState extends State<_KeepAliveTab>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return RepaintBoundary(child: widget.child);
   }
 }

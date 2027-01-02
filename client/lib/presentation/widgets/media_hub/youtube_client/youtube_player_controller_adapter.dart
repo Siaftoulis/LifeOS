@@ -189,10 +189,12 @@ class MediaKitYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
       clearError: true,
     ));
     await _player.setPlaylistMode(isLive ? PlaylistMode.single : PlaylistMode.none);
-    await _player.open(
-      Media(url, httpHeaders: httpHeaders),
-      play: autoPlay,
-    );
+    await _player
+        .open(
+          Media(url, httpHeaders: httpHeaders),
+          play: autoPlay,
+        )
+        .timeout(const Duration(seconds: 10));
     _emit(_state.value.copyWith(
       initialized: true,
       playing: autoPlay,
@@ -305,7 +307,7 @@ class VideoPlayerYoutubePlaybackAdapter implements YoutubePlaybackAdapter {
     );
     _controller = c;
     try {
-      await c.initialize();
+      await c.initialize().timeout(const Duration(seconds: 10));
       if (_disposed) {
         await c.dispose();
         return;

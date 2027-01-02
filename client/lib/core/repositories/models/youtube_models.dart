@@ -14,6 +14,8 @@ class YoutubeVideo {
     this.isShort = false,
     this.isMix = false,
     this.isMembersOnly = false,
+    this.isPaid = false,
+    this.isPremium = false,
     this.isUpcoming = false,
     this.isWatched = false,
   });
@@ -33,6 +35,8 @@ class YoutubeVideo {
         isShort: json['is_short'] == true,
         isMix: json['is_mix'] == true,
         isMembersOnly: json['is_members_only'] == true,
+        isPaid: json['is_paid'] == true,
+        isPremium: json['is_premium'] == true,
         isUpcoming: json['is_upcoming'] == true,
         isWatched: json['is_watched'] == true,
       );
@@ -52,6 +56,8 @@ class YoutubeVideo {
         'is_short': isShort,
         'is_mix': isMix,
         'is_members_only': isMembersOnly,
+        'is_paid': isPaid,
+        'is_premium': isPremium,
         'is_upcoming': isUpcoming,
         'is_watched': isWatched,
       };
@@ -70,6 +76,8 @@ class YoutubeVideo {
   final bool isShort;
   final bool isMix;
   final bool isMembersOnly;
+  final bool isPaid;
+  final bool isPremium;
   final bool isUpcoming;
   final bool isWatched;
 }

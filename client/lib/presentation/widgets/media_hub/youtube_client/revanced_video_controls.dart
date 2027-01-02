@@ -47,6 +47,10 @@ class RevancedVideoControls extends StatefulWidget {
     this.showTitleInTopBar = true,
     this.embedded = false,
     this.onMinimize,
+    this.onSwipeDownFullscreen,
+    this.onMinimizeDragUpdate,
+    this.onMinimizeDragEnd,
+    this.onMinimizeDragCancel,
     this.sponsorSegments = const [],
     this.activeManualSkipSegment,
     this.onManualSkipSegment,
@@ -92,6 +96,10 @@ class RevancedVideoControls extends StatefulWidget {
   final bool showTitleInTopBar;
   final bool embedded;
   final VoidCallback? onMinimize;
+  final VoidCallback? onSwipeDownFullscreen;
+  final ValueChanged<double>? onMinimizeDragUpdate;
+  final ValueChanged<double>? onMinimizeDragEnd;
+  final VoidCallback? onMinimizeDragCancel;
   final List<SponsorBlockSegment> sponsorSegments;
   final SponsorBlockSegment? activeManualSkipSegment;
   final VoidCallback? onManualSkipSegment;
@@ -127,7 +135,7 @@ class RevancedVideoControls extends StatefulWidget {
   State<RevancedVideoControls> createState() => _RevancedVideoControlsState();
 }
 
-enum _VerticalHudMode { none, brightness, volume }
+enum _VerticalHudMode { none, brightness, volume, exitFullscreen, minimize }
 
 class _RevancedVideoControlsState extends State<RevancedVideoControls> {
   bool _showControls = true;
@@ -145,12 +153,14 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
   bool _boostActive = false;
   double _preBoostSpeed = 1.0;
 
-  // Vertical swipe gestures (brightness / volume)
+  // Vertical swipe gestures (brightness / volume / swipe-down exit & minimize)
   double _brightness = 1.0; // 0.15..1.0 software dim scrim
   double _lastNonZeroVolume = 1.0;
   _VerticalHudMode _verticalHud = _VerticalHudMode.none;
   double _dragStartValue = 0.0;
   double _dragAccumDy = 0.0;
+  double _dragDownDy = 0.0;
+  bool _exitFullscreenTriggered = false;
   Timer? _hudTimer;
 
   // Horizontal swipe-to-seek / slider scrubbing
@@ -309,16 +319,63 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
 
   void _handleVerticalDragStart(DragStartDetails details, double width) {
     if (_locked && _settings.ignoreSwipesWhenLocked) return;
-    if (!widget.isFullscreen && !_settings.enablePortraitSwipes) return;
-    final isLeft = details.localPosition.dx < width * 0.5;
-    if (isLeft && !_settings.enableBrightnessSwipe) return;
-    if (!isLeft && !_settings.enableVolumeSwipe) return;
-    _hudTimer?.cancel();
-    _dragAccumDy = 0.0;
-    setState(() {
-      _verticalHud = isLeft ? _VerticalHudMode.brightness : _VerticalHudMode.volume;
-      _dragStartValue = isLeft ? _brightness : widget.snapshot.volume;
-    });
+    final dx = details.localPosition.dx;
+    final inCenter = width <= 0 || (dx >= width * 0.28 && dx <= width * 0.72);
+    final allowBv = (widget.isFullscreen || _settings.enablePortraitSwipes) &&
+        (_settings.enableBrightnessSwipe || _settings.enableVolumeSwipe);
+
+    if (widget.isFullscreen) {
+      if ((inCenter || !allowBv) && widget.onSwipeDownFullscreen != null) {
+        _dragDownDy = 0.0;
+        _exitFullscreenTriggered = false;
+        _verticalHud = _VerticalHudMode.exitFullscreen;
+        return;
+      }
+      if (!allowBv) return;
+      final isLeft = dx < width * 0.5;
+      if ((isLeft && !_settings.enableBrightnessSwipe) ||
+          (!isLeft && !_settings.enableVolumeSwipe)) {
+        if (widget.onSwipeDownFullscreen != null) {
+          _dragDownDy = 0.0;
+          _exitFullscreenTriggered = false;
+          _verticalHud = _VerticalHudMode.exitFullscreen;
+        }
+        return;
+      }
+      _hudTimer?.cancel();
+      _dragAccumDy = 0.0;
+      setState(() {
+        _verticalHud =
+            isLeft ? _VerticalHudMode.brightness : _VerticalHudMode.volume;
+        _dragStartValue = isLeft ? _brightness : widget.snapshot.volume;
+      });
+      return;
+    }
+
+    // Portrait mode: side edges (when portrait swipes enabled) adjust brightness/volume;
+    // center zone (or everywhere when portrait swipes off) drags down to minimize.
+    final canMinimize = widget.onMinimizeDragUpdate != null ||
+        widget.onMinimizeDragEnd != null;
+    if (allowBv && !inCenter) {
+      final isLeft = dx < width * 0.5;
+      final sideEnabled = isLeft
+          ? _settings.enableBrightnessSwipe
+          : _settings.enableVolumeSwipe;
+      if (sideEnabled) {
+        _hudTimer?.cancel();
+        _dragAccumDy = 0.0;
+        setState(() {
+          _verticalHud =
+              isLeft ? _VerticalHudMode.brightness : _VerticalHudMode.volume;
+          _dragStartValue = isLeft ? _brightness : widget.snapshot.volume;
+        });
+        return;
+      }
+    }
+    if (canMinimize) {
+      _dragDownDy = 0.0;
+      _verticalHud = _VerticalHudMode.minimize;
+    }
   }
 
   void _handleVerticalDragUpdate(DragUpdateDetails details, double height) {
@@ -327,7 +384,22 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
         height <= 0) {
       return;
     }
-    _dragAccumDy -= details.primaryDelta ?? 0.0;
+    final dy = details.primaryDelta ?? 0.0;
+    if (_verticalHud == _VerticalHudMode.exitFullscreen) {
+      _dragDownDy += dy;
+      if (!_exitFullscreenTriggered && _dragDownDy > 72) {
+        _exitFullscreenTriggered = true;
+        _verticalHud = _VerticalHudMode.none;
+        widget.onSwipeDownFullscreen?.call();
+      }
+      return;
+    }
+    if (_verticalHud == _VerticalHudMode.minimize) {
+      _dragDownDy += dy;
+      widget.onMinimizeDragUpdate?.call(dy);
+      return;
+    }
+    _dragAccumDy -= dy;
     final sens = _settings.swipeSensitivity.clamp(0.5, 2.0);
     final delta = (_dragAccumDy / (height * 0.65)) * sens;
     if (_verticalHud == _VerticalHudMode.brightness) {
@@ -339,7 +411,26 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
     }
   }
 
-  void _handleVerticalDragEnd() {
+  void _handleVerticalDragEnd(DragEndDetails? details) {
+    if (_verticalHud == _VerticalHudMode.exitFullscreen) {
+      final vy = details?.primaryVelocity ?? 0.0;
+      if (!_exitFullscreenTriggered && (vy > 480 || _dragDownDy > 56)) {
+        widget.onSwipeDownFullscreen?.call();
+      }
+      _verticalHud = _VerticalHudMode.none;
+      _dragDownDy = 0.0;
+      return;
+    }
+    if (_verticalHud == _VerticalHudMode.minimize) {
+      if (details == null) {
+        widget.onMinimizeDragCancel?.call();
+      } else {
+        widget.onMinimizeDragEnd?.call(details.primaryVelocity ?? 0.0);
+      }
+      _verticalHud = _VerticalHudMode.none;
+      _dragDownDy = 0.0;
+      return;
+    }
     _hudTimer?.cancel();
     _hudTimer = Timer(const Duration(milliseconds: 800), () {
       if (mounted) setState(() => _verticalHud = _VerticalHudMode.none);
@@ -519,9 +610,15 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
       builder: (context, _) {
         final s = _settings;
         final barColor = s.seekbarColor(skin.red, skin.accent);
+        final canSwipeBv = (widget.isFullscreen || s.enablePortraitSwipes) &&
+            (s.enableBrightnessSwipe || s.enableVolumeSwipe);
+        final canSwipeExitFs =
+            widget.isFullscreen && widget.onSwipeDownFullscreen != null;
+        final canDragMinimize = !widget.isFullscreen &&
+            (widget.onMinimizeDragUpdate != null ||
+                widget.onMinimizeDragEnd != null);
         final allowVerticalSwipes =
-            (widget.isFullscreen || s.enablePortraitSwipes) &&
-                (s.enableBrightnessSwipe || s.enableVolumeSwipe);
+            canSwipeBv || canSwipeExitFs || canDragMinimize;
 
         return LayoutBuilder(
           builder: (context, constraints) {
@@ -574,10 +671,11 @@ class _RevancedVideoControlsState extends State<RevancedVideoControls> {
                       ? (d) => _handleVerticalDragUpdate(d, h)
                       : null,
                   onVerticalDragEnd: allowVerticalSwipes
-                      ? (_) => _handleVerticalDragEnd()
+                      ? (d) => _handleVerticalDragEnd(d)
                       : null,
-                  onVerticalDragCancel:
-                      allowVerticalSwipes ? _handleVerticalDragEnd : null,
+                  onVerticalDragCancel: allowVerticalSwipes
+                      ? () => _handleVerticalDragEnd(null)
+                      : null,
                   onHorizontalDragStart: _handleHorizontalDragStart,
                   onHorizontalDragUpdate: (d) =>
                       _handleHorizontalDragUpdate(d, w),
