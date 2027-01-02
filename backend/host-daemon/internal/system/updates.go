@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,8 @@ type GitHubReleaseResponse struct {
 	Body        string         `json:"body"`
 	PublishedAt string         `json:"published_at"`
 	TargetSHA   string         `json:"target_commitish,omitempty"`
+	Draft       bool           `json:"draft"`
+	Prerelease  bool           `json:"prerelease"`
 	Assets      []ReleaseAsset `json:"assets"`
 }
 
@@ -236,13 +239,29 @@ func releaseFromGitHub(ghResp GitHubReleaseResponse) *ReleaseInfo {
 		title = ghResp.TagName
 	}
 
+	channel := "stable"
+	if ghResp.Prerelease {
+		lowTag := strings.ToLower(ghResp.TagName)
+		switch {
+		case strings.Contains(lowTag, "beta"):
+			channel = "beta"
+		case strings.Contains(lowTag, "rc"):
+			channel = "rc"
+		default:
+			channel = "alpha"
+		}
+	} else if sv, err := version.ParseSemVer(ghResp.TagName); err == nil && len(sv.Prerelease) == 1 && len(sv.Prerelease[0]) == 1 && sv.Prerelease[0][0] >= 'a' && sv.Prerelease[0][0] <= 'z' {
+		channel = "patch"
+	}
+
 	rel := &ReleaseInfo{
 		TagName:          ghResp.TagName,
+		Version:          strings.TrimPrefix(ghResp.TagName, "v"),
 		Title:            title,
 		Body:             ghResp.Body,
 		PublishedAt:      pubTime,
 		BuildNumber:      extractBuildNumber(ghResp.TagName, title, ghResp.Body),
-		Channel:          "stable",
+		Channel:          channel,
 		CommitSHA:        ghResp.TargetSHA,
 		ApkURL:           apkURL,
 		DeltaManifestURL: deltaManifestURL,
@@ -259,7 +278,37 @@ func releaseFromGitHub(ghResp GitHubReleaseResponse) *ReleaseInfo {
 	return rel
 }
 
-// GetLatestRelease returns cached or freshly fetched GitHub release metadata.
+func sortReleasesDesc(releases []ReleaseInfo) {
+	sort.SliceStable(releases, func(i, j int) bool {
+		cmp, err := version.CompareStrings(releases[i].TagName, releases[j].TagName)
+		if err == nil && cmp != 0 {
+			return cmp > 0
+		}
+		if releases[i].BuildNumber != releases[j].BuildNumber {
+			return releases[i].BuildNumber > releases[j].BuildNumber
+		}
+		return releases[i].PublishedAt.After(releases[j].PublishedAt)
+	})
+}
+
+func pickLatestFromGitHubList(ghList []GitHubReleaseResponse) *ReleaseInfo {
+	candidates := make([]ReleaseInfo, 0, len(ghList))
+	for _, gh := range ghList {
+		if gh.Draft || strings.TrimSpace(gh.TagName) == "" {
+			continue
+		}
+		candidates = append(candidates, *releaseFromGitHub(gh))
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	sortReleasesDesc(candidates)
+	best := candidates[0]
+	return &best
+}
+
+// GetLatestRelease returns cached or freshly fetched GitHub release metadata,
+// including prerelease/alpha and single-letter batch updates (a < b < c).
 func GetLatestRelease(forceRefresh bool) (*ReleaseInfo, error) {
 	releaseMutex.RLock()
 	if !forceRefresh && cachedRelease != nil && time.Since(cachedReleaseTime) < cacheDuration {
@@ -279,7 +328,7 @@ func GetLatestRelease(forceRefresh bool) (*ReleaseInfo, error) {
 		return &rel, nil
 	}
 
-	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", githubRepo)
+	url := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=20", githubRepo)
 	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -309,12 +358,18 @@ func GetLatestRelease(forceRefresh bool) (*ReleaseInfo, error) {
 		return nil, fmt.Errorf("GitHub API returned status %d", resp.StatusCode)
 	}
 
-	var ghResp GitHubReleaseResponse
-	if err := json.NewDecoder(resp.Body).Decode(&ghResp); err != nil {
+	var ghList []GitHubReleaseResponse
+	if err := json.NewDecoder(resp.Body).Decode(&ghList); err != nil {
 		return nil, err
 	}
+	rel := pickLatestFromGitHubList(ghList)
+	if rel == nil {
+		if cachedRelease != nil {
+			return cachedRelease, nil
+		}
+		return nil, fmt.Errorf("no published releases found on GitHub")
+	}
 
-	rel := releaseFromGitHub(ghResp)
 	cachedRelease = rel
 	cachedReleaseTime = time.Now()
 	return rel, nil
@@ -356,7 +411,8 @@ func GetReleaseByTag(tag string) (*ReleaseInfo, error) {
 	return releaseFromGitHub(ghResp), nil
 }
 
-// ListReleases returns available immutable releases merged with the local ledger.
+// ListReleases returns available immutable releases (including alpha/prerelease
+// and lettered batch updates sorted newest-first) merged with the local ledger.
 func ListReleases() ([]ReleaseInfo, error) {
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=50", githubRepo)
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -371,9 +427,15 @@ func ListReleases() ([]ReleaseInfo, error) {
 				if decErr := json.NewDecoder(resp.Body).Decode(&ghList); decErr == nil && len(ghList) > 0 {
 					out := make([]ReleaseInfo, 0, len(ghList))
 					for _, gh := range ghList {
+						if gh.Draft || strings.TrimSpace(gh.TagName) == "" {
+							continue
+						}
 						out = append(out, *releaseFromGitHub(gh))
 					}
-					return out, nil
+					if len(out) > 0 {
+						sortReleasesDesc(out)
+						return out, nil
+					}
 				}
 			}
 		}

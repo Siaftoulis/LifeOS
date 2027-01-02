@@ -120,6 +120,18 @@ class SemVer implements Comparable<SemVer> {
     return buf.toString();
   }
 
+  bool get isBatchPatch =>
+      prerelease.length == 1 &&
+      prerelease[0].length == 1 &&
+      prerelease[0].codeUnitAt(0) >= 0x61 &&
+      prerelease[0].codeUnitAt(0) <= 0x7A;
+
+  int get _prereleaseRank {
+    if (prerelease.isEmpty) return 1; // stable base release (e.g. 2.3.2)
+    if (isBatchPatch) return 2; // ascending batch patch (2.3.2-a < 2.3.2-b < 2.3.2-c)
+    return 0; // standard SemVer prerelease (e.g. 2.3.2-alpha.1, 2.3.2-rc.1)
+  }
+
   @override
   int compareTo(SemVer other) {
     final maj = major.compareTo(other.major);
@@ -130,9 +142,13 @@ class SemVer implements Comparable<SemVer> {
     if (pat != 0) return pat;
 
     // Build metadata is ignored per SemVer 2.0.0 §10.
-    if (prerelease.isEmpty && other.prerelease.isEmpty) return 0;
-    if (prerelease.isEmpty) return 1;
-    if (other.prerelease.isEmpty) return -1;
+    // Single lowercase letter suffixes (-a..-z) represent ascending LifeOS
+    // post-release batch updates: prerelease < base < -a < -b < -c < next patch.
+    final r1 = _prereleaseRank;
+    final r2 = other._prereleaseRank;
+    if (r1 != r2) return r1.compareTo(r2);
+    if (r1 == 1) return 0;
+    if (r1 == 2) return prerelease[0].compareTo(other.prerelease[0]);
 
     final minLen = prerelease.length < other.prerelease.length
         ? prerelease.length

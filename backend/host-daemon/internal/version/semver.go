@@ -141,7 +141,22 @@ func (v SemVer) Tag() string {
 	return out
 }
 
-// Compare compares v to other according to SemVer 2.0.0 precedence rules.
+func isBatchLetter(pre []string) bool {
+	return len(pre) == 1 && len(pre[0]) == 1 && pre[0][0] >= 'a' && pre[0][0] <= 'z'
+}
+
+func prereleaseRank(pre []string) int {
+	if len(pre) == 0 {
+		return 1 // stable base release (e.g. 2.3.2)
+	}
+	if isBatchLetter(pre) {
+		return 2 // post-release alphabetical batch patch (e.g. 2.3.2-a < 2.3.2-b < 2.3.2-c)
+	}
+	return 0 // standard SemVer prerelease (e.g. 2.3.2-alpha.1, 2.3.2-rc.1)
+}
+
+// Compare compares v to other according to SemVer 2.0.0 precedence rules,
+// extended for LifeOS single-letter batch updates (base < -a < -b < -c < next patch).
 // Returns -1 if v < other, 0 if v == other, +1 if v > other.
 // Build metadata is ignored for precedence.
 func (v SemVer) Compare(other SemVer) int {
@@ -155,15 +170,24 @@ func (v SemVer) Compare(other SemVer) int {
 		return c
 	}
 
-	// No prerelease has higher precedence than having prerelease.
-	if len(v.Prerelease) == 0 && len(other.Prerelease) == 0 {
-		return 0
-	}
-	if len(v.Prerelease) == 0 {
+	r1, r2 := prereleaseRank(v.Prerelease), prereleaseRank(other.Prerelease)
+	if r1 != r2 {
+		if r1 < r2 {
+			return -1
+		}
 		return 1
 	}
-	if len(other.Prerelease) == 0 {
-		return -1
+	if r1 == 1 {
+		return 0
+	}
+	if r1 == 2 {
+		if v.Prerelease[0] < other.Prerelease[0] {
+			return -1
+		}
+		if v.Prerelease[0] > other.Prerelease[0] {
+			return 1
+		}
+		return 0
 	}
 
 	minLen := len(v.Prerelease)

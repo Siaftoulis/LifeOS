@@ -21,6 +21,12 @@ void main() {
       );
       expect(SemVer.parse('2.0.0-alpha.2') < SemVer.parse('2.0.0-alpha.10'), isTrue);
       expect(SemVer.parse('2.0.0-rc.1') < SemVer.parse('2.0.0'), isTrue);
+      expect(SemVer.parse('2.3.2') < SemVer.parse('2.3.2-a'), isTrue);
+      expect(SemVer.parse('2.3.2-a') < SemVer.parse('2.3.2-b'), isTrue);
+      expect(SemVer.parse('2.3.2-b') < SemVer.parse('2.3.2-c'), isTrue);
+      expect(SemVer.parse('2.3.2-z') < SemVer.parse('2.3.3'), isTrue);
+      expect(SemVer.parse('2.3.3-alpha.1') < SemVer.parse('2.3.3'), isTrue);
+      expect(SemVer.parse('2.3.3-rc.1') < SemVer.parse('2.3.3-a'), isTrue);
     });
 
     test('rejects invalid version formats including leading zeros', () {
@@ -67,6 +73,18 @@ void main() {
         buildNumber: 20,
       );
       expect(ota.isNewer(r110, currentTag: 'v1.9.0', currentBuild: 19), isTrue);
+    });
+
+    test('isNewer orders single-letter batch updates a < b < c after base release', () {
+      final rA = LifeOSRelease(tagName: 'v2.3.2-a', title: 'v2.3.2-a', body: '', publishedAt: now, buildNumber: 127);
+      final rB = LifeOSRelease(tagName: 'v2.3.2-b', title: 'v2.3.2-b', body: '', publishedAt: now, buildNumber: 128);
+      final rC = LifeOSRelease(tagName: 'v2.3.2-c', title: 'v2.3.2-c', body: '', publishedAt: now, buildNumber: 129);
+      final rNext = LifeOSRelease(tagName: 'v2.3.3', title: 'v2.3.3', body: '', publishedAt: now, buildNumber: 130);
+      expect(ota.isNewer(rA, currentTag: 'v2.3.2', currentBuild: 126), isTrue);
+      expect(ota.isNewer(rB, currentTag: 'v2.3.2-a', currentBuild: 127), isTrue);
+      expect(ota.isNewer(rC, currentTag: 'v2.3.2-b', currentBuild: 128), isTrue);
+      expect(ota.isNewer(rNext, currentTag: 'v2.3.2-c', currentBuild: 129), isTrue);
+      expect(ota.isNewer(rA, currentTag: 'v2.3.2-b', currentBuild: 128), isFalse);
     });
 
     test('blocks irreversible schema downgrade and cross-major without confirm', () {

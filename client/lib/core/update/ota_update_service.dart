@@ -159,7 +159,19 @@ class LifeOSRelease {
       zipUrl: zip,
       sha256Apk: json['sha256_apk'] as String?,
       sha256Zip: json['sha256_zip'] as String?,
-      channel: (json['channel'] as String?)?.isNotEmpty == true ? json['channel'] as String : 'stable',
+      channel: () {
+        final explicit = (json['channel'] as String?)?.trim() ?? '';
+        if (explicit.isNotEmpty) return explicit;
+        final rawTag = (json['tag_name'] as String?) ?? '';
+        if (json['prerelease'] == true) {
+          final low = rawTag.toLowerCase();
+          if (low.contains('beta')) return 'beta';
+          if (low.contains('rc')) return 'rc';
+          return 'alpha';
+        }
+        if (SemVer.tryParse(rawTag)?.isBatchPatch == true) return 'patch';
+        return 'stable';
+      }(),
       commitSha: json['commit_sha'] as String?,
       apiVersion: (json['api_version'] as num?)?.toInt() ?? 0,
       clientDriftSchema: (json['client_drift_schema'] as num?)?.toInt() ?? 0,
@@ -571,13 +583,14 @@ class OtaUpdateService {
 
     try {
       final res = await http.get(
-        Uri.parse('https://api.github.com/repos/$_githubRepo/releases/latest'),
+        Uri.parse('https://api.github.com/repos/$_githubRepo/releases?per_page=20'),
         headers: {'Accept': 'application/vnd.github.v3+json'},
       ).timeout(const Duration(seconds: 10));
 
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-        return LifeOSRelease.fromJson(data);
+        final list = (jsonDecode(res.body) as List?) ?? [];
+        final releases = _parseAndSortGitHubReleases(list);
+        if (releases.isNotEmpty) return releases.first;
       }
     } catch (e) {
       debugPrint('[OTA] GitHub fallback check failed: $e');
@@ -585,7 +598,29 @@ class OtaUpdateService {
     return null;
   }
 
-  /// Lists immutable published releases (for upgrade, downgrade, or rollback selection).
+  List<LifeOSRelease> _parseAndSortGitHubReleases(List<dynamic> rawList) {
+    final releases = rawList
+        .whereType<Map<String, dynamic>>()
+        .where((m) => m['draft'] != true && (m['tag_name']?.toString().trim().isNotEmpty ?? false))
+        .map(LifeOSRelease.fromJson)
+        .toList();
+    releases.sort((a, b) {
+      final sa = SemVer.tryParse(a.tagName) ?? SemVer.tryParse(a.version);
+      final sb = SemVer.tryParse(b.tagName) ?? SemVer.tryParse(b.version);
+      if (sa != null && sb != null) {
+        final cmp = sb.compareTo(sa);
+        if (cmp != 0) return cmp;
+      }
+      if (a.buildNumber != b.buildNumber) {
+        return b.buildNumber.compareTo(a.buildNumber);
+      }
+      return b.publishedAt.compareTo(a.publishedAt);
+    });
+    return releases;
+  }
+
+  /// Lists immutable published releases (including alpha/prerelease and batch
+  /// updates sorted newest-first for upgrade, downgrade, or rollback selection).
   Future<List<LifeOSRelease>> fetchAvailableReleases() async {
     try {
       final daemonUrl = ApiClient.instance.daemonUrl;
@@ -596,10 +631,8 @@ class OtaUpdateService {
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body) as Map<String, dynamic>;
           final list = (data['releases'] as List?) ?? [];
-          return list
-              .whereType<Map<String, dynamic>>()
-              .map(LifeOSRelease.fromJson)
-              .toList();
+          final releases = _parseAndSortGitHubReleases(list);
+          return releases;
         }
       }
     } catch (_) {}
@@ -611,10 +644,7 @@ class OtaUpdateService {
       ).timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final list = (jsonDecode(res.body) as List?) ?? [];
-        return list
-            .whereType<Map<String, dynamic>>()
-            .map(LifeOSRelease.fromJson)
-            .toList();
+        return _parseAndSortGitHubReleases(list);
       }
     } catch (_) {}
     return [];

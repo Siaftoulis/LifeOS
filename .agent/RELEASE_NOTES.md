@@ -1,3 +1,16 @@
+## LifeOS v2.3.4 (Build #129)
+
+### Alpha Release Visibility & Alphabetical Batch Update Ordering (`a < b < c`)
+* **Ascending Single-Letter Batch Patch Ordering (`semver.go`, `semver.dart`)**: Extended both the Go daemon and Flutter client `SemVer` comparators so single lowercase letter post-release batch updates (`-a`, `-b`, `-c`, ..., `-z`) sort alphabetically after their base release (`2.3.2 < 2.3.2-a < 2.3.2-b < 2.3.2-c < 2.3.3`), while keeping multi-character SemVer pre-releases (`-alpha.1`, `-beta.1`, `-rc.1`) strictly below the base release.
+* **Include Alpha & Prerelease Builds in OTA Discovery (`updates.go`, `ota_update_service.dart`, `release.yml`)**: Switched both the host daemon (`GetLatestRelease`) and Flutter client fallback (`fetchLatestRelease`) from `/releases/latest` (which hides prereleases) to `/releases?per_page=20`, filtering out drafts and selecting the highest-version published release. Sorted `ListReleases` / `fetchAvailableReleases` newest-first using the updated comparator. Removed `--exclude-pre-releases` from the LDP1 delta patch base lookup in `release.yml` so delta patches chain across batch/alpha releases.
+* **Channel Badges in Update Screen (`ota_update_service.dart`, `system_updates_widget.dart`)**: Inferred `alpha`, `beta`, `rc`, and `patch` channels from GitHub prerelease flags and single-letter batch suffixes, and rendered `ALPHA` / `PATCH` / `BETA` / `RC` badges on release chips in `SystemUpdatesWidget`.
+
+### Tests
+* Added batch suffix ordering assertions in `backend/host-daemon/internal/version/version_test.go` and `client/test/semver_and_ota_test.dart`, plus `TestPickLatestFromGitHubListIncludesAlphasAndOrdersBatchLetters` in `backend/host-daemon/internal/system/updates_test.go`.
+* Verified `go test -race ./internal/version ./internal/system`, `go vet`, Linux cross-compile, `flutter analyze --no-fatal-infos`, and `flutter test` (`semver_and_ota_test.dart` + `ota_update_service_test.dart`, 11/11 pass).
+
+---
+
 ## LifeOS v2.3.3 (Build #128)
 
 ### SemVer 2.0 Patch Promotion (Replaces v2.3.2-a for OTA)

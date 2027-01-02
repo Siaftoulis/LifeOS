@@ -337,7 +337,13 @@ class _SystemUpdatesWidgetState extends State<SystemUpdatesWidget> {
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                     ),
                     child: Text(
-                      isCurrent ? '${rel.tagName} (installed)' : '${rel.tagName} (${isNewer ? "upgrade" : "downgrade"})',
+                      () {
+                        final ch = rel.channel.toLowerCase();
+                        final tagSuffix = (ch.isNotEmpty && ch != 'stable') ? ' · ${ch.toUpperCase()}' : '';
+                        return isCurrent
+                            ? '${rel.tagName}$tagSuffix (installed)'
+                            : '${rel.tagName}$tagSuffix (${isNewer ? "upgrade" : "downgrade"})';
+                      }(),
                       style: TextStyle(color: accent, fontSize: 11),
                     ),
                   );

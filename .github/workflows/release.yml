@@ -374,7 +374,7 @@ jobs:
             fi
           done
 
-          PREV_TAG=$(gh release list --repo "$REPO" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName \
+          PREV_TAG=$(gh release list --repo "$REPO" --exclude-drafts --limit 10 --json tagName \
             | jq -r --arg new_tag "$NEW_TAG" '[.[] | select(.tagName != $new_tag)] | .[0].tagName // empty')
           echo "Previous release for delta base: ${PREV_TAG:-<none>}"
 
